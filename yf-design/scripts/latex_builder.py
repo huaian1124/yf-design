@@ -3,10 +3,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import shutil
 import subprocess
 import sys
+import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -290,6 +292,9 @@ def lint_latex(tex_path: Path) -> dict[str, Any]:
 
 def detect_tex_engine(project_dir: Path | None = None) -> tuple[str | None, str | None]:
     """按优先级探测本机或项目运行时中的 LaTeX 编译器（tectonic / xelatex / lualatex / pdflatex）。"""
+    env_bin = os.environ.get("TECTONIC_BIN")
+    if env_bin and Path(env_bin).is_file():
+        return "tectonic", env_bin
     if project_dir:
         for rel in (".yf-design-runtime/bin/tectonic.exe", ".yf-design-runtime/bin/tectonic"):
             cand = project_dir / rel
@@ -299,7 +304,26 @@ def detect_tex_engine(project_dir: Path | None = None) -> tuple[str | None, str 
         found = shutil.which(name)
         if found:
             return name, found
+    for fallback in (Path("D:/Tectonic/tectonic.exe"), Path("C:/Tectonic/tectonic.exe")):
+        if fallback.is_file():
+            return "tectonic", str(fallback)
     return None, None
+
+
+def _build_tex_env() -> dict[str, str]:
+    """为 Tectonic 子进程补齐系统代理与缓存目录，避免 Windows 仅配置注册表代理时拉包超时。"""
+    env = dict(os.environ)
+    if not env.get("HTTPS_PROXY") and not env.get("https_proxy"):
+        proxies = urllib.request.getproxies()
+        https_p = proxies.get("https") or proxies.get("http")
+        http_p = proxies.get("http") or https_p
+        if https_p:
+            env["HTTPS_PROXY"] = https_p
+        if http_p:
+            env["HTTP_PROXY"] = http_p
+    if not env.get("TECTONIC_CACHE_DIR") and Path("D:/Tectonic/cache").is_dir():
+        env["TECTONIC_CACHE_DIR"] = "D:\\Tectonic\\cache"
+    return env
 
 
 def compile_latex(
@@ -318,10 +342,17 @@ def compile_latex(
     target_pdf = out_pdf or tex_path.with_suffix(".pdf")
     if engine and exe:
         cwd = tex_path.parent
+        tex_env = _build_tex_env()
         if engine == "tectonic":
-            proc = subprocess.run([exe, str(tex_path.name), "--outdir", str(target_pdf.parent)], cwd=cwd, capture_output=True, text=True)
+            proc = subprocess.run(
+                [exe, str(tex_path.name), "--outdir", str(target_pdf.parent)],
+                cwd=cwd, env=tex_env, capture_output=True, text=True, encoding="utf-8", errors="replace",
+            )
         else:
-            proc = subprocess.run([exe, "-interaction=nonstopmode", "-halt-on-error", str(tex_path.name)], cwd=cwd, capture_output=True, text=True)
+            proc = subprocess.run(
+                [exe, "-interaction=nonstopmode", "-halt-on-error", str(tex_path.name)],
+                cwd=cwd, env=tex_env, capture_output=True, text=True, encoding="utf-8", errors="replace",
+            )
         if proc.returncode != 0:
             return {"ok": False, "engine": engine, "returncode": proc.returncode, "stdout": proc.stdout[-1500:], "stderr": proc.stderr[-1500:], "lint": lint}
         return {"ok": target_pdf.is_file(), "engine": engine, "output": str(target_pdf), "lint": lint}
