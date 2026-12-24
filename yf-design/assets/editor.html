@@ -1,0 +1,74 @@
+<style>
+#yf-image-editor {
+  position: fixed;
+  z-index: 2147483000;
+  right: 16px;
+  bottom: 16px;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 8px;
+  border: 1px solid #e5e5e5;
+  border-radius: 10px;
+  background: #fff;
+  color: #202220;
+  font: 14px/1.3 system-ui, sans-serif;
+  box-shadow: 0 2px 14px #0003;
+}
+#yf-image-editor button {
+  border: 0;
+  border-radius: 6px;
+  padding: 8px 12px;
+  background: #eceeea;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+#yf-image-editor button[aria-pressed="true"] { background: #143d31; color: #fff; }
+#yf-image-editor[hidden],
+#yf-image-editor [role="status"]:empty { display: none; }
+[data-yf-edit][contenteditable="plaintext-only"] { outline: 2px dashed #57d6ac; outline-offset: 3px; }
+@media print { #yf-image-editor { display: none; } }
+</style>
+<div id="yf-image-editor" role="group" aria-label="海报改稿">
+  <button type="button" data-yf-toggle aria-pressed="false">改文字</button>
+  <button type="button" data-yf-save>保存改稿 HTML</button>
+  <span role="status"></span>
+</div>
+<script>
+(() => {
+  const panel = document.getElementById('yf-image-editor');
+  const toggle = panel.querySelector('[data-yf-toggle]');
+  const save = panel.querySelector('[data-yf-save]');
+  const status = panel.querySelector('[role="status"]');
+  const fields = [...document.querySelectorAll('[data-yf-poster] [data-yf-edit]')];
+  const setEditing = (documentRoot, on) => {
+    for (const field of documentRoot.querySelectorAll('[data-yf-poster] [data-yf-edit]')) {
+      if (on) field.contentEditable = 'plaintext-only';
+      else field.removeAttribute('contenteditable');
+    }
+    const button = documentRoot.querySelector('#yf-image-editor [data-yf-toggle]');
+    button.setAttribute('aria-pressed', String(on));
+    button.textContent = on ? '完成编辑' : '改文字';
+  };
+  if (!fields.length) panel.hidden = true;
+  toggle.addEventListener('click', () => {
+    const on = toggle.getAttribute('aria-pressed') === 'false';
+    setEditing(document.documentElement, on);
+    if (on) fields[0]?.focus();
+  });
+  save.addEventListener('click', () => {
+    const clone = document.documentElement.cloneNode(true);
+    setEditing(clone, false);
+    clone.querySelector('#yf-image-editor [role="status"]').textContent = '';
+    const file = new Blob(['<!doctype html>\n', clone.outerHTML], {type: 'text/html;charset=utf-8'});
+    const url = URL.createObjectURL(file);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'poster-edited.html';
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    status.textContent = '已下载改稿';
+  });
+})();
+</script>

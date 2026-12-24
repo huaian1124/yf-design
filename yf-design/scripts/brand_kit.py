@@ -1,0 +1,257 @@
+"""品牌视觉（Logo / CIP / SVG Icon / Banner）BM25 检索、设计简报与画廊引擎（融合 design 知识库与 OKLCH 色板）。"""
+from __future__ import annotations
+
+import argparse
+import csv
+import html
+import json
+import math
+import re
+import sys
+from collections import defaultdict
+from pathlib import Path
+from typing import Any
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+DATA_DIR = SCRIPT_DIR.parent / "data" / "brand"
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+from palette import CURATED_PALETTES, build_poster_palette, resolve_theme
+
+DOMAIN_CONFIG: dict[str, dict[str, Any]] = {
+    "logo-style": {"file": "logo/styles.csv", "search": ["Style Name", "Keywords", "Characteristics", "Best For", "Mood/Tone"], "out": ["Style Name", "Category", "Best For", "Mood/Tone", "Prompt Template"]},
+    "logo-color": {"file": "logo/colors.csv", "search": ["Palette Name", "Keywords", "Primary Colors", "Psychology", "Best Industries"], "out": ["Palette Name", "Primary Colors", "Psychology", "Best Industries", "Hex Codes"]},
+    "logo-industry": {"file": "logo/industries.csv", "search": ["Industry", "Keywords", "Recommended Styles", "Symbol Ideas"], "out": ["Industry", "Recommended Styles", "Recommended Colors", "Symbol Ideas", "Avoid"]},
+    "cip-deliverable": {"file": "cip/deliverables.csv", "search": ["Deliverable", "Category", "Keywords", "Use Case", "Description"], "out": ["Deliverable", "Category", "Dimensions", "Print Specs", "Mockup Context", "Prompt Template"]},
+    "cip-style": {"file": "cip/styles.csv", "search": ["Style Name", "Keywords", "Characteristics", "Best For", "Material Finish"], "out": ["Style Name", "Characteristics", "Color Palette", "Material Finish", "Prompt Keywords"]},
+    "cip-industry": {"file": "cip/industries.csv", "search": ["Industry", "Keywords", "Essential Deliverables", "Recommended Styles"], "out": ["Industry", "Essential Deliverables", "Recommended Styles", "Color Guidance", "Avoid"]},
+    "cip-mockup": {"file": "cip/mockup-contexts.csv", "search": ["Context Name", "Environment", "Keywords", "Best For"], "out": ["Context Name", "Environment", "Lighting", "Surface", "Camera Angle", "Prompt Modifiers"]},
+    "icon-style": {"file": "icon/styles.csv", "search": ["Style Name", "Keywords", "Characteristics", "Best For"], "out": ["Style Name", "Category", "Stroke Weight", "Best For", "SVG Prompt Rules"]},
+}
+
+BANNER_PRESETS: dict[str, dict[str, Any]] = {
+    "wechat-cover": {"size": "900x383", "platform": "微信公众号头条封面", "safe_zone": "居中 75%"},
+    "xiaohongshu-cover": {"size": "1080x1440", "platform": "小红书 3:4 封面", "safe_zone": "居中 78%，底部留白避开交互栏"},
+    "bilibili-cover": {"size": "1920x1080", "platform": "B站/YouTube 16:9 封面", "safe_zone": "主体偏左或居中，右下避开时长标签"},
+    "github-social": {"size": "1280x640", "platform": "GitHub Social Preview", "safe_zone": "四周留白 ≥64px"},
+    "x-header": {"size": "1500x500", "platform": "X/Twitter Header", "safe_zone": "左下避开头像遮挡"},
+    "linkedin-cover": {"size": "1584x396", "platform": "LinkedIn Banner", "safe_zone": "右侧 65% 主信息区"},
+    "web-hero": {"size": "1920x1080", "platform": "网站首屏 Hero", "safe_zone": "首屏上半区主标题 + 单一主 CTA"},
+}
+
+
+class BM25:
+    """轻量零依赖 BM25 检索器。"""
+
+    def __init__(self, k1: float = 1.5, b: float = 0.75):
+        self.k1 = k1
+        self.b = b
+        self.corpus: list[list[str]] = []
+        self.doc_lengths: list[int] = []
+        self.avgdl = 0.0
+        self.idf: dict[str, float] = {}
+
+    @staticmethod
+    def tokenize(text: str) -> list[str]:
+        cleaned = re.sub(r"[^\w\u4e00-\u9fff]+", " ", str(text or "").lower())
+        tokens: list[str] = []
+        for piece in cleaned.split():
+            if len(piece) > 1:
+                tokens.append(piece)
+            # 对中文词组同时补充 2-gram，提高中文查询召回
+            if re.search(r"[\u4e00-\u9fff]", piece) and len(piece) >= 2:
+                tokens.extend(piece[i : i + 2] for i in range(len(piece) - 1))
+        return tokens
+
+    def fit(self, documents: list[str]) -> None:
+        self.corpus = [self.tokenize(doc) for doc in documents]
+        n = len(self.corpus)
+        if n == 0:
+            return
+        self.doc_lengths = [len(doc) for doc in self.corpus]
+        self.avgdl = sum(self.doc_lengths) / n
+        df: dict[str, int] = defaultdict(int)
+        for doc in self.corpus:
+            for word in set(doc):
+                df[word] += 1
+        self.idf = {w: math.log((n - freq + 0.5) / (freq + 0.5) + 1.0) for w, freq in df.items()}
+
+    def score(self, query: str) -> list[tuple[int, float]]:
+        q_tokens = self.tokenize(query)
+        results: list[tuple[int, float]] = []
+        for idx, doc in enumerate(self.corpus):
+            if not doc:
+                results.append((idx, 0.0))
+                continue
+            tf: dict[str, int] = defaultdict(int)
+            for w in doc:
+                tf[w] += 1
+            dl = self.doc_lengths[idx]
+            s = 0.0
+            for w in q_tokens:
+                if w in self.idf:
+                    f = tf[w]
+                    denom = f + self.k1 * (1.0 - self.b + self.b * dl / (self.avgdl or 1.0))
+                    s += self.idf[w] * (f * (self.k1 + 1.0) / denom)
+            results.append((idx, s))
+        return sorted(results, key=lambda item: item[1], reverse=True)
+
+
+def _load_csv(rel_path: str) -> list[dict[str, str]]:
+    full = DATA_DIR / rel_path
+    if not full.is_file():
+        return []
+    with full.open("r", encoding="utf-8-sig", newline="") as f:
+        return list(csv.DictReader(f))
+
+
+def search_domain(domain: str, query: str, limit: int = 3) -> list[dict[str, str]]:
+    if domain not in DOMAIN_CONFIG:
+        raise ValueError(f"未知检索域 {domain!r}，可选：{', '.join(DOMAIN_CONFIG)}")
+    cfg = DOMAIN_CONFIG[domain]
+    rows = _load_csv(cfg["file"])
+    if not rows:
+        return []
+    docs = [" ".join(row.get(col, "") for col in cfg["search"]) for row in rows]
+    bm = BM25()
+    bm.fit(docs)
+    ranked = bm.score(query)
+    selected = [rows[idx] for idx, score in ranked[:limit] if score > 0]
+    if not selected:
+        selected = rows[:limit]
+    out_cols = [c for c in cfg["out"] if c in selected[0]] or list(selected[0].keys())
+    return [{c: row.get(c, "") for c in out_cols} for row in selected]
+
+
+def build_brand_brief(
+    brand: str,
+    query: str,
+    *,
+    palette_name: str = "warm-editorial",
+    deliverables: int = 5,
+) -> dict[str, Any]:
+    """生成融合 OKLCH 策展色板的完整品牌视觉简报（Logo + CIP + Icon + Banner 建议）。"""
+    theme = resolve_theme(palette_name=palette_name) or build_poster_palette()
+    return {
+        "brand": brand,
+        "query": query,
+        "palette": {
+            "name": palette_name,
+            "polarity": theme["polarity"],
+            "bg": theme["bg"],
+            "ink": theme["ink"],
+            "accent": theme["accent"],
+            "accent_scale": theme["accent_scale"],
+            "neutral_scale": theme["neutral_scale"],
+        },
+        "logo_styles": search_domain("logo-style", query, limit=3),
+        "logo_industries": search_domain("logo-industry", query, limit=2),
+        "cip_deliverables": search_domain("cip-deliverable", query, limit=deliverables),
+        "cip_styles": search_domain("cip-style", query, limit=2),
+        "cip_mockups": search_domain("cip-mockup", query, limit=2),
+        "icon_styles": search_domain("icon-style", query, limit=2),
+        "banner_presets": BANNER_PRESETS,
+    }
+
+
+def render_brand_gallery(
+    brand: str,
+    image_dir: Path,
+    out_html: Path,
+    *,
+    palette_name: str = "warm-editorial",
+) -> Path:
+    """将生成的 Logo / CIP / Banner 资产打包为零 Tailwind 的单页 HTML 品牌画廊。"""
+    theme = resolve_theme(palette_name=palette_name) or build_poster_palette()
+    exts = {".png", ".jpg", ".jpeg", ".webp", ".svg"}
+    assets = sorted(p for p in image_dir.iterdir() if p.is_file() and p.suffix.lower() in exts) if image_dir.is_dir() else []
+    cards = []
+    for asset in assets:
+        rel = asset.name
+        label = html.escape(asset.stem.replace("-", " ").replace("_", " "))
+        cards.append(
+            f'<figure class="card"><div class="frame"><img src="{html.escape(rel)}" alt="{label}" loading="lazy"/></div>'
+            f'<figcaption>{label}</figcaption></figure>'
+        )
+    swatches = "".join(
+        f'<div class="swatch"><span class="chip" style="background:{v}"></span><code>{k}: {v}</code></div>'
+        for k, v in [("bg", theme["bg"]), ("ink", theme["ink"]), ("accent", theme["accent"]),
+                     ("accent-700", theme["accent_scale"]["700"]), ("neutral-200", theme["neutral_scale"]["200"])]
+    )
+    doc = f"""<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>{html.escape(brand)} — 品牌视觉画廊</title>
+<style>
+:root{{--bg:{theme['bg']};--surface:{theme['surfaces']['surface_2']};--ink:{theme['ink']};--muted:{theme['semantic']['text_secondary']};--accent:{theme['accent']};--border:{theme['semantic']['border_subtle']};--shadow:{theme['shadow_soft']};}}
+*{{box-sizing:border-box;}}
+body{{margin:0;padding:40px clamp(20px,4vw,56px);background:var(--bg);color:var(--ink);font-family:'Noto Sans SC','Microsoft YaHei',system-ui,sans-serif;line-height:1.55;color-scheme:{theme['polarity']};}}
+header{{max-width:1200px;margin:0 auto 32px;border-bottom:1px solid var(--border);padding-bottom:20px;}}
+h1{{margin:0 0 8px;font-size:clamp(28px,3.2vw,42px);line-height:1.15;letter-spacing:-0.02em;}}
+.meta{{color:var(--muted);font-size:15px;}}
+.swatches{{display:flex;flex-wrap:wrap;gap:12px;margin-top:16px;}}
+.swatch{{display:inline-flex;align-items:center;gap:8px;padding:6px 10px;border:1px solid var(--border);border-radius:10px;background:var(--surface);font-size:13px;}}
+.chip{{width:18px;height:18px;border-radius:5px;border:1px solid var(--border);}}
+.grid{{max-width:1200px;margin:0 auto;display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:20px;}}
+.card{{margin:0;background:var(--surface);border:1px solid var(--border);border-radius:18px;padding:12px;box-shadow:var(--shadow);}}
+.frame{{aspect-ratio:4/3;border-radius:6px;overflow:hidden;background:var(--bg);display:flex;align-items:center;justify-content:center;}}
+.frame img{{max-width:100%;max-height:100%;object-fit:contain;display:block;}}
+figcaption{{margin-top:10px;font-size:14px;font-weight:600;color:var(--ink);}}
+</style>
+</head>
+<body>
+<header>
+  <h1>{html.escape(brand)} 品牌视觉交付画廊</h1>
+  <div class="meta">色板：{html.escape(palette_name)} · 共 {len(assets)} 项视觉资产</div>
+  <div class="swatches">{swatches}</div>
+</header>
+<main class="grid">{''.join(cards) or '<p>当前目录尚未放入图片资产。</p>'}</main>
+</body>
+</html>"""
+    out_html.parent.mkdir(parents=True, exist_ok=True)
+    out_html.write_text(doc, encoding="utf-8")
+    return out_html
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="yf-design 品牌视觉（Logo/CIP/Icon/Banner）检索、简报与画廊工具")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_search = sub.add_parser("search", help="按领域 BM25 检索风格/色板/行业/交付物")
+    p_search.add_argument("domain", choices=sorted(DOMAIN_CONFIG.keys()))
+    p_search.add_argument("query", help="中英文检索词")
+    p_search.add_argument("--limit", type=int, default=3)
+
+    p_brief = sub.add_parser("brief", help="生成品牌完整视觉简报（JSON）")
+    p_brief.add_argument("query", help="品牌定位与行业描述")
+    p_brief.add_argument("--brand", required=True, help="品牌名称")
+    p_brief.add_argument("--palette", default="warm-editorial", choices=sorted(CURATED_PALETTES.keys()))
+    p_brief.add_argument("--out", type=Path, help="可选：保存简报 JSON 路径")
+
+    p_gal = sub.add_parser("gallery", help="将图片目录渲染为离线品牌画廊 HTML")
+    p_gal.add_argument("--brand", required=True)
+    p_gal.add_argument("--images", type=Path, required=True)
+    p_gal.add_argument("--out", type=Path, required=True)
+    p_gal.add_argument("--palette", default="warm-editorial")
+
+    args = parser.parse_args(argv)
+    if args.cmd == "search":
+        print(json.dumps(search_domain(args.domain, args.query, limit=args.limit), ensure_ascii=False, indent=2))
+    elif args.cmd == "brief":
+        brief = build_brand_brief(args.brand, args.query, palette_name=args.palette)
+        text = json.dumps(brief, ensure_ascii=False, indent=2)
+        if args.out:
+            args.out.parent.mkdir(parents=True, exist_ok=True)
+            args.out.write_text(text, encoding="utf-8")
+        print(text)
+    elif args.cmd == "gallery":
+        out = render_brand_gallery(args.brand, args.images, args.out, palette_name=args.palette)
+        print(f"已生成品牌画廊：{out}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

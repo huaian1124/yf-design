@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>入夜见花</title>
+  <style>
+    :root { color-scheme: dark; }
+    body { background: #101914; margin: 0; }
+    [data-yf-poster] {
+      position: relative;
+      box-sizing: border-box;
+      width: var(--yf-width, 1080px);
+      height: var(--yf-height, 1350px);
+      overflow: hidden;
+      container-type: size;
+      background: var(--bg, #13251e);
+      color: var(--ink, #fff4d4);
+      font-family: var(--font-sans, "Noto Sans SC", "Microsoft YaHei", "PingFang SC", sans-serif);
+    }
+    .eyebrow, .title, .hero, .caption, .schedule, .site {
+      position: absolute;
+      margin: 0;
+    }
+    .eyebrow {
+      top: 5.2%;
+      left: 7%;
+      color: #c7db9b;
+      font-size: 2.65cqw;
+      line-height: 1.5;
+      font-weight: 600;
+      letter-spacing: 0.22em;
+    }
+    .title {
+      top: 10%;
+      left: 6.5%;
+      right: 7%;
+      font-family: var(--font-display, "Noto Serif SC", "Songti SC", Georgia, serif);
+      font-size: 15.2cqw;
+      font-weight: 700;
+      line-height: 1.15;
+      letter-spacing: 0.105em;
+    }
+    .hero {
+      inset: 29% 7% 20.5%;
+      overflow: hidden;
+      background: radial-gradient(ellipse at 58% 42%, #879267 0%, #354a36 31%, #152620 78%);
+    }
+    .hero img { display: block; width: 100%; height: 100%; object-fit: cover; object-position: 57% 48%; }
+    .caption {
+      top: 81.05%;
+      left: 7%;
+      font-size: 2.13cqw;
+      letter-spacing: 0.16em;
+      color: #c7db9b;
+      line-height: 1.5;
+    }
+    .schedule, .site {
+      top: 88%;
+      padding-top: 1.45%;
+      border-top: 1px solid #a9b49a;
+      font-size: 2.78cqw;
+      line-height: 1.55;
+    }
+    .schedule { left: 7%; width: 44%; }
+    .site { right: 7%; width: 36%; }
+    .schedule strong, .site strong { display: block; font-size: 2.25cqw; color: #c7db9b; font-weight: 600; }
+    @container (min-aspect-ratio: 9 / 10) {
+      .title { font-size: 13.6cqw; top: 9.3%; }
+      .hero { top: 29.7%; bottom: 22%; }
+      .caption { top: 79.2%; }
+      .schedule, .site { top: 86.1%; }
+    }
+    @container (max-aspect-ratio: 2 / 3) {
+      .title { top: 10.6%; }
+      .hero { top: 24%; bottom: 22%; }
+      .caption { top: 79.2%; }
+      .schedule, .site { top: 85.3%; }
+    }
+  </style>
+</head>
+<body>
+  <main data-yf-poster data-yf-palette="botanical-night" data-yf-font="editorial-tech" aria-label="入夜见花活动海报">
+    <p class="eyebrow" data-yf-layer="活动系列" data-yf-edit="活动系列">北岸植物园 · 夏夜开放</p>
+    <h1 class="title" data-yf-layer="主标题" data-yf-edit="主标题">入夜见花</h1>
+    <figure class="hero" data-yf-layer="主视觉"></figure>
+    <p class="caption" data-yf-layer="图注" data-yf-edit="图注">昙花 · 夜间观察</p>
+    <section class="schedule" data-yf-layer="活动时间">
+      <strong data-yf-edit="时间小标题">开放时段</strong>
+      <span class="num" data-yf-edit="时间">07.17　19:30–21:00</span>
+    </section>
+    <section class="site" data-yf-layer="活动地点">
+      <strong data-yf-edit="地点小标题">集合地点</strong>
+      <span data-yf-edit="地点">三号温室 · 北门</span>
+    </section>
+  </main>
+</body>
+</html>

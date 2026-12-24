@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+.yf-image-runtime/
+.yf-design-runtime/
+_verify_demo/
+_host-check/
+dist/
+*.log
+*.aux
+*.bbl
+*.blg
+*.out

@@ -1,0 +1,4 @@
+interface:
+  display_name: "yf-design"
+  short_description: "统一视觉设计、UI 审美审查、海报/PSD、品牌物料、AI 生图与论文/DOCX/表格/PDF/LaTeX 出版引擎"
+  default_prompt: "请按 yf-design 路由选择合适的视觉设计或学术文档排版流水线，使用零 Tailwind OKLCH 色板并完成机器验收后交付。"

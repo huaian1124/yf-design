@@ -1,0 +1,478 @@
+"""yf-design 统一 OKLCH 感知均匀色彩引擎：7 套策展海报色板 + 学术文档色板 + 十阶色阶 + 深浅语义令牌 + WCAG 精确比对 + LaTeX 导出（零外部依赖）。"""
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import re
+from pathlib import Path
+from typing import Any
+
+# 禁用/预警的 AI 紫蓝默认科技色系与 Tailwind 高频原值色板
+AI_PURPLE_BLUE_HEXES: frozenset[str] = frozenset({
+    "4F46E5", "6366F1", "818CF8", "8B5CF6", "A855F7", "9333EA", "7C3AED", "3B82F6", "2563EB", "60A5FA",
+})
+TAILWIND_BANNED_HEXES: frozenset[str] = frozenset({
+    "0F172A", "1E293B", "334155", "475569", "64748B", "94A3B8", "CBD5E1", "E2E8F0", "F1F5F9", "F8FAFC",
+    "111827", "1F2937", "374151", "4B5563", "6B7280", "9CA3AF", "D1D5DB", "E5E7EB", "F3F4F6", "F9FAFB",
+    "EA580C", "FB923C", "F97316", "C2410C",
+}) | AI_PURPLE_BLUE_HEXES
+
+# 7 套零 Tailwind 平面海报策展色板（保持与 yf-image v2.1.0 100% 兼容）
+CURATED_PALETTES: dict[str, dict[str, str]] = {
+    "warm-editorial": {"polarity": "light", "bg": "#F6F2EA", "ink": "#1D1916", "accent": "#B84A27"},
+    "botanical-night": {"polarity": "dark", "bg": "#13251E", "ink": "#FFF4D4", "accent": "#C7DB9B"},
+    "ink-studio": {"polarity": "dark", "bg": "#151311", "ink": "#F3EFE7", "accent": "#C67B30"},
+    "celadon-craft": {"polarity": "light", "bg": "#F3F5F2", "ink": "#18221D", "accent": "#1F5E51"},
+    "cobalt-press": {"polarity": "light", "bg": "#F4F3EF", "ink": "#182130", "accent": "#234B8E"},
+    "burgundy-folio": {"polarity": "light", "bg": "#F7F3EE", "ink": "#221A18", "accent": "#8F2636"},
+    "obsidian-brass": {"polarity": "dark", "bg": "#13161B", "ink": "#EDEAE4", "accent": "#C88A2E"},
+}
+
+# 学术出版、Word/PDF 报告与数据表格专用零 Tailwind 色板
+DOCUMENT_PALETTES: dict[str, dict[str, str]] = {
+    "academic-paper": {"polarity": "light", "bg": "#FFFFFF", "ink": "#1A1C20", "accent": "#1F4E79"},
+    "editorial-slate": {"polarity": "light", "bg": "#FAF9F6", "ink": "#1E2220", "accent": "#2B5B6C"},
+    "finance-ink": {"polarity": "light", "bg": "#FCFCFA", "ink": "#182026", "accent": "#1B4D3E"},
+}
+
+ALL_PALETTES: dict[str, dict[str, str]] = {**CURATED_PALETTES, **DOCUMENT_PALETTES}
+
+# 4 套平面海报三轨字体预设（展示大标 × 正文无衬线 × 精密数字）
+FONT_PRESETS: dict[str, dict[str, str]] = {
+    "editorial-tech": {
+        "display": "'Noto Serif SC', 'Source Han Serif SC', 'Songti SC', Georgia, serif",
+        "sans": "'Noto Sans SC', 'Source Han Sans SC', 'Segoe UI', 'Microsoft YaHei', sans-serif",
+        "num": "'Bahnschrift', 'DIN Alternate', 'Segoe UI', 'Noto Sans SC', sans-serif",
+    },
+    "poster-bold": {
+        "display": "'Alibaba PuHuiTi 3.0', 'Noto Sans SC', 'Microsoft YaHei', 'Segoe UI', sans-serif",
+        "sans": "'Noto Sans SC', 'Segoe UI', 'Microsoft YaHei', sans-serif",
+        "num": "'Bahnschrift', 'Oswald', 'Segoe UI', sans-serif",
+    },
+    "literary": {
+        "display": "'Noto Serif SC', 'STSong', 'Songti SC', Georgia, serif",
+        "sans": "'Noto Serif SC', 'Noto Sans SC', 'Microsoft YaHei', serif",
+        "num": "Georgia, 'Noto Serif SC', serif",
+    },
+    "academic": {
+        "display": "'Noto Sans SC', 'Source Han Sans SC', 'Segoe UI', 'Microsoft YaHei', sans-serif",
+        "sans": "'Noto Sans SC', 'Segoe UI', 'Microsoft YaHei', sans-serif",
+        "num": "'Bahnschrift', 'Consolas', 'Segoe UI', sans-serif",
+    },
+}
+
+# 色盲友好科研图表序列（Okabe-Ito 变体，零 Tailwind，打印灰度可辨）
+SCIENTIFIC_SERIES_HEXES: tuple[str, ...] = (
+    "#1F4E79",  # 深海蓝
+    "#C05621",  # 赤陶橙
+    "#1F6F5B",  # 青瓷绿
+    "#8F2D56",  # 绛红
+    "#B68D2C",  # 赭石黄
+    "#4B6C9B",  # 钢青蓝
+    "#5E548E",  # 暮紫灰（非 Tailwind）
+    "#3B4249",  # 炭墨灰
+)
+
+
+def detect_tailwind_hexes(hex_values: list[str] | set[str]) -> list[str]:
+    """返回颜色集合中命中的 Tailwind 默认原值清单（大写 6 位十六进制）。"""
+    hits = {str(v or "").strip().lstrip("#").upper() for v in hex_values} & TAILWIND_BANNED_HEXES
+    return sorted(hits)
+
+
+def _parse_hex(raw: str, fallback: str = "B84A27") -> tuple[int, int, int]:
+    s = (raw or "").strip().lstrip("#")
+    if len(s) == 3:
+        s = "".join(c * 2 for c in s)
+    if len(s) != 6:
+        s = fallback.lstrip("#")
+    try:
+        return int(s[0:2], 16), int(s[2:4], 16), int(s[4:6], 16)
+    except ValueError:
+        fb = fallback.lstrip("#")
+        return int(fb[0:2], 16), int(fb[2:4], 16), int(fb[4:6], 16)
+
+
+def _srgb_to_lin(v: float) -> float:
+    return v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4
+
+
+def _lin_to_srgb(v: float) -> float:
+    v = max(0.0, min(1.0, v))
+    return 12.92 * v if v <= 0.0031308 else 1.055 * (v ** (1.0 / 2.4)) - 0.055
+
+
+def relative_luminance(rgb: tuple[int, int, int]) -> float:
+    """计算 WCAG 2.1 相对亮度（0..1）。"""
+    r, g, b = (_srgb_to_lin(c / 255.0) for c in rgb)
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def contrast_ratio(rgb1: tuple[int, int, int], rgb2: tuple[int, int, int]) -> float:
+    """计算两种 sRGB 颜色的 WCAG 2.1 对比度（1..21）。"""
+    l1, l2 = relative_luminance(rgb1), relative_luminance(rgb2)
+    hi, lo = (l1, l2) if l1 >= l2 else (l2, l1)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def check_wcag_contrast(fg_hex: str, bg_hex: str, *, large_text: bool = False) -> dict[str, Any]:
+    """按 yf-aesthetic 规则 14 执行不舍入 WCAG 对比度判定（普通文字 ≥4.5:1，大字/控件 ≥3.0:1）。"""
+    ratio = contrast_ratio(_parse_hex(fg_hex), _parse_hex(bg_hex))
+    threshold = 3.0 if large_text else 4.5
+    return {
+        "fg": "#" + "".join(f"{c:02X}" for c in _parse_hex(fg_hex)),
+        "bg": "#" + "".join(f"{c:02X}" for c in _parse_hex(bg_hex)),
+        "ratio": round(ratio, 4),
+        "threshold": threshold,
+        "large_text": large_text,
+        "pass": ratio >= threshold,
+        "aaa_pass": ratio >= (4.5 if large_text else 7.0),
+    }
+
+
+def hex_to_oklch(hex_str: str) -> tuple[float, float, float]:
+    """将 #RRGGBB 精确转换为 OKLCH (L∈[0,1], C>=0, h∈[0,360))。"""
+    r, g, b = (c / 255.0 for c in _parse_hex(hex_str))
+    lr, lg, lb = _srgb_to_lin(r), _srgb_to_lin(g), _srgb_to_lin(b)
+    l_ = math.cbrt(0.4122214708 * lr + 0.5363325363 * lg + 0.0514459929 * lb)
+    m_ = math.cbrt(0.2119034982 * lr + 0.6806995451 * lg + 0.1073969566 * lb)
+    s_ = math.cbrt(0.0883024619 * lr + 0.2817188376 * lg + 0.6299787005 * lb)
+    L = 0.2104542553 * l_ + 0.7936177850 * m_ - 0.0040720468 * s_
+    a = 1.9779984951 * l_ - 2.4285922050 * m_ + 0.4505937099 * s_
+    b_ = 0.0259040371 * l_ + 0.7827717662 * m_ - 0.8086757660 * s_
+    C = math.hypot(a, b_)
+    h = (math.degrees(math.atan2(b_, a)) + 360.0) % 360.0
+    return L, C, h
+
+
+def _oklch_to_linear_rgb(L: float, C: float, h_deg: float) -> tuple[float, float, float]:
+    hr = math.radians(h_deg)
+    a, b = C * math.cos(hr), C * math.sin(hr)
+    l_ = L + 0.3963377774 * a + 0.2158037573 * b
+    m_ = L - 0.1055613458 * a - 0.0638541728 * b
+    s_ = L - 0.0894841775 * a - 1.2914855480 * b
+    l3, m3, s3 = l_ ** 3, m_ ** 3, s_ ** 3
+    lr = +4.0767416621 * l3 - 3.3077115913 * m3 + 0.2309699292 * s3
+    lg = -1.2684380046 * l3 + 2.6097574011 * m3 - 0.3413193965 * s3
+    lb = -0.0041960863 * l3 - 0.7034186147 * m3 + 1.7076147010 * s3
+    return lr, lg, lb
+
+
+def oklch_to_hex(L: float, C: float, h_deg: float) -> str:
+    """将 OKLCH 映射回合法 sRGB #RRGGBB，超出色域时保持亮度/色相二分收缩彩度。"""
+    L = max(0.0, min(1.0, float(L)))
+    C = max(0.0, float(C))
+
+    def in_gamut(c_val: float) -> bool:
+        lr, lg, lb = _oklch_to_linear_rgb(L, c_val, h_deg)
+        return -1e-4 <= lr <= 1.0001 and -1e-4 <= lg <= 1.0001 and -1e-4 <= lb <= 1.0001
+
+    if not in_gamut(C):
+        lo, hi = 0.0, C
+        for _ in range(18):
+            mid = (lo + hi) * 0.5
+            if in_gamut(mid):
+                lo = mid
+            else:
+                hi = mid
+        C = lo
+    lr, lg, lb = _oklch_to_linear_rgb(L, C, h_deg)
+    r, g, b = (round(_lin_to_srgb(v) * 255) for v in (lr, lg, lb))
+    return f"#{r:02X}{g:02X}{b:02X}"
+
+
+def nudge_away_from_tailwind(hex_str: str) -> str:
+    """若颜色恰好落在 Tailwind 禁用原值，沿 OKLCH 微调亮度/色相以彻底避开。"""
+    clean = hex_str.strip().lstrip("#").upper()
+    if clean not in TAILWIND_BANNED_HEXES:
+        return f"#{clean}"
+    L, C, h = hex_to_oklch(clean)
+    for dL, dh in ((0.014, 4.0), (-0.014, -4.0), (0.022, 8.0), (-0.022, -8.0)):
+        cand = oklch_to_hex(max(0.06, min(0.96, L + dL)), C, (h + dh) % 360.0)
+        if cand.lstrip("#").upper() not in TAILWIND_BANNED_HEXES:
+            return cand
+    return oklch_to_hex(max(0.08, min(0.94, L + 0.03)), max(0.01, C * 0.92), (h + 11.0) % 360.0)
+
+
+def generate_tonal_scale(accent_hex: str) -> dict[str, str]:
+    """按 yf-aesthetic 规则 09 生成十阶 OKLCH 品牌色阶（50、100 至 900，步长 100）。"""
+    aL, aC, ah = hex_to_oklch(accent_hex)
+    base_c = max(0.055, min(0.24, aC))
+    stops = {
+        "50": (0.97, base_c * 0.14),
+        "100": (0.93, base_c * 0.28),
+        "200": (0.86, base_c * 0.50),
+        "300": (0.77, base_c * 0.74),
+        "400": (0.69, base_c * 0.92),
+        "500": (max(0.52, min(0.66, aL)), base_c),
+        "600": (0.50, base_c * 0.96),
+        "700": (0.42, base_c * 0.84),
+        "800": (0.34, base_c * 0.68),
+        "900": (0.26, base_c * 0.52),
+    }
+    return {k: nudge_away_from_tailwind(oklch_to_hex(L, C, ah)) for k, (L, C) in stops.items()}
+
+
+def build_poster_palette(
+    accent_hex: str = "#B84A27",
+    polarity: str = "light",
+    bg_hex: str | None = None,
+    ink_hex: str | None = None,
+) -> dict[str, Any]:
+    """按 OKLCH 生成十级品牌色阶、品牌微染中性灰、三级表面、语义状态令牌与随境染色柔影。"""
+    aL, aC, ah = hex_to_oklch(accent_hex)
+    base_c = max(0.055, min(0.24, aC))
+    accent_scale = generate_tonal_scale(accent_hex)
+
+    nh = ah
+    if bg_hex:
+        _, bC, bh = hex_to_oklch(bg_hex)
+        if bC >= 0.008:
+            nh = bh
+    neutral_stops = {
+        "50": (0.975, 0.006),
+        "100": (0.945, 0.008),
+        "200": (0.895, 0.010),
+        "300": (0.820, 0.011),
+        "400": (0.685, 0.012),
+        "500": (0.545, 0.012),
+        "600": (0.430, 0.011),
+        "700": (0.335, 0.010),
+        "800": (0.255, 0.009),
+        "900": (0.195, 0.008),
+        "950": (0.145, 0.007),
+    }
+    neutral_scale = {k: nudge_away_from_tailwind(oklch_to_hex(L, C, nh)) for k, (L, C) in neutral_stops.items()}
+
+    is_dark = str(polarity or "light").strip().lower() == "dark"
+    if is_dark:
+        surfaces = {
+            "surface_1": bg_hex or neutral_scale["950"],
+            "surface_2": neutral_scale["900"],
+            "surface_3": neutral_scale["800"],
+        }
+        semantic = {
+            "text_primary": ink_hex or neutral_scale["50"],
+            "text_secondary": neutral_scale["300"],
+            "text_muted": neutral_scale["400"],
+            "border_subtle": neutral_scale["800"],
+            "border_strong": neutral_scale["700"],
+            "accent_fg": accent_scale["400"],
+            "accent_soft": oklch_to_hex(0.28, base_c * 0.42, ah),
+            "error": nudge_away_from_tailwind(oklch_to_hex(0.70, 0.16, 24.0)),
+            "success": nudge_away_from_tailwind(oklch_to_hex(0.72, 0.13, 152.0)),
+            "warning": nudge_away_from_tailwind(oklch_to_hex(0.78, 0.14, 78.0)),
+            "focus_ring": accent_scale["300"],
+        }
+    else:
+        surfaces = {
+            "surface_1": bg_hex or neutral_scale["50"],
+            "surface_2": "#FDFBF7" if abs(((nh - 70) + 180) % 360 - 180) < 90 else "#FCFDFE",
+            "surface_3": neutral_scale["100"],
+        }
+        semantic = {
+            "text_primary": ink_hex or neutral_scale["950"],
+            "text_secondary": neutral_scale["700"],
+            "text_muted": neutral_scale["500"],
+            "border_subtle": neutral_scale["200"],
+            "border_strong": neutral_scale["300"],
+            "accent_fg": accent_scale["600"],
+            "accent_soft": accent_scale["50"],
+            "error": nudge_away_from_tailwind(oklch_to_hex(0.48, 0.18, 25.0)),
+            "success": nudge_away_from_tailwind(oklch_to_hex(0.46, 0.14, 152.0)),
+            "warning": nudge_away_from_tailwind(oklch_to_hex(0.54, 0.14, 72.0)),
+            "focus_ring": accent_scale["600"],
+        }
+
+    shadow_tint = oklch_to_hex(0.14, 0.028, nh)
+    sr, sg, sb = _parse_hex(shadow_tint)
+    return {
+        "polarity": "dark" if is_dark else "light",
+        "bg": surfaces["surface_1"],
+        "ink": semantic["text_primary"],
+        "accent": "#%02X%02X%02X" % _parse_hex(accent_hex),
+        "accent_scale": accent_scale,
+        "neutral_scale": neutral_scale,
+        "surfaces": surfaces,
+        "semantic": semantic,
+        "shadow_tint": shadow_tint,
+        "shadow_soft": f"0 12px 32px rgba({sr},{sg},{sb},{0.32 if is_dark else 0.14})",
+        "shadow_elevated": f"0 24px 56px rgba({sr},{sg},{sb},{0.46 if is_dark else 0.22})",
+    }
+
+
+def build_semantic_tokens(accent_hex: str = "#B84A27") -> dict[str, Any]:
+    """生成浅色/深色独立映射的 UI 语义令牌与核心对比度矩阵（融合 yf-aesthetic 规则 12/14/15）。"""
+    light = build_poster_palette(accent_hex, polarity="light")
+    dark = build_poster_palette(accent_hex, polarity="dark")
+    return {
+        "accent": "#%02X%02X%02X" % _parse_hex(accent_hex),
+        "light": light,
+        "dark": dark,
+        "contrast_checks": {
+            "light_body": check_wcag_contrast(light["semantic"]["text_primary"], light["bg"]),
+            "light_secondary": check_wcag_contrast(light["semantic"]["text_secondary"], light["bg"]),
+            "light_accent": check_wcag_contrast(light["semantic"]["accent_fg"], light["bg"], large_text=True),
+            "dark_body": check_wcag_contrast(dark["semantic"]["text_primary"], dark["bg"]),
+            "dark_secondary": check_wcag_contrast(dark["semantic"]["text_secondary"], dark["bg"]),
+            "dark_accent": check_wcag_contrast(dark["semantic"]["accent_fg"], dark["bg"], large_text=True),
+        },
+    }
+
+
+def colorblind_safe_series(n: int = 6, accent_hex: str | None = None) -> list[str]:
+    """返回 n 个高辨识度、灰度可区分、零 Tailwind 的科研图表与表格系列色。"""
+    base = list(SCIENTIFIC_SERIES_HEXES)
+    if accent_hex:
+        clean = nudge_away_from_tailwind("#%02X%02X%02X" % _parse_hex(accent_hex))
+        base = [clean] + [c for c in base if c.upper() != clean.upper()]
+    if n <= len(base):
+        return base[:n]
+    out = list(base)
+    idx = 0
+    while len(out) < n:
+        h = (idx * 53.0 + 18.0) % 360.0
+        L = 0.44 if idx % 2 == 0 else 0.62
+        out.append(nudge_away_from_tailwind(oklch_to_hex(L, 0.13, h)))
+        idx += 1
+    return out[:n]
+
+
+def export_latex_xcolor(theme: dict[str, Any]) -> str:
+    """将统一主题色板导出为可直接 \\input 的 LaTeX xcolor 定义。"""
+    def _hex6(v: str) -> str:
+        r, g, b = _parse_hex(v)
+        return f"{r:02X}{g:02X}{b:02X}"
+
+    lines = [
+        "% Auto-generated by yf-design palette.py (zero-Tailwind OKLCH tokens)",
+        f"\\definecolor{{yfBg}}{{HTML}}{{{_hex6(theme['bg'])}}}",
+        f"\\definecolor{{yfInk}}{{HTML}}{{{_hex6(theme['ink'])}}}",
+        f"\\definecolor{{yfAccent}}{{HTML}}{{{_hex6(theme['accent'])}}}",
+        f"\\definecolor{{yfAccentDark}}{{HTML}}{{{_hex6(theme['accent_scale']['700'])}}}",
+        f"\\definecolor{{yfAccentSoft}}{{HTML}}{{{_hex6(theme['accent_scale']['100'])}}}",
+        f"\\definecolor{{yfMuted}}{{HTML}}{{{_hex6(theme['semantic']['text_secondary'])}}}",
+        f"\\definecolor{{yfBorder}}{{HTML}}{{{_hex6(theme['semantic']['border_subtle'])}}}",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def resolve_theme(
+    *,
+    palette_name: str | None = None,
+    theme_path: Path | None = None,
+    font_style: str | None = None,
+    saved_theme: str | None = None,
+    default_palette: str | None = None,
+    default_font: str | None = None,
+) -> dict[str, Any] | None:
+    """解析预设色板或外部 theme.json，返回完整令牌字典（未指定则返回 None 保零入侵）。"""
+    raw: dict[str, Any] = {}
+    if theme_path is not None or saved_theme is not None:
+        raw = json.loads(theme_path.read_text(encoding="utf-8-sig") if theme_path is not None else saved_theme)
+        if not isinstance(raw, dict):
+            raise ValueError("主题须为 JSON 对象。")
+        for key in ("bg", "ink", "accent"):
+            if key in raw:
+                value = raw[key]
+                if not isinstance(value, str) or not re.fullmatch(r"#?(?:[0-9a-fA-F]{3}){1,2}", value.strip()):
+                    raise ValueError(f"主题 {key} 须为 #RGB 或 #RRGGBB。")
+                raw[key] = "#" + value.strip().lstrip("#")
+        if not isinstance(raw.get("palette", ""), str) or raw.get("polarity", "light") not in ("light", "dark"):
+            raise ValueError("主题 palette 须为预设名，polarity 须为 light 或 dark。")
+    if palette_name and theme_path is None:
+        # 换色板时清除改稿内的旧色值，保留单独选择的字体。
+        default_font = raw.get("font_style") or default_font
+        raw = {}
+    chosen_pal = (palette_name or raw.get("palette") or default_palette or "").strip().lower()
+    if chosen_pal and chosen_pal not in ALL_PALETTES:
+        raise ValueError(f"未知策展色板 {chosen_pal!r}，可选：{', '.join(ALL_PALETTES)}")
+    if not chosen_pal and not raw and not font_style and not default_font:
+        return None
+    preset = ALL_PALETTES.get(chosen_pal, {})
+    polarity = str(raw.get("polarity") or preset.get("polarity") or "light")
+    bg = raw.get("bg") or preset.get("bg")
+    ink = raw.get("ink") or preset.get("ink")
+    accent = str(raw.get("accent") or preset.get("accent") or "#B84A27")
+    pal = build_poster_palette(accent, polarity, bg_hex=bg, ink_hex=ink)
+    fs_key = str(font_style or raw.get("font_style") or default_font or "editorial-tech").strip().lower()
+    if fs_key not in FONT_PRESETS:
+        raise ValueError(f"未知字体预设 {fs_key!r}，可选：{', '.join(FONT_PRESETS)}")
+    pal["font_style"] = fs_key
+    pal["fonts"] = FONT_PRESETS[fs_key]
+    if chosen_pal:
+        pal["palette_name"] = chosen_pal
+    return pal
+
+
+def build_base_css_tokens(theme: dict[str, Any] | None = None) -> str:
+    """生成注入 <head> 的零副作用出版级光学排版、同心圆角与可选策展色板 CSS。"""
+    fonts = (theme or {}).get("fonts") or FONT_PRESETS["editorial-tech"]
+    lines = [
+        f"--font-display:{fonts['display']};",
+        f"--font-sans:{fonts['sans']};",
+        f"--font-num:{fonts['num']};",
+        "--r-outer:20px;--r-pad:14px;--r-inner:max(0px,calc(var(--r-outer) - var(--r-pad)));",
+    ]
+    if theme is not None:
+        lines.append(f"--bg:{theme['bg']};--ink:{theme['ink']};--accent:{theme['accent']};")
+        for k, v in theme["accent_scale"].items():
+            lines.append(f"--accent-{k}:{v};")
+        for k, v in theme["neutral_scale"].items():
+            lines.append(f"--neutral-{k}:{v};")
+        for k, v in theme["surfaces"].items():
+            lines.append(f"--{k.replace('_', '-')}:{v};")
+        for k, v in theme["semantic"].items():
+            lines.append(f"--{k.replace('_', '-')}:{v};")
+        lines.append(
+            f"--shadow-tint:{theme['shadow_tint']};"
+            f"--shadow-soft:{theme['shadow_soft']};"
+            f"--shadow-elevated:{theme['shadow_elevated']};"
+        )
+    utility_css = (
+        ":where([data-yf-poster]){font-kerning:normal;font-optical-sizing:auto;"
+        "-webkit-font-smoothing:antialiased;}"
+        ":where([data-yf-poster] h1,[data-yf-poster] h2,[data-yf-poster] h3){text-wrap:balance;}"
+        ".num{font-family:var(--font-num);font-variant-numeric:tabular-nums;}"
+        ".opt-list{list-style-position:outside;padding-left:1.1em;}"
+        ".opt-quote{text-indent:-0.45em;}"
+        ".r-concentric-wrap{border-radius:var(--r-outer);padding:var(--r-pad);}"
+        ".r-concentric-inner{border-radius:var(--r-inner);}"
+    )
+    return f":root{{{''.join(lines)}}}{utility_css}"
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="yf-design OKLCH 色板、语义令牌、LaTeX xcolor 与 WCAG 对比度工具")
+    parser.add_argument("--palette", default="warm-editorial", help="预设色板名")
+    parser.add_argument("--accent", help="自定义品牌强调色 #RRGGBB（覆盖预设）")
+    parser.add_argument("--polarity", choices=("light", "dark"), default="light")
+    parser.add_argument("--format", choices=("json", "css", "latex", "tokens"), default="json")
+    parser.add_argument("--contrast", nargs=2, metavar=("FG", "BG"), help="计算两个十六进制颜色的 WCAG 对比度")
+    parser.add_argument("--large", action="store_true", help="配合 --contrast 使用大字/控件 3:1 门槛")
+    args = parser.parse_args(argv)
+
+    if args.contrast:
+        res = check_wcag_contrast(args.contrast[0], args.contrast[1], large_text=args.large)
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0 if res["pass"] else 1
+
+    if args.format == "tokens":
+        accent = args.accent or ALL_PALETTES.get(args.palette, {}).get("accent", "#B84A27")
+        print(json.dumps(build_semantic_tokens(accent), ensure_ascii=False, indent=2))
+        return 0
+
+    theme = build_poster_palette(args.accent, args.polarity) if args.accent else resolve_theme(palette_name=args.palette)
+    assert theme is not None
+    if args.format == "css":
+        print(build_base_css_tokens(theme))
+    elif args.format == "latex":
+        print(export_latex_xcolor(theme))
+    else:
+        print(json.dumps(theme, ensure_ascii=False, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

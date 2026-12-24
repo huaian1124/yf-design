@@ -1,0 +1,158 @@
+"""yf-design v3.0.0 全量并发与按依赖路由测试调度器。"""
+from __future__ import annotations
+
+import argparse
+from concurrent.futures import ThreadPoolExecutor, as_completed
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import time
+
+REPO = Path(__file__).resolve().parents[1]
+TESTS_DIR = REPO / "tests"
+RAN_RE = re.compile(r"Ran\s+(\d+)\s+tests?\s+in\s+([\d.]+)s")
+SKIP_RE = re.compile(r"skipped=(\d+)")
+
+
+def _probe(py_exe: str, mods: tuple[str, ...]) -> set[str]:
+    code = (
+        "import importlib.util, json; "
+        f"print(json.dumps([m for m in {list(mods)!r} if importlib.util.find_spec(m) is not None]))"
+    )
+    try:
+        proc = subprocess.run([py_exe, "-c", code], capture_output=True, encoding="utf-8", timeout=10)
+        if proc.returncode == 0 and proc.stdout.strip():
+            return set(json.loads(proc.stdout.strip()))
+    except Exception:
+        pass
+    return set()
+
+
+def _discover_runtime(explicit: str | None) -> str | None:
+    if explicit:
+        return explicit if Path(explicit).is_file() else None
+    for env_key in ("YF_DESIGN_RUNTIME_PY", "YF_IMAGE_RUNTIME_PY"):
+        env_p = os.environ.get(env_key)
+        if env_p and Path(env_p).is_file():
+            return env_p
+    for base in (REPO, REPO.parent):
+        for rel in (
+            ".yf-design-runtime/Scripts/python.exe",
+            ".yf-design-runtime/bin/python",
+        ):
+            cand = base / rel
+            if cand.is_file():
+                return str(cand)
+    return None
+
+
+def _run_job(label: str, cmd: list[str]) -> dict:
+    t0 = time.perf_counter()
+    proc = subprocess.run(cmd, cwd=str(REPO), capture_output=True, encoding="utf-8", errors="replace", timeout=180)
+    dt = time.perf_counter() - t0
+    combined = (proc.stderr or "") + "\n" + (proc.stdout or "")
+    ran = int(m.group(1)) if (m := RAN_RE.search(combined)) else 0
+    skipped = int(ms.group(1)) if (ms := SKIP_RE.search(combined)) else 0
+    return {
+        "label": label, "ok": proc.returncode == 0, "returncode": proc.returncode,
+        "seconds": round(dt, 2), "ran": ran, "skipped": skipped,
+        "output": combined.strip() if proc.returncode != 0 else "",
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--runtime-python", help="具备 Playwright + psd-tools + Office 依赖的 .yf-design-runtime Python 路径")
+    parser.add_argument("--workers", type=int, default=min(6, max(2, os.cpu_count() or 4)))
+    parser.add_argument("--serial", action="store_true")
+    parser.add_argument("--json", dest="as_json", action="store_true")
+    args = parser.parse_args(argv)
+
+    main_py = sys.executable
+    rt_py = _discover_runtime(args.runtime_python)
+    all_mods = ("playwright", "psd_tools", "cv2", "docx", "openpyxl", "pymupdf", "matplotlib")
+    mods_main = _probe(main_py, all_mods)
+    mods_rt = _probe(rt_py, all_mods) if rt_py else set()
+
+    def pick_py(required: set[str]) -> str:
+        if rt_py and required <= mods_rt:
+            return rt_py
+        if required <= mods_main:
+            return main_py
+        return rt_py if (rt_py and len(required & mods_rt) > len(required & mods_main)) else main_py
+
+    req_map = {
+        "test_poster.py": {"playwright", "psd_tools"},
+        "test_image_to_psd.py": {"psd_tools", "cv2"},
+        "test_v200_aesthetics_and_2k.py": {"playwright", "psd_tools"},
+        "test_setup_runtime.py": set(),
+        "test_ui_aesthetic.py": set(),
+        "test_brand_and_figures.py": {"matplotlib"},
+        "test_docx_and_tables.py": {"docx", "openpyxl"},
+        "test_pdf_and_latex.py": {"playwright", "pymupdf"},
+    }
+    split_targets = {
+        "test_poster.py": [
+            ("test_poster.batch", "tests.test_poster.PosterTests.test_batch_exports_each_size_and_matches_single_render"),
+            ("test_poster.psd_clip", "tests.test_poster.PosterTests.test_psd_clips_safe_layers_and_preserves_effect_overflow"),
+            ("test_poster.psd_core", "tests.test_poster.PosterTests.test_psd_preserves_chinese_names_and_the_composed_image"),
+            ("test_poster.psd_preview", "tests.test_poster.PosterTests.test_psd_uses_validated_preview_without_recomposing_on_save"),
+            ("test_poster.json_cli", "tests.test_poster.PosterTests.test_json_keeps_canvas_issue_details_and_cli_exit_status"),
+            ("test_poster.unit", "tests.test_poster.PosterTests.test_embeds_images_and_keeps_chinese_text_when_rebuilt"),
+            ("test_poster.local", "tests.test_poster.PosterTests.test_keeps_project_assets_local"),
+            ("test_poster.csp", "tests.test_poster.PosterTests.test_disallows_arbitrary_scripts_and_remote_css"),
+            ("test_poster.once", "tests.test_poster.PosterTests.test_batch_compilation_reads_each_asset_once"),
+        ],
+    }
+    jobs: list[tuple[str, list[str]]] = []
+    for path in sorted(TESTS_DIR.glob("test_*.py")):
+        chosen = pick_py(req_map.get(path.name, set()))
+        if path.name in split_targets and not args.serial:
+            for lbl, target in split_targets[path.name]:
+                jobs.append((lbl, [chosen, "-X", "utf8", "-B", "-m", "unittest", target]))
+        else:
+            jobs.append((path.stem, [chosen, "-X", "utf8", "-B", "-m", "unittest", f"tests.{path.stem}"]))
+
+    heavy_priority = {
+        "test_v200_aesthetics_and_2k": 0, "test_pdf_and_latex": 1, "test_poster.psd_clip": 2,
+        "test_poster.batch": 3, "test_poster.psd_core": 4, "test_poster.psd_preview": 5,
+        "test_poster.json_cli": 6, "test_image_to_psd": 7,
+    }
+    if not args.serial:
+        jobs.sort(key=lambda item: (heavy_priority.get(item[0], 50), item[0]))
+
+    t0 = time.perf_counter()
+    results: list[dict] = []
+    workers = 1 if args.serial else max(1, min(args.workers, len(jobs)))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futs = [pool.submit(_run_job, lbl, cmd) for lbl, cmd in jobs]
+        for fut in as_completed(futs):
+            results.append(fut.result())
+    wall = round(time.perf_counter() - t0, 2)
+    results.sort(key=lambda r: -r["seconds"])
+    failed = [r for r in results if not r["ok"]]
+    summary = {
+        "ok": not failed, "wall_seconds": wall, "workers": workers,
+        "total_tests": sum(r["ran"] for r in results),
+        "total_skipped": sum(r["skipped"] for r in results),
+        "jobs": [{"label": r["label"], "s": r["seconds"], "ran": r["ran"], "ok": r["ok"]} for r in results],
+        "failures": [{"label": r["label"], "rc": r["returncode"], "output": r["output"][-1200:]} for r in failed],
+    }
+    if args.as_json:
+        print(json.dumps(summary, ensure_ascii=False))
+    else:
+        status = "PASS" if summary["ok"] else "FAIL"
+        print(f"[yf-design tests] {status} | {summary['total_tests']} tests ({summary['total_skipped']} skipped) | "
+              f"{len(jobs)} jobs x {workers}w | wall={wall:.2f}s")
+        for r in results:
+            print(f"  {r['seconds']:5.2f}s  [{'OK' if r['ok'] else 'FAIL':4s}] {r['label']} ({r['ran']} tests)")
+        for f in failed:
+            print(f"\n--- FAILED: {f['label']} (rc={f['returncode']}) ---\n{f['output']}\n")
+    return 0 if summary["ok"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
