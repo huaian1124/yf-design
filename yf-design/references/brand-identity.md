@@ -1,4 +1,4 @@
-# 品牌视觉、Logo、零 API 几何 SVG、ISO 矢量 QR 码、CIP 样机与 Banner 规范（v3.6.0）
+# 品牌视觉、Logo、零 API 几何 SVG、ISO 矢量 QR 码、CIP 样机与 Banner 规范（v3.7.0）
 
 融合原 `design` 的 Logo（55+ 风格）/ CIP（50+ 交付物）/ SVG Icon（15+ 风格）/ Banner 知识库与 `yf-design` 的零 Tailwind OKLCH 色彩引擎。
 
@@ -8,7 +8,7 @@
 2. **零 API 可编辑几何品牌 SVG**：无外网或未配置生图 API 时，直接用 `brand_kit.py generate-svg` 生成 5 种精致几何原语风格（`hexagon` / `monogram` / `circle-badge` / `minimal-grid` / `diamond`），支持中英文转义、副标题横排与 `--icon-only` 1:1 徽标。
 3. **零依赖 ISO/IEC 18004 矢量 QR Code SVG**：用 `brand_kit.py generate-qr`（底层 `scripts/qr_svg.py`）纯标准库生成 Version 1–6、EC `L`/`M`、紧凑单 `<path>` 且带 `quiet_zone >= 4` 静区的矢量二维码（支持 UTF-8 中文与长 URL 多块交错）；默认绑定 OKLCH 色板并校验 WCAG 对比度，深色极性色板自动切换浅底深码或输出 `inverted_warning` 保障扫码可靠性。
 4. **AI Logo 与 CIP 样机套件**：AI 生成 Logo 始终要求纯白底（`#FFFFFF`）、居中留白 20%、无样机透视；基于已定稿 Logo 生成名片、信纸、包装、工牌等材质样机，并用 `brand_kit.py gallery` 打包离线 HTML 画廊交付审阅。
-5. **SVG 图标与多平台 Banner**：图标固定 `viewBox="0 0 24 24"`、统一 2px 描边；Banner 先定画幅与安全区（核心信息居于中心 70–80%，单主 CTA），用 `scripts/poster.py --sizes ... --scale 2 --strict-aesthetic` 批量输出 2K PNG/PSD。
+5. **SVG 图标与多平台 Banner**：图标固定 `viewBox="0 0 24 24"`、统一 2px 描边；Banner 先定画幅与安全区（核心信息居于中心 70–80%，单主 CTA），可直接用 `scripts/poster_factory.py build --template social-cover --platforms wechat,xiaohongshu,github`（同源复用 `BANNER_PRESETS` 并支持内联几何品牌 SVG 与 QR 码）或 `scripts/poster.py --sizes ... --scale 2 --strict-aesthetic` 批量输出 2K PNG/PSD。
 
 ## 常用命令
 

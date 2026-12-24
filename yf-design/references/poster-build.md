@@ -1,8 +1,8 @@
-# 构建与导出（v2.1.0）
+# 构建与导出（v3.7.0）
 
-## 准备源稿
+## 海报 5 模板工厂与准备源稿
 
-在项目里维护 `poster.html` 和 `assets/`。可从 [starter.html](../assets/starter.html) 起步，再按设计重写排版。源稿采用完整的 UTF-8 HTML、内联 CSS 和本地相对素材路径。把唯一的海报根元素标为 `data-yf-poster`，可选附加 `data-yf-palette="<策展色板>"` 与 `data-yf-font="editorial-tech|poster-bold|literary|academic"`。将需要浏览器改字的纯文本元素标为 `data-yf-edit="字段名"`。引擎自动注入零副作用的光学排版、三轨字体变量与同心圆角 Tokens（`--r-outer`/`--r-pad`/`--r-inner`、`.r-concentric-wrap`/`.r-concentric-inner`、`.num`、`.opt-list`）。
+除手写源稿外，可直接用 `scripts/poster_factory.py` 一键生成 5 套零 Tailwind 响应式模板（`event-poster`、`academic-poster`、`product-launch`、`social-cover`、`recruit-poster`），自动内联 `brand_kit.py` 几何品牌 SVG 与 `qr_svg.py` 矢量二维码、挂载 `data-yf-layer` / `data-yf-edit`，并支持 `--platforms wechat,xiaohongshu,github` 单次 Chromium 批量渲染多平台社媒封面。手写项目时维护 `poster.html` 和 `assets/`，可从 [starter.html](../assets/starter.html) 起步；把唯一根元素标为 `data-yf-poster`，可选附加 `data-yf-palette` 与 `data-yf-font`，可改字文本标为 `data-yf-edit="字段名"`，引擎自动注入光学排版、三轨字体与同心圆角 Tokens（`--r-outer`/`--r-inner`、`.num`、`.opt-list`）。
 
 离线源稿的 href 和 xlink:href 仅允许页内片段。theme.json 的 bg、ink、accent 使用三位或六位十六进制颜色，polarity 限 light 或 dark。输出、报告、素材与源稿分开存放，已有同名成品会被替换。仅处理已检查的静态源稿，勿把构建脚本当成通用 HTML 清洗工具。
 
@@ -17,6 +17,11 @@
 Windows 可以把 `python` 换为虚拟环境的 `Scripts/python.exe`，`<技能目录>` 指当前已加载的 `SKILL.md` 所在位置。
 
 ```powershell
+# 0. 海报 5 模板工厂与一键多平台社媒封面（复用单次 Chromium 与灰度门禁）
+python -X utf8 "<技能目录>/scripts/poster_factory.py" list
+python -X utf8 "<技能目录>/scripts/poster_factory.py" build --template event-poster --title "秩序与留白" --qr-url "https://example.org" --brand "青瓷工坊" --out-dir dist --strict-aesthetic --audit-grayscale
+python -X utf8 "<技能目录>/scripts/poster_factory.py" build --template social-cover --platforms wechat,xiaohongshu,github --out-dir dist-social --strict-aesthetic --audit-grayscale
+
 # 1. 环境自检与参考图视觉 DNA 抽色（可选，零 Tailwind 输出 theme.json）
 python -X utf8 "<技能目录>/scripts/poster.py" --doctor
 python -X utf8 "<技能目录>/scripts/extract_palette.py" "参考图.jpg" --out "theme.json" --compact

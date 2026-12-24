@@ -1,4 +1,4 @@
-# 学术论文与专业文档 DOCX 排版规范（v3.6.0）
+# 学术论文与专业文档 DOCX 排版规范（v3.7.0）
 
 ## 核心排版与出版纪律
 
@@ -7,7 +7,7 @@
 - **行内 + 独立原生 OMML 公式与富文本**：`docx_builder.py` 支持段落/列表行内 `$...$` 公式、`` `code` ``、`**粗体**`、`*斜体*` 与货币金额 `$5 - $10` 误判防护；独立公式优先经 Pandoc（带 LRU 深拷贝缓存）转为原生 `<m:oMath>`，置于无边框两列表实现「居中公式 + 右对齐 `(1)` 编号」。
 - **双栏连续分节与学位论文分节**：`columns: 2` 自动保持标题与摘要首节单栏，正文经 `CONTINUOUS` 连续分节切换双栏（栏间距 `420` twips），单图默认收窄至 `3.0` 英寸；`template: cn-thesis` 自动编排封面、中英双摘要、罗马页码前置节 + 自动 TOC 域 + 阿拉伯页码重置正文节；`code_blocks` 渲染为等宽浅底带标头代码框。
 - **中英双字体显式绑定**：所有正文、标题、表格、页眉页脚与参考文献均写入 `w:eastAsia`（宋体/黑体/微软雅黑）与 `w:ascii`（Times New Roman / Segoe UI），杜绝 Word/WPS 中文回退乱码。
-- **模板套用、反向抽取、原生修订与视觉闭环**：传 `--template-docx` 复用高校/期刊母版；`extract` 反向抽取大纲、段落（含 `<m:t>` 公式文本）与表格 JSON；`revise` 在副本写入原生 `w:del`/`w:ins` 修订；`--visual-audit` 经 LibreOffice → PDF → PyMuPDF → 灰度对照图闭环实测。
+- **母版智能探测、原生批注与修订、反向抽取与视觉闭环**：`inspect-template` 自动探测高校/期刊 `.docx` 母版的页面尺寸、页边距与中英文样式映射，传 `--template-docx` 复用母版样式；`comment` 在副本写入原生 Word 审阅批注（`w:comment`，支持增量追加且严禁覆盖原稿）；`revise` 在副本写入原生 `w:del`/`w:ins` 修订；`extract` 反向抽取大纲、段落（含 `<m:t>` 公式文本）与表格 JSON；`--visual-audit` 经 LibreOffice → PDF → PyMuPDF → 灰度对照图闭环实测。
 
 ## 常用命令
 
@@ -19,7 +19,9 @@ python -X utf8 "<技能目录>/scripts/paper_ingest.py" compile my-paper/manuscr
 # 2. 由 JSON 生成 DOCX（支持 cn-paper / cn-thesis / columns: 2 / --template-docx / --visual-audit）
 python -X utf8 "<技能目录>/scripts/docx_builder.py" build paper.json --out dist/paper.docx --palette academic-paper --visual-audit
 
-# 3. 副本原生修订、反向结构抽取与结构/OMML 审计
+# 3. 母版样式探测、副本原生审阅批注/修订、反向抽取与结构/OMML 审计
+python -X utf8 "<技能目录>/scripts/docx_builder.py" inspect-template school_template.docx
+python -X utf8 "<技能目录>/scripts/docx_builder.py" comment dist/paper.docx --out dist/paper_cmt.docx --comment "关键结论=>请补充误差置信区间" --author "审稿人"
 python -X utf8 "<技能目录>/scripts/docx_builder.py" revise dist/paper.docx --out dist/paper_rev.docx --replace "旧表述=>新表述"
 python -X utf8 "<技能目录>/scripts/docx_builder.py" extract dist/paper.docx --out dist/extracted.json
 python -X utf8 "<技能目录>/scripts/docx_builder.py" inspect dist/paper.docx

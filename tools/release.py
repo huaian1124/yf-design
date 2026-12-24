@@ -40,20 +40,85 @@ def read_skill_version() -> tuple[str, int]:
     return m.group(1), len(text.splitlines())
 
 
-def audit_context_budget() -> dict:
-    """检查 SKILL.md 路由行数与各参考文档体积，防上下文膨胀。"""
+SKILL_MD_LINE_LIMIT = 50
+REFERENCE_LINE_LIMIT = 90
+MD_LINK_RE = re.compile(r"\]\(([^)]+)\)")
+SCRIPT_REF_RE = re.compile(r"scripts/([a-zA-Z0-9_]+\.py)")
+
+
+def audit_skill_hygiene() -> dict:
+    """检查 SKILL.md 与参考手册体积、估算 Token 预算、相对链接完整性与脚本引用一致性。"""
     ver, skill_lines = read_skill_version()
+    skill_text = SKILL_MD.read_text(encoding="utf-8")
+    skill_chars = len(skill_text)
+    skill_bytes = SKILL_MD.stat().st_size
+    skill_est_tokens = round(skill_chars / 2.2)
+
     refs = sorted((PKG_DIR / "references").glob("*.md"))
-    ref_stats = [{"file": p.name, "lines": len(p.read_text(encoding="utf-8").splitlines()), "bytes": p.stat().st_size} for p in refs]
-    ok = skill_lines <= 60 and all(r["lines"] <= 90 for r in ref_stats)
+    ref_stats: list[dict] = []
+    docs_to_scan: list[tuple[Path, str]] = [(SKILL_MD, skill_text)]
+    for p in refs:
+        txt = p.read_text(encoding="utf-8")
+        chars = len(txt)
+        ref_stats.append({
+            "file": p.name,
+            "lines": len(txt.splitlines()),
+            "chars": chars,
+            "bytes": p.stat().st_size,
+            "est_tokens": round(chars / 2.2),
+        })
+        docs_to_scan.append((p, txt))
+
+    broken_links: list[dict] = []
+    missing_scripts: list[dict] = []
+    seen_missing: set[tuple[str, str]] = set()
+    for doc_path, doc_text in docs_to_scan:
+        rel_src = doc_path.relative_to(PKG_DIR).as_posix()
+        for raw_target in MD_LINK_RE.findall(doc_text):
+            target = raw_target.strip().split()[0].strip("<>")
+            if not target or target.startswith(("#", "http://", "https://", "mailto:")):
+                continue
+            path_part = target.split("#", 1)[0]
+            if not path_part:
+                continue
+            resolved = (doc_path.parent / path_part).resolve()
+            if not resolved.exists():
+                broken_links.append({"source": rel_src, "target": target})
+        for script_name in SCRIPT_REF_RE.findall(doc_text):
+            if not (PKG_DIR / "scripts" / script_name).is_file():
+                key = (rel_src, script_name)
+                if key not in seen_missing:
+                    seen_missing.add(key)
+                    missing_scripts.append({"source": rel_src, "script": f"scripts/{script_name}"})
+
+    est_total_tokens = skill_est_tokens + sum(r["est_tokens"] for r in ref_stats)
+    ok = (
+        skill_lines <= SKILL_MD_LINE_LIMIT
+        and all(r["lines"] <= REFERENCE_LINE_LIMIT for r in ref_stats)
+        and not broken_links
+        and not missing_scripts
+    )
     return {
         "ok": ok,
         "version": ver,
         "skill_md_lines": skill_lines,
-        "skill_md_limit": 60,
+        "skill_md_limit": SKILL_MD_LINE_LIMIT,
+        "skill_md_chars": skill_chars,
+        "skill_md_bytes": skill_bytes,
+        "skill_md_est_tokens": skill_est_tokens,
+        "token_estimator": "round(chars / 2.2)",
+        "est_total_tokens": est_total_tokens,
+        "broken_links": broken_links,
+        "missing_scripts": missing_scripts,
         "reference_count": len(ref_stats),
+        "reference_line_limit": REFERENCE_LINE_LIMIT,
         "references": ref_stats,
     }
+
+
+def audit_context_budget() -> dict:
+    """兼容旧接口：委托 audit_skill_hygiene() 检查 SKILL.md 路由行数、参考文档体积与链接/脚本卫生。"""
+    return audit_skill_hygiene()
 
 
 def build_zip(out_zip: Path) -> tuple[Path, str]:
@@ -101,10 +166,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--repo", default="huaian1124/yf-design", help="GitHub 仓库名")
     parser.add_argument("--title", help="GitHub Release 标题")
     parser.add_argument("--notes", help="GitHub Release 说明文本")
+    parser.add_argument("--hygiene-only", action="store_true", help="仅执行技能卫生与上下文预算审计并输出 JSON")
     parser.add_argument("--dry-run", action="store_true", help="仅做检查和演练，不写本地安装目录也不推送远端")
     args = parser.parse_args(argv)
 
-    budget = audit_context_budget()
+    budget = audit_skill_hygiene()
+    if args.hygiene_only:
+        print(json.dumps(budget, ensure_ascii=False, indent=2))
+        return 0 if budget["ok"] else 1
     ver = budget["version"]
     if args.version and args.version != ver:
         raise SystemExit(f"版本号不一致：参数 {args.version} != SKILL.md {ver}")

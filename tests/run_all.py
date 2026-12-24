@@ -1,4 +1,4 @@
-"""yf-design v3.6.0 全量并发与按依赖路由测试调度器。"""
+"""yf-design v3.7.0 全量并发与按依赖路由测试调度器。"""
 from __future__ import annotations
 
 import argparse
@@ -100,6 +100,8 @@ def main(argv: list[str] | None = None) -> int:
         "test_v350_table_ui_doctor.py": {"playwright", "openpyxl"},
         "test_v360_xref_footnotes_layout.py": {"playwright", "docx", "pymupdf", "matplotlib"},
         "test_v360_qr_svg.py": {"cv2"},
+        "test_v370_docx_comments_template.py": {"docx", "pymupdf"},
+        "test_v370_poster_factory_hygiene.py": {"playwright", "psd_tools"},
     }
     split_targets = {
         "test_poster.py": [
@@ -124,11 +126,12 @@ def main(argv: list[str] | None = None) -> int:
             jobs.append((path.stem, [chosen, "-X", "utf8", "-B", "-m", "unittest", f"tests.{path.stem}"]))
 
     heavy_priority = {
-        "test_v200_aesthetics_and_2k": 0, "test_v360_xref_footnotes_layout": 1, "test_v350_paper_pipeline": 2,
-        "test_v340_latex_viz_brand": 3, "test_pdf_and_latex": 4, "test_v340_doc_pdf": 5,
-        "test_v350_table_ui_doctor": 6, "test_poster.psd_clip": 7, "test_poster.batch": 8,
-        "test_poster.psd_core": 9, "test_poster.psd_preview": 10, "test_poster.json_cli": 11,
-        "test_image_to_psd": 12,
+        "test_v200_aesthetics_and_2k": 0, "test_v370_poster_factory_hygiene": 1,
+        "test_v360_xref_footnotes_layout": 2, "test_v350_paper_pipeline": 3,
+        "test_v340_latex_viz_brand": 4, "test_pdf_and_latex": 5, "test_v340_doc_pdf": 6,
+        "test_v350_table_ui_doctor": 7, "test_poster.psd_clip": 8, "test_poster.batch": 9,
+        "test_poster.psd_core": 10, "test_poster.psd_preview": 11, "test_poster.json_cli": 12,
+        "test_image_to_psd": 13,
     }
     if not args.serial:
         jobs.sort(key=lambda item: (heavy_priority.get(item[0], 50), item[0]))

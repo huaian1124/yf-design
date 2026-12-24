@@ -23,6 +23,10 @@ from palette import ALL_PALETTES, _parse_hex, resolve_theme
 
 OMML_NS = "http://schemas.openxmlformats.org/officeDocument/2006/math"
 W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+REL_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
+CT_NS = "http://schemas.openxmlformats.org/package/2006/content-types"
+COMMENTS_REL_TYPE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments"
+COMMENTS_CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml"
 
 
 def _rgb_tuple(hex_str: str) -> tuple[int, int, int]:
@@ -744,6 +748,261 @@ def patch_docx_with_revision(
     return {"ok": audit["ok"] and applied > 0, "output": str(out_docx), "revisions_applied": applied, "audit": audit}
 
 
+def add_docx_comments(
+    src_docx: Path,
+    out_docx: Path,
+    comments: dict[str, str] | list[tuple[str, str]],
+    *,
+    author: str = "yf-design",
+    initials: str = "YF",
+) -> dict[str, Any]:
+    """在副本上向命中文本插入 Word 原生审阅批注（w:comment），支持增量追加，绝不覆盖原文件。"""
+    from lxml import etree
+
+    src_docx = Path(src_docx)
+    out_docx = Path(out_docx)
+    if src_docx.resolve() == out_docx.resolve():
+        raise ValueError("审阅批注须输出到新副本路径，严禁覆盖原文件。")
+    out_docx.parent.mkdir(parents=True, exist_ok=True)
+
+    comment_pairs: list[tuple[str, str]] = (
+        list(comments.items()) if isinstance(comments, dict) else [(str(k), str(v)) for k, v in comments]
+    )
+    now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    xml_space_attr = "{http://www.w3.org/XML/1998/namespace}space"
+
+    with zipfile.ZipFile(src_docx, "r") as zin:
+        existing_names = set(zin.namelist())
+        if "word/comments.xml" in existing_names:
+            comments_root = etree.fromstring(zin.read("word/comments.xml"))
+            existing_ids: list[int] = []
+            for c_node in comments_root.findall(f"{{{W_NS}}}comment"):
+                raw_id = c_node.get(f"{{{W_NS}}}id")
+                if raw_id is not None and raw_id.lstrip("-").isdigit():
+                    existing_ids.append(int(raw_id))
+            next_id = (max(existing_ids) + 1) if existing_ids else 0
+        else:
+            comments_root = etree.Element(f"{{{W_NS}}}comments", nsmap={"w": W_NS})
+            next_id = 0
+
+        doc_root = etree.fromstring(zin.read("word/document.xml"))
+        applied = 0
+
+        for target_txt, comment_txt in comment_pairs:
+            if not target_txt:
+                continue
+            matched_once = False
+            for p in doc_root.findall(f".//{{{W_NS}}}p"):
+                for r in list(p.findall(f"{{{W_NS}}}r")):
+                    t = r.find(f"{{{W_NS}}}t")
+                    if t is None or not t.text or target_txt not in t.text:
+                        continue
+                    idx = list(p).index(r)
+                    rpr = r.find(f"{{{W_NS}}}rPr")
+                    before, matched, after = t.text.partition(target_txt)
+                    p.remove(r)
+                    insert_pos = idx
+
+                    if before:
+                        rb = etree.Element(f"{{{W_NS}}}r")
+                        if rpr is not None:
+                            rb.append(copy.deepcopy(rpr))
+                        tb = etree.SubElement(rb, f"{{{W_NS}}}t")
+                        tb.set(xml_space_attr, "preserve")
+                        tb.text = before
+                        p.insert(insert_pos, rb)
+                        insert_pos += 1
+
+                    cid = str(next_id)
+                    next_id += 1
+
+                    c_start = etree.Element(f"{{{W_NS}}}commentRangeStart", {f"{{{W_NS}}}id": cid})
+                    p.insert(insert_pos, c_start)
+                    insert_pos += 1
+
+                    rt = etree.Element(f"{{{W_NS}}}r")
+                    if rpr is not None:
+                        rt.append(copy.deepcopy(rpr))
+                    tt = etree.SubElement(rt, f"{{{W_NS}}}t")
+                    tt.set(xml_space_attr, "preserve")
+                    tt.text = matched
+                    p.insert(insert_pos, rt)
+                    insert_pos += 1
+
+                    c_end = etree.Element(f"{{{W_NS}}}commentRangeEnd", {f"{{{W_NS}}}id": cid})
+                    p.insert(insert_pos, c_end)
+                    insert_pos += 1
+
+                    r_ref = etree.Element(f"{{{W_NS}}}r")
+                    r_ref_pr = etree.SubElement(r_ref, f"{{{W_NS}}}rPr")
+                    r_ref_style = etree.SubElement(r_ref_pr, f"{{{W_NS}}}rStyle")
+                    r_ref_style.set(f"{{{W_NS}}}val", "CommentReference")
+                    c_ref = etree.SubElement(r_ref, f"{{{W_NS}}}commentReference")
+                    c_ref.set(f"{{{W_NS}}}id", cid)
+                    p.insert(insert_pos, r_ref)
+                    insert_pos += 1
+
+                    if after:
+                        ra = etree.Element(f"{{{W_NS}}}r")
+                        if rpr is not None:
+                            ra.append(copy.deepcopy(rpr))
+                        ta = etree.SubElement(ra, f"{{{W_NS}}}t")
+                        ta.set(xml_space_attr, "preserve")
+                        ta.text = after
+                        p.insert(insert_pos, ra)
+
+                    c_el = etree.SubElement(
+                        comments_root,
+                        f"{{{W_NS}}}comment",
+                        {
+                            f"{{{W_NS}}}id": cid,
+                            f"{{{W_NS}}}author": author,
+                            f"{{{W_NS}}}date": now_iso,
+                            f"{{{W_NS}}}initials": initials,
+                        },
+                    )
+                    c_p = etree.SubElement(c_el, f"{{{W_NS}}}p")
+                    c_r = etree.SubElement(c_p, f"{{{W_NS}}}r")
+                    c_t = etree.SubElement(c_r, f"{{{W_NS}}}t")
+                    c_t.set(xml_space_attr, "preserve")
+                    c_t.text = comment_txt
+
+                    applied += 1
+                    matched_once = True
+                    break
+                if matched_once:
+                    break
+
+        comments_bytes = etree.tostring(comments_root, xml_declaration=True, encoding="UTF-8", standalone=True)
+        doc_bytes = etree.tostring(doc_root, xml_declaration=True, encoding="UTF-8", standalone=True)
+
+        with zipfile.ZipFile(out_docx, "w", zipfile.ZIP_DEFLATED) as zout:
+            wrote_comments = False
+            for item in zin.infolist():
+                raw = zin.read(item.filename)
+                if item.filename == "word/document.xml" and applied > 0:
+                    raw = doc_bytes
+                elif item.filename == "word/comments.xml" and applied > 0:
+                    raw = comments_bytes
+                    wrote_comments = True
+                elif item.filename == "word/_rels/document.xml.rels" and applied > 0:
+                    rels_root = etree.fromstring(raw)
+                    rels = rels_root.findall(f"{{{REL_NS}}}Relationship")
+                    if not any(rel.get("Type") == COMMENTS_REL_TYPE for rel in rels):
+                        used_rids = {rel.get("Id", "") for rel in rels}
+                        rid_num = 1
+                        while f"rId{rid_num}" in used_rids:
+                            rid_num += 1
+                        rel_el = etree.SubElement(rels_root, f"{{{REL_NS}}}Relationship")
+                        rel_el.set("Id", f"rId{rid_num}")
+                        rel_el.set("Type", COMMENTS_REL_TYPE)
+                        rel_el.set("Target", "comments.xml")
+                        raw = etree.tostring(rels_root, xml_declaration=True, encoding="UTF-8", standalone=True)
+                elif item.filename == "[Content_Types].xml" and applied > 0:
+                    ct_root = etree.fromstring(raw)
+                    overrides = ct_root.findall(f"{{{CT_NS}}}Override")
+                    if not any(ov.get("PartName") == "/word/comments.xml" for ov in overrides):
+                        ov_el = etree.SubElement(ct_root, f"{{{CT_NS}}}Override")
+                        ov_el.set("PartName", "/word/comments.xml")
+                        ov_el.set("ContentType", COMMENTS_CONTENT_TYPE)
+                        raw = etree.tostring(ct_root, xml_declaration=True, encoding="UTF-8", standalone=True)
+                zout.writestr(item, raw)
+
+            if applied > 0 and not wrote_comments:
+                zout.writestr("word/comments.xml", comments_bytes)
+
+    audit = inspect_docx(out_docx)
+    return {
+        "ok": audit["ok"] and applied > 0,
+        "output": str(out_docx),
+        "comments_applied": applied,
+        "audit": audit,
+    }
+
+
+def _extract_style_fonts(style) -> dict[str, str | None]:
+    """从段落样式（必要时回溯 base_style）提取 ascii 与 eastAsia 字体名。"""
+    from docx.oxml.ns import qn
+
+    ascii_font: str | None = None
+    ea_font: str | None = None
+    cur = style
+    visited: set[int] = set()
+    while cur is not None and id(cur) not in visited:
+        visited.add(id(cur))
+        rPr = cur._element.find(qn("w:rPr"))
+        if rPr is not None:
+            rFonts = rPr.find(qn("w:rFonts"))
+            if rFonts is not None:
+                if ascii_font is None:
+                    ascii_font = rFonts.get(qn("w:ascii")) or rFonts.get(qn("w:hAnsi"))
+                if ea_font is None:
+                    ea_font = rFonts.get(qn("w:eastAsia"))
+        if ascii_font is None and cur.font is not None and cur.font.name:
+            ascii_font = cur.font.name
+        if ascii_font is not None and ea_font is not None:
+            break
+        cur = getattr(cur, "base_style", None)
+    return {"ascii": ascii_font, "eastAsia": ea_font}
+
+
+def inspect_template_docx(template_path: Path) -> dict[str, Any]:
+    """探测高校/期刊 .docx 母版的页面尺寸、四边页边距、中英文样式映射及字体配置。"""
+    from docx import Document
+    from docx.enum.style import WD_STYLE_TYPE
+
+    template_path = Path(template_path)
+    doc = Document(str(template_path))
+    sec = doc.sections[0]
+    page_width_cm = round(sec.page_width.cm, 2) if sec.page_width is not None else None
+    page_height_cm = round(sec.page_height.cm, 2) if sec.page_height is not None else None
+    margins_cm = {
+        "top": round(sec.top_margin.cm, 2) if sec.top_margin is not None else None,
+        "bottom": round(sec.bottom_margin.cm, 2) if sec.bottom_margin is not None else None,
+        "left": round(sec.left_margin.cm, 2) if sec.left_margin is not None else None,
+        "right": round(sec.right_margin.cm, 2) if sec.right_margin is not None else None,
+    }
+
+    para_styles: dict[str, Any] = {}
+    para_styles_lower: dict[str, str] = {}
+    for st in doc.styles:
+        if st.type == WD_STYLE_TYPE.PARAGRAPH and st.name:
+            para_styles[st.name] = st
+            para_styles_lower.setdefault(st.name.strip().lower(), st.name)
+
+    def _pick_style(candidates: tuple[str, ...]) -> str | None:
+        for cand in candidates:
+            if cand in para_styles:
+                return cand
+            low = cand.lower()
+            if low in para_styles_lower:
+                return para_styles_lower[low]
+        return None
+
+    normal_style = _pick_style(("正文", "Normal"))
+    heading_styles: dict[int, str] = {}
+    for lvl in (1, 2, 3):
+        matched_name = _pick_style((f"标题 {lvl}", f"标题{lvl}", f"Heading {lvl}", f"Heading{lvl}"))
+        if matched_name:
+            heading_styles[lvl] = matched_name
+
+    fonts: dict[str, dict[str, str | None]] = {}
+    for st_name in [normal_style, *heading_styles.values()]:
+        if st_name and st_name in para_styles and st_name not in fonts:
+            fonts[st_name] = _extract_style_fonts(para_styles[st_name])
+
+    return {
+        "ok": True,
+        "template": str(template_path),
+        "page_width_cm": page_width_cm,
+        "page_height_cm": page_height_cm,
+        "margins_cm": margins_cm,
+        "normal_style": normal_style,
+        "heading_styles": heading_styles,
+        "fonts": fonts,
+    }
+
+
 def build_docx(
     spec: dict[str, Any],
     out_path: Path,
@@ -813,11 +1072,17 @@ def build_docx(
 
     header_text = spec.get("running_header") or spec.get("title", "")
     using_template = template_docx is not None and template_docx.is_file()
+    tpl_profile: dict[str, Any] | None = inspect_template_docx(template_docx) if using_template else None
     doc = Document(str(template_docx)) if using_template else Document()
     if using_template:
-        # 复用母版页面设置、页眉页脚与样式，但清空示例正文段落
+        # 复用母版页面设置、页眉页脚与样式，清空示例正文段落但不破坏节属性
         for p in list(doc.paragraphs):
-            p._element.getparent().remove(p._element)
+            if p._element.find(f"{{{W_NS}}}pPr/{{{W_NS}}}sectPr") is not None:
+                for child in list(p._element):
+                    if child.tag != f"{{{W_NS}}}pPr":
+                        p._element.remove(child)
+            else:
+                p._element.getparent().remove(p._element)
         for t in list(doc.tables):
             t._element.getparent().remove(t._element)
     else:
@@ -847,6 +1112,19 @@ def build_docx(
         if not is_cn_thesis:
             sec.different_first_page_header_footer = bool(spec.get("different_first_page", True))
             _apply_body_header_footer(sec, header_text)
+
+    def _add_body_paragraph(text: str = "") -> Any:
+        if using_template and tpl_profile and tpl_profile.get("normal_style"):
+            return doc.add_paragraph(text, style=tpl_profile["normal_style"])
+        return doc.add_paragraph(text)
+
+    def _add_styled_heading(text: str, level: int = 1) -> Any:
+        lvl = max(1, min(3, level))
+        if using_template and tpl_profile:
+            mapped = tpl_profile.get("heading_styles", {}).get(lvl)
+            if mapped:
+                return doc.add_paragraph(text, style=mapped)
+        return doc.add_heading(text, level=lvl)
 
     # 标题、作者、单位、日期（cn-thesis 独立封面页）
     title_p = doc.add_paragraph()
@@ -956,7 +1234,7 @@ def build_docx(
 
     if is_cn_thesis:
         if spec.get("toc", True):
-            toc_h = doc.add_heading("目录", level=1)
+            toc_h = _add_styled_heading("目录", level=1)
             toc_h.alignment = WD_ALIGN_PARAGRAPH.CENTER
             toc_p = doc.add_paragraph()
             _add_field(toc_p, 'TOC \\o "1-3" \\h \\z \\u', font_size_pt=10.5)
@@ -970,7 +1248,7 @@ def build_docx(
         _set_section_page_numbering(body_sec, fmt="decimal", start=1)
         _apply_body_header_footer(body_sec, header_text)
     elif spec.get("toc"):
-        toc_h = doc.add_heading("目录", level=1)
+        toc_h = _add_styled_heading("目录", level=1)
         toc_h.alignment = WD_ALIGN_PARAGRAPH.CENTER
         toc_p = doc.add_paragraph()
         _add_field(toc_p, 'TOC \\o "1-3" \\h \\z \\u', font_size_pt=10.5)
@@ -1043,9 +1321,9 @@ def build_docx(
     def _render_section(sec_obj: dict[str, Any], level: int = 1) -> None:
         nonlocal fig_count, tbl_count, eq_count
         if sec_obj.get("heading"):
-            doc.add_heading(sec_obj["heading"], level=min(3, level))
+            _add_styled_heading(sec_obj["heading"], level=min(3, level))
         for para_text in sec_obj.get("paragraphs", []):
-            p = doc.add_paragraph()
+            p = _add_body_paragraph()
             if is_cn_academic:
                 p.paragraph_format.first_line_indent = Pt(21)
             _append_rich_runs(
@@ -1150,7 +1428,7 @@ def build_docx(
         _render_section(section, level=1)
 
     if fn_order:
-        doc.add_heading("注释", level=1)
+        _add_styled_heading("注释", level=1)
         for idx, fid in enumerate(fn_order, start=1):
             fp_fn = doc.add_paragraph()
             fp_fn.paragraph_format.left_indent = Cm(0.75)
@@ -1174,7 +1452,7 @@ def build_docx(
 
     refs = spec.get("references", [])
     if refs:
-        doc.add_heading("参考文献", level=1)
+        _add_styled_heading("参考文献", level=1)
         for idx, ref_text in enumerate(refs, start=1):
             rp = doc.add_paragraph()
             rp.paragraph_format.left_indent = Cm(0.75)
@@ -1199,6 +1477,7 @@ def build_docx(
         "palette": pal_name,
         "template": style_mode,
         "used_template_docx": str(template_docx) if using_template else None,
+        "template_profile": tpl_profile if using_template else None,
         "tables": tbl_count,
         "figures": fig_count,
         "equations": eq_count,
@@ -1241,6 +1520,18 @@ def inspect_docx(path: Path) -> dict[str, Any]:
         omml_count = len(re.findall(r"<(?:[a-zA-Z0-9_]+:)?oMath\b", doc_xml))
         ins_count = len(re.findall(r"<w:ins\b", doc_xml))
         del_count = len(re.findall(r"<w:del\b", doc_xml))
+        comments_count = 0
+        if "word/comments.xml" in names:
+            comments_xml = zf.read("word/comments.xml").decode("utf-8", errors="replace")
+            comments_count = len(re.findall(r"<w:comment\b", comments_xml))
+            if comments_count > 0:
+                range_starts = set(re.findall(r'<w:commentRangeStart\b[^>]*\bw:id="([^"]+)"', doc_xml))
+                range_ends = set(re.findall(r'<w:commentRangeEnd\b[^>]*\bw:id="([^"]+)"', doc_xml))
+                if not range_starts or not range_ends or range_starts != range_ends:
+                    issues.append({
+                        "code": "invalid-comment-range",
+                        "detail": f"word/comments.xml 含 {comments_count} 条批注，但 document.xml 中 commentRangeStart/commentRangeEnd 不匹配",
+                    })
 
     return {
         "ok": len(issues) == 0,
@@ -1249,6 +1540,7 @@ def inspect_docx(path: Path) -> dict[str, Any]:
         "media_count": len(media_files),
         "omml_equations": omml_count,
         "tracked_changes": {"ins": ins_count, "del": del_count},
+        "comments_count": comments_count,
         "issues": issues,
     }
 
@@ -1366,6 +1658,15 @@ def main(argv: list[str] | None = None) -> int:
     p_rev.add_argument("--replace", action="append", required=True, help="格式：原文本=>新文本（可重复多次）")
     p_rev.add_argument("--author", default="yf-design")
 
+    p_cmt = sub.add_parser("comment", help="在副本上以原生 Word 审阅批注（w:comment）定向添加批注")
+    p_cmt.add_argument("source", type=Path)
+    p_cmt.add_argument("--out", type=Path, required=True)
+    p_cmt.add_argument("--comment", action="append", required=True, help="格式：目标文本=>批注内容（可重复多次）")
+    p_cmt.add_argument("--author", default="yf-design")
+
+    p_tpl = sub.add_parser("inspect-template", help="探测高校/期刊 .docx 母版的页面尺寸、页边距、中英文样式映射与字体")
+    p_tpl.add_argument("target", type=Path, help="要探测的 .docx 母版路径")
+
     p_ext = sub.add_parser("extract", help="反向抽取 .docx 的核心属性、标题大纲、含公式正文与表格摘要")
     p_ext.add_argument("target", type=Path, help="要抽取的 .docx 路径")
     p_ext.add_argument("--out", type=Path, help="可选：将抽取结果 JSON 写入文件")
@@ -1398,6 +1699,20 @@ def main(argv: list[str] | None = None) -> int:
             k, v = item.split("=>", 1)
             repls[k] = v
         res = patch_docx_with_revision(args.source, args.out, repls, author=args.author)
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0 if res["ok"] else 1
+    if args.cmd == "comment":
+        pairs: list[tuple[str, str]] = []
+        for item in args.comment:
+            if "=>" not in item:
+                parser.error("--comment 须采用 '目标文本=>批注内容' 格式")
+            k, v = item.split("=>", 1)
+            pairs.append((k, v))
+        res = add_docx_comments(args.source, args.out, pairs, author=args.author)
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0 if res["ok"] else 1
+    if args.cmd == "inspect-template":
+        res = inspect_template_docx(args.target)
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return 0 if res["ok"] else 1
     if args.cmd == "extract":

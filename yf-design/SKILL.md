@@ -1,12 +1,12 @@
 ---
 name: yf-design
-description: 统一视觉设计与学术文档出版技能（融合 yf-image v2.1.0、yf-aesthetic v1.4.0 与品牌设计体系）。支持网页与应用 UI 静态+浅/深色真浏览器渲染审美审查、海报与 2K PNG/JPG/PDF/分层 PSD、位图抠图分层、品牌 Logo/CIP/零 API 几何 SVG/ISO 矢量 QR 码/Banner、Markdown 单源（含 init 脚手架、外部 .bib 引用、@fig/@tab/@eq 交叉引用、脚注、*.chart.json 图表、:::subfigures 子图、header_groups 分组表头与 DOCX 双栏连续分节）一键编排论文 DOCX/PDF/LaTeX、XLSX 动态公式与反向抽三线表、出版级 PDF、LaTeX 5 模板真编译与 --doctor 自检，以及 AI 生图与 300/600 DPI 科研配图。
+description: 统一视觉设计与学术文档出版技能（融合 yf-image v2.1.0、yf-aesthetic v1.4.0 与品牌设计体系）。支持网页与应用 UI 静态+浅/深色真浏览器渲染审美审查、海报 5 模板与多平台社媒封面工厂及 2K PNG/JPG/PDF/分层 PSD、位图抠图分层、品牌 Logo/CIP/零 API 几何 SVG/ISO 矢量 QR 码/Banner、Markdown 单源一键编排论文 DOCX（含原生批注与母版样式智能映射）/PDF/LaTeX、XLSX 动态公式与反向抽三线表、出版级 PDF、LaTeX 5 模板真编译与 --doctor 自检，以及 AI 生图与 300/600 DPI 科研配图。
 license: MIT
 metadata:
-  version: "3.6.0"
+  version: "3.7.0"
 ---
 
-# yf-design v3.6.0
+# yf-design v3.7.0
 
 ## 全局铁律（所有媒介通用）
 
@@ -19,7 +19,7 @@ metadata:
 | 任务类型 | 先读手册 | 核心执行脚本 |
 | --- | --- | --- |
 | 网页/应用 UI 设计、改版、配色、深色模式与静态+深浅真浏览器审查 | [UI 审美与 16 条门禁](references/ui-aesthetic.md) | `scripts/ui_audit.py`、`scripts/palette.py` |
-| 活动/产品/招募/社媒/学术海报，可改字 HTML、2K 图与分层 PSD | [视觉与文案](references/poster-design.md)、[构建与导出](references/poster-build.md) | `scripts/poster.py`、`scripts/extract_palette.py`、`scripts/aesthetic_audit.py` |
+| 活动/产品/招募/社媒/学术海报，5 模板工厂、可改字 HTML、2K 图与分层 PSD | [视觉与文案](references/poster-design.md)、[构建与导出](references/poster-build.md) | `scripts/poster_factory.py`、`scripts/poster.py`、`scripts/extract_palette.py`、`scripts/aesthetic_audit.py` |
 | 已有 PNG/JPG 抠主体、语义分层与 16 位可编辑蒙版转 PSD | [位图转 PSD](references/image-to-psd.md) | `scripts/image_to_psd.py` |
 | 品牌视觉简报、Logo、零 API 几何 SVG、ISO 矢量 QR 码、CIP 样机、Banner | [品牌视觉与多端物料](references/brand-identity.md) | `scripts/brand_kit.py`、`scripts/qr_svg.py`、`scripts/image_gen.py` |
 | 单份 Markdown（`init`/`.bib`/交叉引用/脚注/子图/双栏）一键出三端论文 | [论文与 DOCX 排版](references/docx-paper.md) | `scripts/paper_ingest.py`、`scripts/docx_builder.py` |
