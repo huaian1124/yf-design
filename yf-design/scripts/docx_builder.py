@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import argparse
+import copy
 from datetime import datetime, timezone
+from functools import lru_cache
 import json
 import re
 import shutil
@@ -124,8 +126,9 @@ def _set_cell_shading(cell, fill_hex: str) -> None:
     tcPr.append(shd)
 
 
-def _latex_to_omml_element(expr: str):
-    """将 LaTeX 公式优先通过 Pandoc 转为 Word 原生可编辑 <m:oMath> 节点；缺失 Pandoc 时回退纯 Python OMML。"""
+@lru_cache(maxsize=256)
+def _latex_to_omml_cached(clean_expr: str):
+    """内部缓存：将规范化后的 LaTeX 表达式转为 <m:oMath> 节点（调用方必须 deepcopy 后再插入文档）。"""
     from lxml import etree
 
     pandoc_exe = shutil.which("pandoc")
@@ -133,7 +136,6 @@ def _latex_to_omml_element(expr: str):
         try:
             with tempfile.TemporaryDirectory() as td:
                 out_docx = Path(td) / "eq.docx"
-                clean_expr = expr.strip().strip("$")
                 proc = subprocess.run(
                     [pandoc_exe, "-f", "markdown", "-t", "docx", "-o", str(out_docx)],
                     input=f"$${clean_expr}$$\n",
@@ -159,8 +161,163 @@ def _latex_to_omml_element(expr: str):
     r_fonts.set(f"{{{W_NS}}}ascii", "Cambria Math")
     r_fonts.set(f"{{{W_NS}}}hAnsi", "Cambria Math")
     m_t = etree.SubElement(m_r, f"{{{OMML_NS}}}t")
-    m_t.text = expr.strip().strip("$")
+    m_t.text = clean_expr
     return omath
+
+
+def _latex_to_omml_element(expr: str):
+    """将 LaTeX 公式优先通过 Pandoc 转为 Word 原生可编辑 <m:oMath> 节点（带 LRU 缓存并返回深拷贝）。"""
+    clean_expr = expr.strip().strip("$")
+    return copy.deepcopy(_latex_to_omml_cached(clean_expr))
+
+
+_INLINE_RICH_RE = re.compile(
+    r"(?P<code_tok>`[^`\n]+`)"
+    r"|(?P<math_tok>\$(?!\s)([^$\n]+?)(?<!\s)\$)"
+    r"|(?P<bold_tok>\*\*[^*\n]+?\*\*)"
+    r"|(?P<italic_tok>(?<!\*)\*[^*\n]+?\*(?!\*))"
+)
+
+
+def _is_currency_math_false_positive(inner: str) -> bool:
+    """排除货币金额误判（如 $5 - $10、$5-$10、$100$）：以数字开头且含空格，或为纯数字/金额区间片段。"""
+    s = inner.strip()
+    if not s:
+        return True
+    if s[0].isdigit() and (
+        " " in s
+        or bool(re.fullmatch(r"\d[\d,.]*(?:\s*[-–—/]\s*\d[\d,.]*)?[-–—]?", s))
+    ):
+        return True
+    return False
+
+
+def _set_run_shading(run, fill_hex: str) -> None:
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+
+    rPr = run._r.get_or_add_rPr()
+    shd = OxmlElement("w:shd")
+    shd.set(qn("w:val"), "clear")
+    shd.set(qn("w:color"), "auto")
+    shd.set(qn("w:fill"), _hex6(fill_hex))
+    rPr.append(shd)
+
+
+def _append_rich_runs(
+    paragraph,
+    text: str,
+    *,
+    body_en: str,
+    body_cn: str,
+    code_bg: str = "F2F2F0",
+) -> None:
+    """按序解析段落中的行内公式 $...$、行内代码 `code`、**bold**、*italic* 与普通文本并写入 runs。"""
+    from docx.shared import Pt
+
+    pos = 0
+    for m in _INLINE_RICH_RE.finditer(text):
+        if m.start() > pos:
+            r_plain = paragraph.add_run(text[pos : m.start()])
+            _bind_east_asia_font(r_plain, body_en, body_cn)
+        if m.group("code_tok"):
+            code_txt = m.group("code_tok")[1:-1]
+            r_code = paragraph.add_run(code_txt)
+            r_code.font.name = "Consolas"
+            r_code.font.size = Pt(9.5)
+            _bind_east_asia_font(r_code, "Consolas", body_cn)
+            _set_run_shading(r_code, code_bg)
+        elif m.group("math_tok"):
+            inner = m.group(3)
+            if _is_currency_math_false_positive(inner):
+                r_curr = paragraph.add_run(m.group("math_tok"))
+                _bind_east_asia_font(r_curr, body_en, body_cn)
+            else:
+                paragraph._p.append(_latex_to_omml_element(inner))
+        elif m.group("bold_tok"):
+            r_bold = paragraph.add_run(m.group("bold_tok")[2:-2])
+            r_bold.bold = True
+            _bind_east_asia_font(r_bold, body_en, body_cn)
+        elif m.group("italic_tok"):
+            r_it = paragraph.add_run(m.group("italic_tok")[1:-1])
+            r_it.italic = True
+            _bind_east_asia_font(r_it, body_en, body_cn)
+        pos = m.end()
+    if pos < len(text):
+        r_tail = paragraph.add_run(text[pos:])
+        _bind_east_asia_font(r_tail, body_en, body_cn)
+
+
+def _set_section_page_numbering(section, *, fmt: str = "decimal", start: int = 1) -> None:
+    """设置节的页码格式（upperRoman / decimal 等）与起始页码。"""
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+
+    sectPr = section._sectPr
+    pgNumType = sectPr.find(qn("w:pgNumType"))
+    if pgNumType is None:
+        pgNumType = OxmlElement("w:pgNumType")
+        sectPr.append(pgNumType)
+    pgNumType.set(qn("w:fmt"), fmt)
+    pgNumType.set(qn("w:start"), str(start))
+
+
+def _add_code_block(
+    doc,
+    code: str,
+    *,
+    lang: str = "",
+    caption: str = "",
+    accent_hex: str = "1F4E79",
+    bg_hex: str = "F8F8F6",
+    border_hex: str = "D8DCE0",
+    ink_hex: str = "1A1C20",
+    muted_hex: str = "5A6270",
+    body_cn: str = "SimSun",
+) -> None:
+    """用单格表渲染学术代码块（左粗强调边、浅灰底纹、Consolas 等宽字体、可选语言/标题标头）。"""
+    from docx.enum.table import WD_TABLE_ALIGNMENT
+    from docx.shared import Pt, RGBColor
+
+    tbl = doc.add_table(rows=1, cols=1)
+    tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
+    tbl.autofit = True
+    cell = tbl.cell(0, 0)
+    thin = {"val": "single", "sz": 4, "color": _hex6(border_hex)}
+    thick = {"val": "single", "sz": 18, "color": _hex6(accent_hex)}
+    _set_cell_borders(cell, top=thin, bottom=thin, left=thick, right=thin)
+    _set_cell_margins(cell, top=90, bottom=90, left=140, right=120)
+    _set_cell_shading(cell, bg_hex)
+
+    ink_rgb = RGBColor(*_rgb_tuple(ink_hex))
+    muted_rgb = RGBColor(*_rgb_tuple(muted_hex))
+    header_parts = [p for p in (lang.upper() if lang else "", caption) if p]
+    first_para_used = False
+
+    if header_parts:
+        hp = cell.paragraphs[0]
+        hp.paragraph_format.space_before = Pt(0)
+        hp.paragraph_format.space_after = Pt(4)
+        hp.paragraph_format.line_spacing = 1.15
+        hr = hp.add_run(" · ".join(header_parts))
+        hr.bold = True
+        hr.font.name = "Consolas"
+        hr.font.size = Pt(8.5)
+        hr.font.color.rgb = muted_rgb
+        _bind_east_asia_font(hr, "Consolas", body_cn)
+        first_para_used = True
+
+    code_lines = code.splitlines() or [""]
+    for idx, line_txt in enumerate(code_lines):
+        cp = cell.paragraphs[0] if (idx == 0 and not first_para_used) else cell.add_paragraph()
+        cp.paragraph_format.space_before = Pt(0)
+        cp.paragraph_format.space_after = Pt(0)
+        cp.paragraph_format.line_spacing = 1.15
+        cr = cp.add_run(line_txt)
+        cr.font.name = "Consolas"
+        cr.font.size = Pt(9)
+        cr.font.color.rgb = ink_rgb
+        _bind_east_asia_font(cr, "Consolas", body_cn)
 
 
 def _add_booktabs_table(
@@ -427,6 +584,7 @@ def build_docx(
 ) -> dict[str, Any]:
     """根据结构化论文/报告 JSON 生成符合中文/国际出版规范的 .docx 文档并执行结构与可选视觉审计。"""
     from docx import Document
+    from docx.enum.section import WD_SECTION
     from docx.enum.text import WD_ALIGN_PARAGRAPH
     from docx.shared import Cm, Inches, Pt, RGBColor
 
@@ -435,13 +593,54 @@ def build_docx(
     assert theme is not None
 
     style_mode = str(spec.get("template", "cn-paper")).lower()
-    body_cn = "SimSun" if style_mode == "cn-paper" else "Microsoft YaHei"
-    heading_cn = "SimHei" if style_mode == "cn-paper" else "Microsoft YaHei"
-    body_en = "Times New Roman" if style_mode == "cn-paper" else "Segoe UI"
+    is_cn_thesis = style_mode == "cn-thesis"
+    is_cn_academic = style_mode in ("cn-paper", "cn-thesis")
+    body_cn = "SimSun" if is_cn_academic else "Microsoft YaHei"
+    heading_cn = "SimHei" if is_cn_academic else "Microsoft YaHei"
+    body_en = "Times New Roman" if is_cn_academic else "Segoe UI"
     ink_rgb = RGBColor(*_rgb_tuple(theme["ink"]))
     accent_rgb = RGBColor(*_rgb_tuple(theme["accent"]))
     muted_rgb = RGBColor(*_rgb_tuple(theme["semantic"]["text_secondary"]))
 
+    def _apply_page_geometry(target_sec) -> None:
+        page_size = str(spec.get("page_size", "a4")).lower()
+        if page_size == "letter":
+            target_sec.page_width = Inches(8.5)
+            target_sec.page_height = Inches(11.0)
+        else:
+            target_sec.page_width = Cm(21.0)
+            target_sec.page_height = Cm(29.7)
+        target_sec.top_margin = Cm(2.54)
+        target_sec.bottom_margin = Cm(2.54)
+        target_sec.left_margin = Cm(2.8)
+        target_sec.right_margin = Cm(2.8)
+
+    def _apply_body_header_footer(target_sec, header_text: str) -> None:
+        if header_text:
+            hp = target_sec.header.paragraphs[0]
+            hp.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+            hr = hp.add_run(header_text[:48])
+            hr.font.size = Pt(9)
+            hr.font.color.rgb = muted_rgb
+            _bind_east_asia_font(hr, body_en, body_cn)
+        fp = target_sec.footer.paragraphs[0]
+        fp.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        fr1 = fp.add_run("第 ")
+        fr1.font.size = Pt(9)
+        fr1.font.color.rgb = muted_rgb
+        _bind_east_asia_font(fr1, body_en, body_cn)
+        _add_field(fp, "PAGE", font_size_pt=9)
+        fr2 = fp.add_run(" 页 / 共 ")
+        fr2.font.size = Pt(9)
+        fr2.font.color.rgb = muted_rgb
+        _bind_east_asia_font(fr2, body_en, body_cn)
+        _add_field(fp, "NUMPAGES", font_size_pt=9)
+        fr3 = fp.add_run(" 页")
+        fr3.font.size = Pt(9)
+        fr3.font.color.rgb = muted_rgb
+        _bind_east_asia_font(fr3, body_en, body_cn)
+
+    header_text = spec.get("running_header") or spec.get("title", "")
     using_template = template_docx is not None and template_docx.is_file()
     doc = Document(str(template_docx)) if using_template else Document()
     if using_template:
@@ -452,21 +651,11 @@ def build_docx(
             t._element.getparent().remove(t._element)
     else:
         sec = doc.sections[0]
-        page_size = str(spec.get("page_size", "a4")).lower()
-        if page_size == "letter":
-            sec.page_width = Inches(8.5)
-            sec.page_height = Inches(11.0)
-        else:
-            sec.page_width = Cm(21.0)
-            sec.page_height = Cm(29.7)
-        sec.top_margin = Cm(2.54)
-        sec.bottom_margin = Cm(2.54)
-        sec.left_margin = Cm(2.8)
-        sec.right_margin = Cm(2.8)
+        _apply_page_geometry(sec)
 
         normal = doc.styles["Normal"]
         normal.font.name = body_en
-        normal.font.size = Pt(10.5 if style_mode == "cn-paper" else 11)
+        normal.font.size = Pt(10.5 if is_cn_academic else 11)
         normal.font.color.rgb = ink_rgb
         normal.paragraph_format.line_spacing = 1.5
         normal.paragraph_format.space_after = Pt(4)
@@ -484,49 +673,27 @@ def build_docx(
             st.paragraph_format.keep_with_next = True
             _bind_east_asia_font(st, body_en, heading_cn)
 
-        sec.different_first_page_header_footer = bool(spec.get("different_first_page", True))
-        header_text = spec.get("running_header") or spec.get("title", "")
-        if header_text:
-            hp = sec.header.paragraphs[0]
-            hp.alignment = WD_ALIGN_PARAGRAPH.RIGHT
-            hr = hp.add_run(header_text[:48])
-            hr.font.size = Pt(9)
-            hr.font.color.rgb = muted_rgb
-            _bind_east_asia_font(hr, body_en, body_cn)
-        fp = sec.footer.paragraphs[0]
-        fp.alignment = WD_ALIGN_PARAGRAPH.CENTER
-        fr1 = fp.add_run("第 ")
-        fr1.font.size = Pt(9)
-        fr1.font.color.rgb = muted_rgb
-        _bind_east_asia_font(fr1, body_en, body_cn)
-        _add_field(fp, "PAGE", font_size_pt=9)
-        fr2 = fp.add_run(" 页 / 共 ")
-        fr2.font.size = Pt(9)
-        fr2.font.color.rgb = muted_rgb
-        _bind_east_asia_font(fr2, body_en, body_cn)
-        _add_field(fp, "NUMPAGES", font_size_pt=9)
-        fr3 = fp.add_run(" 页")
-        fr3.font.size = Pt(9)
-        fr3.font.color.rgb = muted_rgb
-        _bind_east_asia_font(fr3, body_en, body_cn)
+        if not is_cn_thesis:
+            sec.different_first_page_header_footer = bool(spec.get("different_first_page", True))
+            _apply_body_header_footer(sec, header_text)
 
-    # 标题、作者、单位、日期
+    # 标题、作者、单位、日期（cn-thesis 独立封面页）
     title_p = doc.add_paragraph()
     title_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    title_p.paragraph_format.space_before = Pt(6)
-    title_p.paragraph_format.space_after = Pt(8)
+    title_p.paragraph_format.space_before = Pt(72 if is_cn_thesis else 6)
+    title_p.paragraph_format.space_after = Pt(14 if is_cn_thesis else 8)
     tr = title_p.add_run(spec.get("title", "未命名论文"))
     tr.bold = True
-    tr.font.size = Pt(18)
+    tr.font.size = Pt(22 if is_cn_thesis else 18)
     tr.font.color.rgb = ink_rgb
     _bind_east_asia_font(tr, body_en, heading_cn)
 
     if spec.get("subtitle"):
         sp = doc.add_paragraph()
         sp.alignment = WD_ALIGN_PARAGRAPH.CENTER
-        sp.paragraph_format.space_after = Pt(8)
+        sp.paragraph_format.space_after = Pt(18 if is_cn_thesis else 8)
         sr = sp.add_run(spec["subtitle"])
-        sr.font.size = Pt(12)
+        sr.font.size = Pt(14 if is_cn_thesis else 12)
         sr.font.color.rgb = muted_rgb
         _bind_east_asia_font(sr, body_en, body_cn)
 
@@ -534,10 +701,11 @@ def build_docx(
     if authors:
         ap = doc.add_paragraph()
         ap.alignment = WD_ALIGN_PARAGRAPH.CENTER
-        ap.paragraph_format.space_after = Pt(4)
+        ap.paragraph_format.space_before = Pt(36 if is_cn_thesis else 0)
+        ap.paragraph_format.space_after = Pt(8 if is_cn_thesis else 4)
         text = "，".join(authors) if isinstance(authors, list) else str(authors)
         ar = ap.add_run(text)
-        ar.font.size = Pt(11)
+        ar.font.size = Pt(12 if is_cn_thesis else 11)
         _bind_east_asia_font(ar, body_en, body_cn)
 
     if spec.get("affiliation") or spec.get("date"):
@@ -546,11 +714,24 @@ def build_docx(
         mp.paragraph_format.space_after = Pt(12)
         meta_text = " · ".join(x for x in (spec.get("affiliation"), spec.get("date")) if x)
         mr = mp.add_run(meta_text)
-        mr.font.size = Pt(9.5)
+        mr.font.size = Pt(10.5 if is_cn_thesis else 9.5)
         mr.font.color.rgb = muted_rgb
         _bind_east_asia_font(mr, body_en, body_cn)
 
-    # 摘要与关键词
+    if is_cn_thesis:
+        # 前置节：大写罗马页码，输出中英文摘要与目录
+        front_sec = doc.add_section(WD_SECTION.NEW_PAGE)
+        if not using_template:
+            _apply_page_geometry(front_sec)
+        front_sec.different_first_page_header_footer = False
+        front_sec.header.is_linked_to_previous = False
+        front_sec.footer.is_linked_to_previous = False
+        _set_section_page_numbering(front_sec, fmt="upperRoman", start=1)
+        ffp = front_sec.footer.paragraphs[0]
+        ffp.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        _add_field(ffp, "PAGE", font_size_pt=9)
+
+    # 中文摘要与关键词
     if spec.get("abstract"):
         ab = doc.add_paragraph()
         ab.paragraph_format.left_indent = Cm(0.6)
@@ -576,7 +757,48 @@ def build_docx(
         kt = kp.add_run(kw_str)
         _bind_east_asia_font(kt, body_en, body_cn)
 
-    if spec.get("toc"):
+    # 英文摘要与关键词（cn-thesis 或显式提供 abstract_en/keywords_en）
+    if spec.get("abstract_en"):
+        ab_en = doc.add_paragraph()
+        ab_en.paragraph_format.left_indent = Cm(0.6)
+        ab_en.paragraph_format.right_indent = Cm(0.6)
+        ab_en.paragraph_format.space_after = Pt(6)
+        ab_en_lbl = ab_en.add_run("Abstract: ")
+        ab_en_lbl.bold = True
+        ab_en_lbl.font.color.rgb = accent_rgb
+        _bind_east_asia_font(ab_en_lbl, body_en, heading_cn)
+        ab_en_txt = ab_en.add_run(str(spec["abstract_en"]))
+        _bind_east_asia_font(ab_en_txt, body_en, body_cn)
+
+    if spec.get("keywords_en"):
+        kp_en = doc.add_paragraph()
+        kp_en.paragraph_format.left_indent = Cm(0.6)
+        kp_en.paragraph_format.right_indent = Cm(0.6)
+        kp_en.paragraph_format.space_after = Pt(12)
+        kl_en = kp_en.add_run("Keywords: ")
+        kl_en.bold = True
+        kl_en.font.color.rgb = accent_rgb
+        _bind_east_asia_font(kl_en, body_en, heading_cn)
+        kw_en_str = "; ".join(spec["keywords_en"]) if isinstance(spec["keywords_en"], list) else str(spec["keywords_en"])
+        kt_en = kp_en.add_run(kw_en_str)
+        _bind_east_asia_font(kt_en, body_en, body_cn)
+
+    if is_cn_thesis:
+        if spec.get("toc", True):
+            toc_h = doc.add_heading("目录", level=1)
+            toc_h.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            toc_p = doc.add_paragraph()
+            _add_field(toc_p, 'TOC \\o "1-3" \\h \\z \\u', font_size_pt=10.5)
+        # 正文节：重置阿拉伯页码并保留正文页眉与页脚页码
+        body_sec = doc.add_section(WD_SECTION.NEW_PAGE)
+        if not using_template:
+            _apply_page_geometry(body_sec)
+        body_sec.different_first_page_header_footer = False
+        body_sec.header.is_linked_to_previous = False
+        body_sec.footer.is_linked_to_previous = False
+        _set_section_page_numbering(body_sec, fmt="decimal", start=1)
+        _apply_body_header_footer(body_sec, header_text)
+    elif spec.get("toc"):
         toc_h = doc.add_heading("目录", level=1)
         toc_h.alignment = WD_ALIGN_PARAGRAPH.CENTER
         toc_p = doc.add_paragraph()
@@ -594,14 +816,28 @@ def build_docx(
             doc.add_heading(sec_obj["heading"], level=min(3, level))
         for para_text in sec_obj.get("paragraphs", []):
             p = doc.add_paragraph()
-            if style_mode == "cn-paper":
+            if is_cn_academic:
                 p.paragraph_format.first_line_indent = Pt(21)
-            r = p.add_run(para_text)
-            _bind_east_asia_font(r, body_en, body_cn)
+            _append_rich_runs(p, str(para_text), body_en=body_en, body_cn=body_cn)
         for bullet in sec_obj.get("bullets", []):
             bp = doc.add_paragraph(style="List Bullet")
-            br = bp.add_run(bullet)
-            _bind_east_asia_font(br, body_en, body_cn)
+            _append_rich_runs(bp, str(bullet), body_en=body_en, body_cn=body_cn)
+        for cb in sec_obj.get("code_blocks", []):
+            code_str = cb.get("code", "") if isinstance(cb, dict) else str(cb)
+            lang = cb.get("lang", "") if isinstance(cb, dict) else ""
+            cap = cb.get("caption", "") if isinstance(cb, dict) else ""
+            _add_code_block(
+                doc,
+                code_str,
+                lang=lang,
+                caption=cap,
+                accent_hex=theme["accent"],
+                bg_hex=theme["neutral_scale"]["50"],
+                border_hex=theme["semantic"]["border_subtle"],
+                ink_hex=theme["ink"],
+                muted_hex=theme["semantic"]["text_secondary"],
+                body_cn=body_cn,
+            )
         for eq in sec_obj.get("equations", []):
             eq_count += 1
             expr = eq["expr"] if isinstance(eq, dict) else str(eq)
@@ -618,7 +854,7 @@ def build_docx(
                 ink_hex=theme["ink"],
                 body_cn=body_cn,
                 body_en=body_en,
-                zebra_hex=theme["neutral_scale"]["50"] if style_mode != "cn-paper" else None,
+                zebra_hex=theme["neutral_scale"]["50"] if not is_cn_academic else None,
             )
         for fig in sec_obj.get("figures", []):
             fig_count += 1
@@ -728,6 +964,96 @@ def inspect_docx(path: Path) -> dict[str, Any]:
     }
 
 
+def _extract_paragraph_text(p_el) -> str:
+    """按文档顺序提取段落文本，同时拼接 <w:t> 与 <m:t>（原生 OMML 公式文本），避免丢公式。"""
+    parts: list[str] = []
+    w_t = f"{{{W_NS}}}t"
+    m_t = f"{{{OMML_NS}}}t"
+    w_tab = f"{{{W_NS}}}tab"
+    w_br = f"{{{W_NS}}}br"
+    for node in p_el.iter():
+        tag = node.tag
+        if tag == w_t or tag == m_t:
+            if node.text:
+                parts.append(node.text)
+        elif tag == w_tab:
+            parts.append("\t")
+        elif tag == w_br:
+            parts.append("\n")
+    return "".join(parts).strip()
+
+
+def extract_docx(path: Path) -> dict[str, Any]:
+    """反向抽取 .docx 的核心属性、按 Heading 1/2/3 聚合的 sections 大纲、含公式正文段落与表格摘要。"""
+    from docx import Document
+
+    doc = Document(path)
+    cp = doc.core_properties
+    metadata = {
+        "title": cp.title or "",
+        "author": cp.author or "",
+        "subject": cp.subject or "",
+        "keywords": cp.keywords or "",
+        "created": cp.created.isoformat() if cp.created else None,
+        "modified": cp.modified.isoformat() if cp.modified else None,
+    }
+
+    heading_re = re.compile(r"^(?:Heading|标题)\s*([1-3])$", re.IGNORECASE)
+    preamble: list[str] = []
+    sections: list[dict[str, Any]] = []
+    all_paragraphs: list[str] = []
+    current_sec: dict[str, Any] | None = None
+
+    for p in doc.paragraphs:
+        txt = _extract_paragraph_text(p._p)
+        if not txt:
+            continue
+        style_name = p.style.name if p.style and p.style.name else ""
+        m_h = heading_re.match(style_name.strip())
+        if m_h:
+            lvl = int(m_h.group(1))
+            current_sec = {"heading": txt, "level": lvl, "paragraphs": []}
+            sections.append(current_sec)
+        else:
+            all_paragraphs.append(txt)
+            if current_sec is not None:
+                current_sec["paragraphs"].append(txt)
+            else:
+                preamble.append(txt)
+
+    tables_summary: list[dict[str, Any]] = []
+    for tbl in doc.tables:
+        rows_data: list[list[str]] = []
+        for row in tbl.rows:
+            row_cells: list[str] = []
+            for cell in row.cells:
+                cell_lines = [t for p in cell.paragraphs if (t := _extract_paragraph_text(p._p))]
+                row_cells.append("\n".join(cell_lines))
+            rows_data.append(row_cells)
+        tables_summary.append({
+            "rows": len(tbl.rows),
+            "cols": len(tbl.columns),
+            "headers": rows_data[0] if rows_data else [],
+            "preview_rows": rows_data[1:6],
+        })
+
+    return {
+        "ok": True,
+        "source": str(path),
+        "metadata": metadata,
+        "preamble": preamble,
+        "sections": sections,
+        "paragraphs": all_paragraphs,
+        "tables": tables_summary,
+        "stats": {
+            "sections": len(sections),
+            "paragraphs": len(all_paragraphs),
+            "tables": len(tables_summary),
+            "section_breaks": len(doc.sections),
+        },
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="yf-design 学术论文与专业报告 DOCX 构建、修订与视觉审计工具")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -750,6 +1076,10 @@ def main(argv: list[str] | None = None) -> int:
     p_rev.add_argument("--out", type=Path, required=True)
     p_rev.add_argument("--replace", action="append", required=True, help="格式：原文本=>新文本（可重复多次）")
     p_rev.add_argument("--author", default="yf-design")
+
+    p_ext = sub.add_parser("extract", help="反向抽取 .docx 的核心属性、标题大纲、含公式正文与表格摘要")
+    p_ext.add_argument("target", type=Path, help="要抽取的 .docx 路径")
+    p_ext.add_argument("--out", type=Path, help="可选：将抽取结果 JSON 写入文件")
 
     args = parser.parse_args(argv)
     if args.cmd == "build":
@@ -780,6 +1110,14 @@ def main(argv: list[str] | None = None) -> int:
             repls[k] = v
         res = patch_docx_with_revision(args.source, args.out, repls, author=args.author)
         print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0 if res["ok"] else 1
+    if args.cmd == "extract":
+        res = extract_docx(args.target)
+        out_json = json.dumps(res, ensure_ascii=False, indent=2)
+        if args.out:
+            args.out.parent.mkdir(parents=True, exist_ok=True)
+            args.out.write_text(out_json, encoding="utf-8")
+        print(out_json)
         return 0 if res["ok"] else 1
     return 0
 

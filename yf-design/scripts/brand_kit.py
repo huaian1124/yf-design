@@ -40,6 +40,8 @@ BANNER_PRESETS: dict[str, dict[str, Any]] = {
     "web-hero": {"size": "1920x1080", "platform": "网站首屏 Hero", "safe_zone": "首屏上半区主标题 + 单一主 CTA"},
 }
 
+SVG_STYLES: tuple[str, ...] = ("hexagon", "monogram", "circle-badge", "minimal-grid", "diamond")
+
 
 class BM25:
     """轻量零依赖 BM25 检索器。"""
@@ -216,8 +218,142 @@ figcaption{{margin-top:10px;font-size:14px;font-weight:600;color:var(--ink);}}
     return out_html
 
 
+def _extract_monogram(brand: str) -> str:
+    cleaned = brand.strip()
+    if not cleaned:
+        return "B"
+    cjk = re.findall(r"[\u4e00-\u9fff]", cleaned)
+    if cjk:
+        return cjk[0]
+    words = [w for w in re.split(r"[\s_\-]+", cleaned) if w]
+    if len(words) >= 2:
+        return (words[0][0] + words[1][0]).upper()
+    caps = [ch for ch in cleaned if ch.isupper()]
+    if len(caps) >= 2:
+        return (caps[0] + caps[1]).upper()
+    return cleaned[:2].upper() if len(cleaned) >= 2 else cleaned[0].upper()
+
+
+def generate_brand_svg(
+    brand: str,
+    out_svg: Path,
+    *,
+    style: str = "hexagon",
+    palette_name: str = "warm-editorial",
+    icon_only: bool = False,
+    subtitle: str = "",
+) -> dict[str, Any]:
+    """零外部 API 依赖，基于 OKLCH 策展色板生成 5 种精致可编辑几何原语品牌 SVG（支持纯图标与字标横排）。"""
+    style_key = style.strip().lower()
+    if style_key not in SVG_STYLES:
+        raise ValueError(f"未知品牌 SVG 样式 {style!r}，可选：{', '.join(SVG_STYLES)}")
+    theme = resolve_theme(palette_name=palette_name) or build_poster_palette()
+
+    bg = theme["bg"]
+    ink = theme["ink"]
+    muted = theme["semantic"]["text_secondary"]
+    accent = theme["accent"]
+    accent_dark = theme["accent_scale"]["700"]
+    accent_soft = theme["accent_scale"]["100"]
+    border = theme["semantic"]["border_subtle"]
+    on_accent = "#FFFFFF"
+
+    esc_brand = html.escape(brand.strip() or "Brand")
+    esc_sub = html.escape(subtitle.strip()) if subtitle.strip() else ""
+    raw_mono = _extract_monogram(brand)
+    mono = html.escape(raw_mono)
+    mono_first = html.escape(raw_mono[0])
+    font_stack = "'Noto Sans SC','Microsoft YaHei','PingFang SC','Segoe UI',system-ui,sans-serif"
+    mono_size = 34 if len(raw_mono) == 1 else 28
+
+    if style_key == "hexagon":
+        mark = (
+            f'<polygon points="60,12 102,36 102,84 60,108 18,84 18,36" fill="{accent}"/>'
+            f'<polygon points="60,21 94,40.5 94,79.5 60,99 26,79.5 26,40.5" fill="none" stroke="{accent_soft}" stroke-width="2"/>'
+            f'<text x="60" y="62" text-anchor="middle" dominant-baseline="central" font-family="{font_stack}" font-size="{mono_size}" font-weight="700" fill="{on_accent}">{mono}</text>'
+        )
+    elif style_key == "monogram":
+        mark = (
+            f'<rect x="14" y="14" width="92" height="92" rx="22" fill="{accent_soft}" stroke="{accent}" stroke-width="3"/>'
+            f'<line x1="28" y1="92" x2="92" y2="28" stroke="{border}" stroke-width="2"/>'
+            f'<circle cx="90" cy="30" r="5" fill="{accent}"/>'
+            f'<text x="60" y="62" text-anchor="middle" dominant-baseline="central" font-family="{font_stack}" font-size="{mono_size + 2}" font-weight="700" fill="{accent_dark}">{mono}</text>'
+        )
+    elif style_key == "circle-badge":
+        mark = (
+            f'<circle cx="60" cy="60" r="48" fill="{accent}"/>'
+            f'<circle cx="60" cy="60" r="39" fill="none" stroke="{accent_soft}" stroke-width="2" stroke-dasharray="4 3"/>'
+            f'<line x1="28" y1="60" x2="36" y2="60" stroke="{accent_soft}" stroke-width="2" stroke-linecap="round"/>'
+            f'<line x1="84" y1="60" x2="92" y2="60" stroke="{accent_soft}" stroke-width="2" stroke-linecap="round"/>'
+            f'<text x="60" y="62" text-anchor="middle" dominant-baseline="central" font-family="{font_stack}" font-size="{mono_size}" font-weight="700" fill="{on_accent}">{mono}</text>'
+        )
+    elif style_key == "minimal-grid":
+        mark = (
+            f'<rect x="16" y="16" width="40" height="40" rx="9" fill="{accent}"/>'
+            f'<rect x="64" y="16" width="40" height="40" rx="9" fill="{accent_soft}" stroke="{accent}" stroke-width="2"/>'
+            f'<rect x="16" y="64" width="40" height="40" rx="9" fill="{accent_dark}"/>'
+            f'<circle cx="84" cy="84" r="20" fill="{ink}"/>'
+            f'<text x="36" y="37" text-anchor="middle" dominant-baseline="central" font-family="{font_stack}" font-size="18" font-weight="700" fill="{on_accent}">{mono_first}</text>'
+        )
+    else:  # diamond
+        mark = (
+            f'<polygon points="60,10 110,60 60,110 10,60" fill="{accent_dark}"/>'
+            f'<polygon points="60,20 100,60 60,100 20,60" fill="{accent}" stroke="{accent_soft}" stroke-width="2"/>'
+            f'<text x="60" y="62" text-anchor="middle" dominant-baseline="central" font-family="{font_stack}" font-size="{mono_size}" font-weight="700" fill="{on_accent}">{mono}</text>'
+        )
+
+    if icon_only:
+        width, height, view_box = 120, 120, "0 0 120 120"
+        wordmark = ""
+        bg_rect = ""
+    else:
+        width, height, view_box = 420, 120, "0 0 420 120"
+        bg_rect = f'<rect x="0" y="0" width="420" height="120" rx="16" fill="{bg}"/>'
+        if esc_sub:
+            wordmark = (
+                f'<g id="brand-wordmark">'
+                f'<text x="134" y="54" font-family="{font_stack}" font-size="30" font-weight="700" fill="{ink}" letter-spacing="0.02em">{esc_brand}</text>'
+                f'<text x="134" y="84" font-family="{font_stack}" font-size="14" font-weight="500" fill="{muted}" letter-spacing="0.06em">{esc_sub}</text>'
+                f'</g>'
+            )
+        else:
+            wordmark = (
+                f'<g id="brand-wordmark">'
+                f'<text x="134" y="62" dominant-baseline="central" font-family="{font_stack}" font-size="32" font-weight="700" fill="{ink}" letter-spacing="0.02em">{esc_brand}</text>'
+                f'</g>'
+            )
+
+    svg_doc = (
+        f'<?xml version="1.0" encoding="UTF-8"?>\n'
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="{view_box}" width="{width}" height="{height}" role="img">\n'
+        f'  <title>{esc_brand}</title>\n'
+        f'  {bg_rect}\n'
+        f'  <g id="brand-mark">{mark}</g>\n'
+        f'  {wordmark}\n'
+        f'</svg>\n'
+    )
+    out_svg.parent.mkdir(parents=True, exist_ok=True)
+    out_svg.write_text(svg_doc, encoding="utf-8")
+    return {
+        "ok": True,
+        "output": str(out_svg),
+        "brand": brand,
+        "style": style_key,
+        "palette": palette_name,
+        "icon_only": icon_only,
+        "viewBox": view_box,
+        "colors": {
+            "bg": bg,
+            "ink": ink,
+            "accent": accent,
+            "accent_dark": accent_dark,
+            "accent_soft": accent_soft,
+        },
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="yf-design 品牌视觉（Logo/CIP/Icon/Banner）检索、简报与画廊工具")
+    parser = argparse.ArgumentParser(description="yf-design 品牌视觉（Logo/CIP/Icon/Banner）检索、简报、SVG 生成与画廊工具")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     p_search = sub.add_parser("search", help="按领域 BM25 检索风格/色板/行业/交付物")
@@ -237,6 +373,14 @@ def main(argv: list[str] | None = None) -> int:
     p_gal.add_argument("--out", type=Path, required=True)
     p_gal.add_argument("--palette", default="warm-editorial")
 
+    p_svg = sub.add_parser("generate-svg", help="零外部 API 生成可编辑 OKLCH 几何品牌 SVG")
+    p_svg.add_argument("--brand", required=True, help="品牌名称（支持中英文）")
+    p_svg.add_argument("--out", type=Path, required=True, help="输出 .svg 文件路径")
+    p_svg.add_argument("--style", choices=SVG_STYLES, default="hexagon")
+    p_svg.add_argument("--palette", default="warm-editorial")
+    p_svg.add_argument("--icon-only", action="store_true", help="仅输出 1:1 图标徽标")
+    p_svg.add_argument("--subtitle", default="", help="可选副标题/标语")
+
     args = parser.parse_args(argv)
     if args.cmd == "search":
         print(json.dumps(search_domain(args.domain, args.query, limit=args.limit), ensure_ascii=False, indent=2))
@@ -250,6 +394,16 @@ def main(argv: list[str] | None = None) -> int:
     elif args.cmd == "gallery":
         out = render_brand_gallery(args.brand, args.images, args.out, palette_name=args.palette)
         print(f"已生成品牌画廊：{out}")
+    elif args.cmd == "generate-svg":
+        res = generate_brand_svg(
+            args.brand,
+            args.out,
+            style=args.style,
+            palette_name=args.palette,
+            icon_only=args.icon_only,
+            subtitle=args.subtitle,
+        )
+        print(json.dumps(res, ensure_ascii=False, indent=2))
     return 0
 
 

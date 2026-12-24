@@ -170,6 +170,23 @@ def parse_markdown_paper(md_text: str) -> dict[str, Any]:
             i += 1
             continue
 
+        # 围栏代码块 ```lang ... ```
+        if stripped.startswith("```"):
+            lang = stripped[3:].strip()
+            code_lines: list[str] = []
+            i += 1
+            while i < len(lines) and not lines[i].strip().startswith("```"):
+                code_lines.append(lines[i])
+                i += 1
+            if i < len(lines):
+                i += 1
+            code_obj: dict[str, Any] = {"lang": lang, "code": "\n".join(code_lines)}
+            if pending_caption:
+                code_obj["caption"] = pending_caption
+                pending_caption = None
+            ensure_sec().setdefault("code_blocks", []).append(code_obj)
+            continue
+
         # 块级公式 $$ ... $$
         if stripped.startswith("$$"):
             eq_lines: list[str] = []
@@ -236,7 +253,7 @@ def parse_markdown_paper(md_text: str) -> dict[str, Any]:
         i += 1
         while i < len(lines):
             nxt = lines[i].strip()
-            if not nxt or nxt.startswith(("#", "$$", "![", "<!--", "- ", "* ")) or ("|" in nxt and i + 1 < len(lines) and "---" in lines[i + 1]):
+            if not nxt or nxt.startswith(("#", "$$", "![", "<!--", "- ", "* ", "```")) or ("|" in nxt and i + 1 < len(lines) and "---" in lines[i + 1]):
                 break
             para_lines.append(nxt)
             i += 1
@@ -299,16 +316,30 @@ def compile_markdown_paper(
     if "latex" in targets:
         tex_dir = out_dir / "latex"
         tex_dir.mkdir(parents=True, exist_ok=True)
-        # 将 Markdown 中引用的本地图片复制到 latex 工程目录以保证 \includegraphics 可独立编译
+        # 将 Markdown 中引用的本地图片（含子图）复制到 latex 工程目录以保证 \includegraphics 可独立编译
+        def _copy_fig_file(item: dict[str, Any]) -> None:
+            raw_path = item.get("path")
+            if not raw_path:
+                return
+            src_fig = Path(raw_path)
+            if not src_fig.is_absolute():
+                src_fig = (base_dir / src_fig).resolve()
+            if src_fig.is_file():
+                dst_fig = tex_dir / src_fig.name
+                dst_fig.write_bytes(src_fig.read_bytes())
+                item["path"] = src_fig.name
+
+        def _copy_sec_figs(sec_obj: dict[str, Any]) -> None:
+            for fig in sec_obj.get("figures", []):
+                _copy_fig_file(fig)
+                for sf in fig.get("subfigures", []):
+                    if isinstance(sf, dict):
+                        _copy_fig_file(sf)
+            for sub in sec_obj.get("subsections", []):
+                _copy_sec_figs(sub)
+
         for sec in spec.get("sections", []):
-            for fig in sec.get("figures", []):
-                src_fig = Path(fig["path"])
-                if not src_fig.is_absolute():
-                    src_fig = (base_dir / src_fig).resolve()
-                if src_fig.is_file():
-                    dst_fig = tex_dir / src_fig.name
-                    dst_fig.write_bytes(src_fig.read_bytes())
-                    fig["path"] = src_fig.name
+            _copy_sec_figs(sec)
         gen_res = latex_builder.generate_latex_project(
             spec, tex_dir,
             template=spec.get("latex_template", "cn-article"),

@@ -22,6 +22,41 @@ from table_builder import export_academic_table
 TEMPLATES = ("cn-article", "cn-thesis", "ieee", "acm", "arxiv")
 CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 
+_LISTINGS_LANG_MAP: dict[str, str] = {
+    "python": "Python", "py": "Python", "python3": "Python",
+    "js": "Java", "javascript": "Java", "ts": "Java", "typescript": "Java",
+    "java": "Java",
+    "bash": "bash", "sh": "bash", "shell": "bash", "zsh": "bash",
+    "c": "C", "cpp": "C++", "c++": "C++", "cxx": "C++", "cc": "C++", "h": "C++", "hpp": "C++",
+    "r": "R", "sql": "SQL", "tex": "TeX", "latex": "TeX",
+    "html": "HTML", "xml": "XML", "matlab": "Matlab", "octave": "Matlab",
+    "ruby": "Ruby", "perl": "Perl", "php": "PHP", "lua": "Lua",
+    "pascal": "Pascal", "fortran": "Fortran", "haskell": "Haskell",
+    "lisp": "Lisp", "prolog": "Prolog", "verilog": "Verilog", "vhdl": "VHDL", "make": "make",
+}
+
+
+def _spec_feature_flags(spec: dict[str, Any]) -> tuple[bool, bool]:
+    """递归扫描章节树，判断是否需要按需加载 listings 与 subcaption 宏包。"""
+    has_code = False
+    has_subfig = False
+
+    def _walk(sec: dict[str, Any]) -> None:
+        nonlocal has_code, has_subfig
+        if sec.get("code_blocks"):
+            has_code = True
+        for fig in sec.get("figures", []):
+            if isinstance(fig, dict) and fig.get("subfigures"):
+                has_subfig = True
+        for sub in sec.get("subsections", []):
+            if isinstance(sub, dict):
+                _walk(sub)
+
+    for sec in spec.get("sections", []):
+        if isinstance(sec, dict):
+            _walk(sec)
+    return has_code, has_subfig
+
 
 def _esc_tex(text: Any) -> str:
     s = str(text)
@@ -93,7 +128,36 @@ def generate_latex_project(
     bib_path.write_text(bib_text, encoding="utf-8")
 
     has_cjk = _spec_has_cjk(spec)
+    has_code, has_subfig = _spec_feature_flags(spec)
     cjk_pkg = "\\usepackage[heading=false]{ctex}\n" if has_cjk else ""
+    subcap_pkg = ""
+    if has_subfig:
+        if tpl == "ieee":
+            subcap_pkg = (
+                "\\makeatletter\\let\\MYcaption\\@makecaption\\makeatother\n"
+                "\\usepackage{subcaption}\n"
+                "\\makeatletter\\let\\@makecaption\\MYcaption\\makeatother\n"
+            )
+        else:
+            subcap_pkg = "\\usepackage{subcaption}\n"
+    listings_block = ""
+    if has_code:
+        listings_block = (
+            "\\usepackage{listings}\n"
+            "\\lstdefinestyle{yfcode}{\n"
+            "  backgroundcolor=\\color{yfBg},\n"
+            "  basicstyle=\\ttfamily\\small\\color{yfInk},\n"
+            "  keywordstyle=\\bfseries\\color{yfAccentDark},\n"
+            "  commentstyle=\\itshape\\color{yfMuted},\n"
+            "  rulecolor=\\color{yfBorder},\n"
+            "  frame=single,\n"
+            "  breaklines=true,\n"
+            "  columns=flexible,\n"
+            "  keepspaces=true,\n"
+            "  extendedchars=false,\n"
+            "  tabsize=4\n"
+            "}\n"
+        )
     title = _esc_tex(spec.get("title", "未命名论文"))
     subtitle = _esc_tex(spec.get("subtitle", "")) if spec.get("subtitle") else ""
     authors_raw = spec.get("authors", [])
@@ -159,6 +223,10 @@ def generate_latex_project(
             + "\\input{yf-colors.tex}\n"
             + "\\hypersetup{colorlinks=true,linkcolor=yfAccent,citecolor=yfAccentDark,urlcolor=yfAccent}\n"
         )
+    if subcap_pkg:
+        preamble += subcap_pkg
+    if listings_block:
+        preamble += listings_block
 
     sections_tex: list[str] = []
     fig_idx = 0
@@ -177,6 +245,25 @@ def generate_latex_project(
         if sec.get("bullets"):
             items = "\n".join(f"  \\item {_esc_tex(b)}" for b in sec["bullets"])
             sections_tex.append(f"\\begin{{itemize}}\n{items}\n\\end{{itemize}}\n")
+        for cb in sec.get("code_blocks", []):
+            code_raw = cb.get("code", "") if isinstance(cb, dict) else str(cb)
+            lang_raw = (cb.get("lang") or cb.get("language") or "") if isinstance(cb, dict) else ""
+            mapped_lang = _LISTINGS_LANG_MAP.get(str(lang_raw).strip().lower(), "")
+            cb_cap = _esc_tex(cb.get("caption", "")) if isinstance(cb, dict) and cb.get("caption") else ""
+            cb_lbl = str(cb.get("label", "")).strip() if isinstance(cb, dict) and cb.get("label") else ""
+            opts = ["style=yfcode"]
+            if mapped_lang:
+                opts.append(f"language={mapped_lang}")
+            if cb_cap:
+                opts.append(f"caption={{{cb_cap}}}")
+            if cb_lbl:
+                opts.append(f"label={{{cb_lbl}}}")
+            code_body = str(code_raw).rstrip("\r\n")
+            sections_tex.append(
+                f"\\begin{{lstlisting}}[{','.join(opts)}]\n"
+                f"{code_body}\n"
+                "\\end{lstlisting}\n"
+            )
         for eq in sec.get("equations", []):
             expr = eq["expr"] if isinstance(eq, dict) else str(eq)
             lbl = eq.get("label") if isinstance(eq, dict) else None
@@ -194,18 +281,46 @@ def generate_latex_project(
             ))
         for fig in sec.get("figures", []):
             fig_idx += 1
-            fig_path = str(fig["path"]).replace("\\", "/")
             cap = _esc_tex(fig.get("caption") or f"图 {fig_idx}")
             lbl = fig.get("label") or f"fig:f{fig_idx}"
-            width = fig.get("width_tex", r"0.86\linewidth")
-            sections_tex.append(
-                "\\begin{figure}[htbp]\n"
-                "  \\centering\n"
-                f"  \\includegraphics[width={width}]{{{fig_path}}}\n"
-                f"  \\caption{{{cap}}}\n"
-                f"  \\label{{{lbl}}}\n"
-                "\\end{figure}\n"
-            )
+            subfigs = fig.get("subfigures") or []
+            if subfigs:
+                n_sf = len(subfigs)
+                default_sf_w = f"{min(0.48, round(0.92 / max(1, n_sf), 2)):.2f}\\linewidth"
+                sf_blocks: list[str] = []
+                for s_idx, sf in enumerate(subfigs, start=1):
+                    sf_path = str(sf["path"]).replace("\\", "/")
+                    sf_cap = _esc_tex(sf.get("caption") or f"({chr(ord('a') + s_idx - 1)})")
+                    sf_lbl = sf.get("label") or f"{lbl}_{chr(ord('a') + s_idx - 1)}"
+                    sf_w = sf.get("width_tex") or default_sf_w
+                    sf_blocks.append(
+                        f"  \\begin{{subfigure}}[b]{{{sf_w}}}\n"
+                        "    \\centering\n"
+                        f"    \\includegraphics[width=\\linewidth]{{{sf_path}}}\n"
+                        f"    \\caption{{{sf_cap}}}\n"
+                        f"    \\label{{{sf_lbl}}}\n"
+                        "  \\end{subfigure}"
+                    )
+                joined_sf = "\n  \\hfill\n".join(sf_blocks)
+                sections_tex.append(
+                    "\\begin{figure}[htbp]\n"
+                    "  \\centering\n"
+                    f"{joined_sf}\n"
+                    f"  \\caption{{{cap}}}\n"
+                    f"  \\label{{{lbl}}}\n"
+                    "\\end{figure}\n"
+                )
+            else:
+                fig_path = str(fig["path"]).replace("\\", "/")
+                width = fig.get("width_tex", r"0.86\linewidth")
+                sections_tex.append(
+                    "\\begin{figure}[htbp]\n"
+                    "  \\centering\n"
+                    f"  \\includegraphics[width={width}]{{{fig_path}}}\n"
+                    f"  \\caption{{{cap}}}\n"
+                    f"  \\label{{{lbl}}}\n"
+                    "\\end{figure}\n"
+                )
         for sub in sec.get("subsections", []):
             _emit_sec(sub, level + 1)
 
@@ -293,7 +408,23 @@ def lint_latex(tex_path: Path) -> dict[str, Any]:
     issues: list[dict[str, Any]] = []
     warnings: list[dict[str, Any]] = []
 
-    clean_lines = [re.sub(r"(?<!\\)%.*$", "", line) for line in text.splitlines()]
+    raw_lines = text.splitlines()
+    clean_lines: list[str] = []
+    in_listing = False
+    for raw_line in raw_lines:
+        if not in_listing:
+            if re.search(r"\\begin\{lstlisting\}", raw_line):
+                clean_lines.append(re.sub(r"(?<!\\)%.*$", "", raw_line))
+                if not re.search(r"\\end\{lstlisting\}", raw_line):
+                    in_listing = True
+            else:
+                clean_lines.append(re.sub(r"(?<!\\)%.*$", "", raw_line))
+        else:
+            if re.search(r"\\end\{lstlisting\}", raw_line):
+                in_listing = False
+                clean_lines.append(re.sub(r"(?<!\\)%.*$", "", raw_line))
+            else:
+                clean_lines.append("")
 
     # 1. 花括号平衡
     depth = 0
@@ -432,6 +563,7 @@ def compile_latex(
     spec_path: Path | None = None,
     fallback_pdf: bool = False,
     out_pdf: Path | None = None,
+    visual_audit: bool = False,
 ) -> dict[str, Any]:
     """双引擎编译：优先调用本机/运行时 Tectonic 或 XeLaTeX 真编译并解析编译日志；缺失编译器且开启 --fallback-pdf 时以同色板 HTML/Playwright 输出出版 PDF。"""
     lint = lint_latex(tex_path)
@@ -442,18 +574,23 @@ def compile_latex(
     target_pdf = out_pdf or tex_path.with_suffix(".pdf")
     if engine and exe:
         cwd = tex_path.parent
+        target_pdf.parent.mkdir(parents=True, exist_ok=True)
         tex_env = _build_tex_env()
         if engine == "tectonic":
             proc = subprocess.run(
                 [exe, "--keep-logs", str(tex_path.name), "--outdir", str(target_pdf.parent)],
                 cwd=cwd, env=tex_env, capture_output=True, text=True, encoding="utf-8", errors="replace",
             )
+            produced_pdf = target_pdf.parent / f"{tex_path.stem}.pdf"
         else:
             proc = subprocess.run(
                 [exe, "-interaction=nonstopmode", "-halt-on-error", str(tex_path.name)],
                 cwd=cwd, env=tex_env, capture_output=True, text=True, encoding="utf-8", errors="replace",
             )
-        log_file = target_pdf.with_suffix(".log")
+            produced_pdf = cwd / f"{tex_path.stem}.pdf"
+        log_file = produced_pdf.with_suffix(".log")
+        if not log_file.is_file():
+            log_file = target_pdf.with_suffix(".log")
         raw_log = log_file.read_text(encoding="utf-8", errors="replace") if log_file.is_file() else ""
         diag = parse_tex_log(raw_log + "\n" + (proc.stdout or "") + "\n" + (proc.stderr or ""))
         if proc.returncode != 0:
@@ -466,19 +603,45 @@ def compile_latex(
                 "stderr": proc.stderr[-1500:],
                 "lint": lint,
             }
-        return {
+        if produced_pdf.is_file() and produced_pdf.resolve() != target_pdf.resolve():
+            shutil.copy2(produced_pdf, target_pdf)
+        res: dict[str, Any] = {
             "ok": target_pdf.is_file(),
             "engine": engine,
             "output": str(target_pdf),
             "log_diagnostics": diag,
             "lint": lint,
         }
+        if visual_audit and target_pdf.is_file():
+            import aesthetic_audit
+            import pdf_builder
+
+            pdf_info = pdf_builder.inspect_pdf(target_pdf)
+            preview_dir = target_pdf.parent / f"{target_pdf.stem}_visual_audit"
+            pngs = pdf_builder.pdf_to_images(target_pdf, preview_dir, dpi=140)
+            sheet = preview_dir / "overview-aesthetic.png"
+            audit = aesthetic_audit.audit_targets(pngs, out_sheet=sheet)
+            has_ink_all_pages = all(
+                (item["zones"]["dark_pct"] + item["zones"]["mid_pct"]) > 0.05
+                for item in audit.get("items", [])
+            )
+            va_ok = pdf_info["ok"] and has_ink_all_pages
+            res["visual_audit"] = {
+                "ok": va_ok,
+                "pages": pdf_info["pages"],
+                "preview_pages": [str(p) for p in pngs],
+                "compare_sheet": audit["compare_sheet"],
+                "pdf_issues": pdf_info["issues"],
+                "audit": audit,
+            }
+            res["ok"] = res["ok"] and va_ok
+        return res
 
     if fallback_pdf and spec_path and spec_path.is_file():
         from pdf_builder import build_paper_pdf
         spec = json.loads(spec_path.read_text(encoding="utf-8-sig"))
-        pdf_res = build_paper_pdf(spec, target_pdf, base_dir=spec_path.parent)
-        return {
+        pdf_res = build_paper_pdf(spec, target_pdf, base_dir=spec_path.parent, audit_visual=visual_audit)
+        fb_res: dict[str, Any] = {
             "ok": pdf_res["ok"],
             "engine": "html-fallback-pdf",
             "note": "本机未检测到 Tectonic/XeLaTeX，已使用同套 OKLCH 色板与学术排版引擎经 HTML/Playwright 渲染出版 PDF；运行 setup_runtime.py --mode latex 可一键安装轻量 Tectonic。",
@@ -486,6 +649,11 @@ def compile_latex(
             "pdf_inspect": pdf_res["inspect"],
             "lint": lint,
         }
+        if "visual_audit" in pdf_res:
+            fb_res["visual_audit"] = pdf_res["visual_audit"]
+        if "preview_pages" in pdf_res:
+            fb_res["preview_pages"] = pdf_res["preview_pages"]
+        return fb_res
 
     return {
         "ok": False,
@@ -508,11 +676,12 @@ def main(argv: list[str] | None = None) -> int:
     p_lint = sub.add_parser("lint", help="对已有 .tex 文件执行语法/引用/图路径/三线表静态校验")
     p_lint.add_argument("tex", type=Path)
 
-    p_build = sub.add_parser("build", help="双引擎编译 .tex（优先真编译并诊断日志，支持 --fallback-pdf）")
+    p_build = sub.add_parser("build", help="双引擎编译 .tex（优先真编译并诊断日志，支持 --fallback-pdf 与 --visual-audit）")
     p_build.add_argument("tex", type=Path)
     p_build.add_argument("--spec", type=Path, help="配合 --fallback-pdf 使用的原论文 JSON")
     p_build.add_argument("--fallback-pdf", action="store_true")
     p_build.add_argument("--out", type=Path)
+    p_build.add_argument("--visual-audit", action="store_true", help="编译成功后对输出 PDF 执行逐页栅格化与灰度视觉审计")
 
     args = parser.parse_args(argv)
     if args.cmd == "generate":
@@ -525,7 +694,13 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return 0 if res["ok"] else 1
     if args.cmd == "build":
-        res = compile_latex(args.tex, spec_path=args.spec, fallback_pdf=args.fallback_pdf, out_pdf=args.out)
+        res = compile_latex(
+            args.tex,
+            spec_path=args.spec,
+            fallback_pdf=args.fallback_pdf,
+            out_pdf=args.out,
+            visual_audit=args.visual_audit,
+        )
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return 0 if res["ok"] else 1
     return 0

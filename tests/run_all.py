@@ -1,4 +1,4 @@
-"""yf-design v3.0.0 全量并发与按依赖路由测试调度器。"""
+"""yf-design v3.4.0 全量并发与按依赖路由测试调度器。"""
 from __future__ import annotations
 
 import argparse
@@ -94,6 +94,8 @@ def main(argv: list[str] | None = None) -> int:
         "test_docx_and_tables.py": {"docx", "openpyxl"},
         "test_pdf_and_latex.py": {"playwright", "pymupdf"},
         "test_v330_full_suite.py": {"playwright", "docx", "openpyxl", "pymupdf", "matplotlib"},
+        "test_v340_doc_pdf.py": {"playwright", "docx", "pymupdf"},
+        "test_v340_latex_viz_brand.py": {"matplotlib", "pymupdf"},
     }
     split_targets = {
         "test_poster.py": [
@@ -118,9 +120,10 @@ def main(argv: list[str] | None = None) -> int:
             jobs.append((path.stem, [chosen, "-X", "utf8", "-B", "-m", "unittest", f"tests.{path.stem}"]))
 
     heavy_priority = {
-        "test_v200_aesthetics_and_2k": 0, "test_pdf_and_latex": 1, "test_poster.psd_clip": 2,
-        "test_poster.batch": 3, "test_poster.psd_core": 4, "test_poster.psd_preview": 5,
-        "test_poster.json_cli": 6, "test_image_to_psd": 7,
+        "test_v200_aesthetics_and_2k": 0, "test_v340_latex_viz_brand": 1, "test_pdf_and_latex": 2,
+        "test_v340_doc_pdf": 3, "test_poster.psd_clip": 4, "test_poster.batch": 5,
+        "test_poster.psd_core": 6, "test_poster.psd_preview": 7, "test_poster.json_cli": 8,
+        "test_image_to_psd": 9,
     }
     if not args.serial:
         jobs.sort(key=lambda item: (heavy_priority.get(item[0], 50), item[0]))

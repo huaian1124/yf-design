@@ -1,4 +1,4 @@
-# AI 生图、主视觉提示词与 300/600 DPI 科研数据配图规范（v3.3.0）
+# AI 生图、主视觉提示词与 300/600 DPI 科研数据配图规范（v3.4.0）
 
 ## 一、AI 概念图、海报主视觉、Logo、CIP 与 SVG 图标
 
@@ -8,7 +8,7 @@
 ## 二、出版级科研配图与矢量架构图（`scripts/figure_chart.py`）
 
 严禁用 AI 生图模型画含真实数据的统计图，统一用 `figure_chart.py` 精确绘制并同步输出 **300/600 DPI PNG + 矢量 SVG/PDF**：
-- **统计图型**：`line`（误差棒 + `ci_low`/`ci_high` 置信区间阴影带 + `y2_series` 双 Y 轴）、`bar`（分组柱状 + 误差棒 + 顶标）、`box`（箱线图）、`violin`（小提琴分布图）、`scatter`（散点图）、`heatmap`（带自适应高对比数值标注热力图）。
+- **统计图型**：`line`（误差棒 + `ci_low`/`ci_high` 置信区间阴影带 + `y2_series` 双 Y 轴）、`bar`（分组柱状 + 误差棒 + 顶标）、**`stacked_bar`**（多序列堆叠柱状 + `normalize: true` 100% 归一化 + 分段/顶标数值）、`box`（箱线图）、`violin`（小提琴分布图）、**`scatter`**（`regression: true` 自动绘制线性回归虚线与 `y = ax + b (R² = 0.xxx)` 标注并保护除零/常数值）、**`radar`**（极坐标雷达图，12 点钟顺时针排布，可与直角图在同一多面板图中混排）、`heatmap`（自适应高对比数值热力图）。
 - **科研增强**：支持 `significance` 统计显著性支架（`*`/`**`/`***`/`ns`）、多面板 `panels` 自动编号 `(a)(b)(c)`、零 Tailwind 色盲友好序列与中文字体自动绑定。
 - **矢量架构/流程图（`type: "diagram"`）**：原生圆角节点与有向箭头绘制科研方法框图，直接导出无损 SVG/PDF 嵌入 LaTeX 或 300 DPI PNG 嵌入 DOCX。
 

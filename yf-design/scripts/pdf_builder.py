@@ -6,6 +6,7 @@ import base64
 import html
 import json
 import mimetypes
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -15,7 +16,251 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 import aesthetic_audit
-from palette import ALL_PALETTES, resolve_theme
+from palette import ALL_PALETTES, _parse_hex, resolve_theme
+
+
+_LATEX_SYMBOLS: dict[str, str] = {
+    "alpha": "α", "beta": "β", "gamma": "γ", "delta": "δ",
+    "epsilon": "ε", "varepsilon": "ε", "zeta": "ζ", "eta": "η",
+    "theta": "θ", "vartheta": "ϑ", "iota": "ι", "kappa": "κ",
+    "lambda": "λ", "mu": "μ", "nu": "ν", "xi": "ξ",
+    "pi": "π", "rho": "ρ", "sigma": "σ", "tau": "τ",
+    "upsilon": "υ", "phi": "φ", "varphi": "ϕ", "chi": "χ",
+    "psi": "ψ", "omega": "ω",
+    "Gamma": "Γ", "Delta": "Δ", "Theta": "Θ", "Lambda": "Λ",
+    "Xi": "Ξ", "Pi": "Π", "Sigma": "Σ", "Upsilon": "Υ",
+    "Phi": "Φ", "Psi": "Ψ", "Omega": "Ω",
+    "sum": "∑", "int": "∫", "prod": "∏",
+    "leq": "≤", "le": "≤", "geq": "≥", "ge": "≥",
+    "neq": "≠", "ne": "≠", "approx": "≈", "equiv": "≡",
+    "sim": "∼", "propto": "∝", "in": "∈", "notin": "∉",
+    "subset": "⊂", "subseteq": "⊆", "cup": "∪", "cap": "∩",
+    "to": "→", "rightarrow": "→", "leftarrow": "←",
+    "Rightarrow": "⇒", "Leftrightarrow": "⇔", "mapsto": "↦",
+    "infty": "∞", "partial": "∂", "nabla": "∇",
+    "cdot": "·", "cdots": "⋯", "ldots": "…", "dots": "…",
+    "times": "×", "div": "÷", "pm": "±", "mp": "∓",
+    "forall": "∀", "exists": "∃", "emptyset": "∅",
+    "angle": "∠", "perp": "⊥", "parallel": "∥",
+    "|": "‖", "{": "{", "}": "}", "%": "%", "_": "_",
+    ",": "&#x2009;", ";": "&#x2002;", "!": "",
+    "quad": "&#x2003;", "qquad": "&#x2003;&#x2003;", " ": " ",
+}
+
+_BLACKBOARD_MAP: dict[str, str] = {
+    "R": "ℝ", "N": "ℕ", "Z": "ℤ", "Q": "ℚ", "C": "ℂ", "E": "𝔼", "P": "ℙ",
+}
+
+_UPRIGHT_FUNCS = frozenset({
+    "sin", "cos", "tan", "cot", "sec", "csc", "arcsin", "arccos", "arctan",
+    "sinh", "cosh", "tanh", "log", "ln", "exp", "max", "min", "arg",
+    "lim", "det", "sup", "inf", "Pr", "rank", "tr", "diag",
+})
+
+
+def _read_braced_group(s: str, pos: int) -> tuple[str, int] | None:
+    """从 pos 处跳过空白并读取平衡花括号 {...} 内容，返回 (inner, next_pos)。"""
+    n = len(s)
+    while pos < n and s[pos].isspace():
+        pos += 1
+    if pos >= n or s[pos] != "{":
+        return None
+    depth = 0
+    start = pos + 1
+    i = pos
+    while i < n:
+        ch = s[i]
+        if ch == "\\" and i + 1 < n and s[i + 1] in ("{", "}"):
+            i += 2
+            continue
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return s[start:i], i + 1
+        i += 1
+    return None
+
+
+def _render_math_tokens(s: str) -> str:
+    """递归解析已 HTML 转义的 LaTeX 数学字符串并输出离线排版 HTML。"""
+    out: list[str] = []
+    i = 0
+    n = len(s)
+    while i < n:
+        ch = s[i]
+        if ch == "\\":
+            m_cmd = re.match(r"\\([a-zA-Z]+|[{}\\|,:;!%&_ ])", s[i:])
+            if not m_cmd:
+                out.append(ch)
+                i += 1
+                continue
+            cmd = m_cmd.group(1)
+            next_i = i + len(m_cmd.group(0))
+            if cmd in ("frac", "dfrac", "tfrac"):
+                g1 = _read_braced_group(s, next_i)
+                if g1 is not None:
+                    g2 = _read_braced_group(s, g1[1])
+                    if g2 is not None:
+                        num_html = _render_math_tokens(g1[0])
+                        den_html = _render_math_tokens(g2[0])
+                        out.append(
+                            f'<span class="math-frac">'
+                            f'<span class="math-num">{num_html}</span>'
+                            f'<span class="math-den">{den_html}</span>'
+                            f"</span>"
+                        )
+                        i = g2[1]
+                        continue
+            elif cmd == "sqrt":
+                cur = next_i
+                root_idx = ""
+                while cur < n and s[cur].isspace():
+                    cur += 1
+                if cur < n and s[cur] == "[":
+                    end_br = s.find("]", cur + 1)
+                    if end_br != -1:
+                        root_idx = f"<sup>{_render_math_tokens(s[cur + 1 : end_br])}</sup>"
+                        cur = end_br + 1
+                g = _read_braced_group(s, cur)
+                if g is not None:
+                    out.append(
+                        f'{root_idx}<span class="math-sqrt">'
+                        f'<span class="math-radicand">{_render_math_tokens(g[0])}</span>'
+                        f"</span>"
+                    )
+                    i = g[1]
+                    continue
+            elif cmd == "mathbb":
+                g = _read_braced_group(s, next_i)
+                if g is not None:
+                    mapped = "".join(_BLACKBOARD_MAP.get(c, c) for c in g[0].strip())
+                    out.append(f'<span class="math-rm">{mapped}</span>')
+                    i = g[1]
+                    continue
+            elif cmd in ("mathrm", "text", "operatorname"):
+                g = _read_braced_group(s, next_i)
+                if g is not None:
+                    inner = g[0] if cmd == "text" else _render_math_tokens(g[0])
+                    out.append(f'<span class="math-rm">{inner}</span>')
+                    i = g[1]
+                    continue
+            elif cmd in ("mathbf", "boldsymbol"):
+                g = _read_braced_group(s, next_i)
+                if g is not None:
+                    out.append(f'<strong class="math-bf">{_render_math_tokens(g[0])}</strong>')
+                    i = g[1]
+                    continue
+            elif cmd in ("hat", "tilde", "vec", "bar", "overline"):
+                g = _read_braced_group(s, next_i)
+                if g is not None:
+                    inner_html = _render_math_tokens(g[0])
+                    if cmd == "hat":
+                        out.append(f"{inner_html}&#x0302;")
+                    elif cmd == "tilde":
+                        out.append(f"{inner_html}&#x0303;")
+                    elif cmd == "vec":
+                        out.append(f"{inner_html}&#x20D7;")
+                    else:
+                        out.append(f'<span style="text-decoration:overline">{inner_html}</span>')
+                    i = g[1]
+                    continue
+            elif cmd in ("left", "right"):
+                i = next_i
+                continue
+            elif cmd in _LATEX_SYMBOLS:
+                out.append(_LATEX_SYMBOLS[cmd])
+                i = next_i
+                continue
+            elif cmd in _UPRIGHT_FUNCS:
+                out.append(f'<span class="math-rm">{cmd}</span>')
+                i = next_i
+                continue
+            out.append(cmd)
+            i = next_i
+        elif ch in ("^", "_"):
+            tag = "sup" if ch == "^" else "sub"
+            g = _read_braced_group(s, i + 1)
+            if g is not None:
+                out.append(f"<{tag}>{_render_math_tokens(g[0])}</{tag}>")
+                i = g[1]
+            elif i + 1 < n:
+                if s[i + 1] == "\\":
+                    m_sub = re.match(r"\\([a-zA-Z]+|[{}\\|,:;!%&_ ])", s[i + 1 :])
+                    if m_sub:
+                        tok = m_sub.group(0)
+                        out.append(f"<{tag}>{_render_math_tokens(tok)}</{tag}>")
+                        i = i + 1 + len(tok)
+                        continue
+                out.append(f"<{tag}>{s[i + 1]}</{tag}>")
+                i += 2
+            else:
+                out.append(ch)
+                i += 1
+        elif ch == "{":
+            g = _read_braced_group(s, i)
+            if g is not None:
+                out.append(_render_math_tokens(g[0]))
+                i = g[1]
+            else:
+                out.append(ch)
+                i += 1
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+
+def _latex_to_math_html(expr: str) -> str:
+    """离线无 CDN 将 LaTeX 数学表达式转为语义化 HTML（支持分式、根号、上下标、希腊字母与常用符号）。"""
+    escaped = html.escape(expr.strip().strip("$"))
+    return _render_math_tokens(escaped)
+
+
+_INLINE_HTML_RE = re.compile(
+    r"(?P<code_tok>`[^`\n]+`)"
+    r"|(?P<math_tok>\$(?!\s)([^$\n]+?)(?<!\s)\$)"
+    r"|(?P<bold_tok>\*\*[^*\n]+?\*\*)"
+    r"|(?P<italic_tok>(?<!\*)\*[^*\n]+?\*(?!\*))"
+)
+
+
+def _is_currency_math(inner: str) -> bool:
+    s = inner.strip()
+    if not s:
+        return True
+    if s[0].isdigit() and (
+        " " in s
+        or bool(re.fullmatch(r"\d[\d,.]*(?:\s*[-–—/]\s*\d[\d,.]*)?[-–—]?", s))
+    ):
+        return True
+    return False
+
+
+def _render_inline_html(text: str) -> str:
+    """渲染段落/列表中的行内公式 $...$、行内代码 `code`、**bold**、*italic* 并安全转义 HTML。"""
+    parts: list[str] = []
+    pos = 0
+    for m in _INLINE_HTML_RE.finditer(text):
+        if m.start() > pos:
+            parts.append(html.escape(text[pos : m.start()]))
+        if m.group("code_tok"):
+            parts.append(f'<code class="inline-code">{html.escape(m.group("code_tok")[1:-1])}</code>')
+        elif m.group("math_tok"):
+            inner = m.group(3)
+            if _is_currency_math(inner):
+                parts.append(html.escape(m.group("math_tok")))
+            else:
+                parts.append(f'<span class="math-inline">{_latex_to_math_html(inner)}</span>')
+        elif m.group("bold_tok"):
+            parts.append(f"<strong>{html.escape(m.group('bold_tok')[2:-2])}</strong>")
+        elif m.group("italic_tok"):
+            parts.append(f"<em>{html.escape(m.group('italic_tok')[1:-1])}</em>")
+        pos = m.end()
+    if pos < len(text):
+        parts.append(html.escape(text[pos:]))
+    return "".join(parts)
 
 
 def _inline_image_data_uri(img_path: Path) -> str:
@@ -56,17 +301,26 @@ def render_paper_html(
         if sec.get("heading"):
             body_parts.append(f"<{tag}>{html.escape(sec['heading'])}</{tag}>")
         for p in sec.get("paragraphs", []):
-            body_parts.append(f"<p>{html.escape(p)}</p>")
+            body_parts.append(f"<p>{_render_inline_html(str(p))}</p>")
         if sec.get("bullets"):
-            items = "".join(f"<li>{html.escape(b)}</li>" for b in sec["bullets"])
+            items = "".join(f"<li>{_render_inline_html(str(b))}</li>" for b in sec["bullets"])
             body_parts.append(f"<ul>{items}</ul>")
+        for cb in sec.get("code_blocks", []):
+            code_str = cb.get("code", "") if isinstance(cb, dict) else str(cb)
+            lang = cb.get("lang", "") if isinstance(cb, dict) else ""
+            cap = cb.get("caption", "") if isinstance(cb, dict) else ""
+            header_parts = [p for p in (lang.upper() if lang else "", cap) if p]
+            head_html = f'<div class="code-head">{html.escape(" · ".join(header_parts))}</div>' if header_parts else ""
+            body_parts.append(
+                f'<div class="code-wrap">{head_html}<pre class="code-block"><code>{html.escape(code_str)}</code></pre></div>'
+            )
         for eq in sec.get("equations", []):
             eq_idx += 1
             expr = eq["expr"] if isinstance(eq, dict) else str(eq)
             num = eq.get("number", str(eq_idx)) if isinstance(eq, dict) else str(eq_idx)
             num_str = str(num) if str(num).startswith("(") else f"({num})"
             body_parts.append(
-                f'<div class="eq-row"><span class="eq-expr">{html.escape(expr)}</span>'
+                f'<div class="eq-row"><span class="eq-expr">{_latex_to_math_html(expr)}</span>'
                 f'<span class="eq-num">{html.escape(num_str)}</span></div>'
             )
         for tbl in sec.get("tables", []):
@@ -219,6 +473,20 @@ li {{ margin-bottom: 3pt; }}
 }}
 .eq-expr {{ flex: 1; text-align: center; font-style: italic; font-family: 'Cambria Math', 'Times New Roman', serif; }}
 .eq-num {{ font-variant-numeric: tabular-nums; font-size: 9.5pt; color: var(--muted); min-width: 3em; text-align: right; }}
+.math-inline {{ font-style: italic; font-family: 'Cambria Math', 'Times New Roman', serif; }}
+.math-rm {{ font-style: normal; }}
+.math-bf {{ font-style: normal; font-weight: 700; }}
+.math-frac {{ display: inline-flex; flex-direction: column; align-items: center; vertical-align: middle; margin: 0 0.14em; font-size: 0.88em; line-height: 1.15; }}
+.math-frac .math-num {{ border-bottom: 0.75pt solid currentColor; padding: 0 0.22em 0.08em; }}
+.math-frac .math-den {{ padding: 0.08em 0.22em 0; }}
+.math-sqrt {{ display: inline-flex; align-items: baseline; }}
+.math-sqrt::before {{ content: "√"; font-style: normal; margin-right: 0.05em; }}
+.math-sqrt .math-radicand {{ border-top: 0.75pt solid currentColor; padding: 0.05em 0.18em 0; }}
+.inline-code {{ font-family: 'Consolas', 'Courier New', monospace; font-size: 0.88em; background: #F2F2F0; padding: 0.08em 0.3em; border-radius: 2pt; }}
+.code-wrap {{ margin: 8pt 0; break-inside: avoid; page-break-inside: avoid; border: 0.6pt solid var(--border); border-left: 2.5pt solid var(--accent); background: #F8F8F6; border-radius: 2pt; overflow: hidden; }}
+.code-head {{ font-family: 'Consolas', 'Noto Sans SC', monospace; font-size: 8pt; font-weight: 600; color: var(--muted); padding: 3.5pt 8pt; border-bottom: 0.5pt solid var(--border); background: #F1F1EE; }}
+pre.code-block {{ margin: 0; padding: 7pt 9pt; font-family: 'Consolas', 'Courier New', monospace; font-size: 8.5pt; line-height: 1.45; white-space: pre-wrap; word-break: break-word; text-indent: 0; }}
+pre.code-block code {{ font-family: inherit; }}
 figure.tbl-block, figure.fig-block {{
   margin: 10pt 0;
   break-inside: avoid;
@@ -405,6 +673,145 @@ def split_pdf(src_pdf: Path, out_pdf: Path, *, start_page: int, end_page: int) -
     return {"ok": True, "output": str(out_pdf), "pages": kept, "range": [s, e]}
 
 
+def extract_pdf(
+    pdf_path: Path,
+    *,
+    start_page: int = 1,
+    end_page: int | None = None,
+) -> dict[str, Any]:
+    """抽取 PDF 的元信息（metadata）、页数、目录（toc）与指定页码区间的逐页纯文本数组。"""
+    import pymupdf
+
+    with pymupdf.open(pdf_path) as doc:
+        total = len(doc)
+        meta = dict(doc.metadata or {})
+        toc_raw = doc.get_toc() or []
+        toc = [{"level": int(lvl), "title": str(title), "page": int(pg)} for lvl, title, pg in toc_raw]
+        if total == 0:
+            return {
+                "ok": True,
+                "source": str(pdf_path),
+                "pages": 0,
+                "range": [0, 0],
+                "metadata": meta,
+                "toc": toc,
+                "texts": [],
+            }
+        s = max(1, start_page)
+        e = min(total, end_page if end_page is not None else total)
+        if s > e:
+            raise ValueError(f"非法页码区间 {start_page}..{end_page}（总页数 {total}）")
+        texts: list[dict[str, Any]] = []
+        for pno in range(s, e + 1):
+            texts.append({"page": pno, "text": doc[pno - 1].get_text("text")})
+    return {
+        "ok": True,
+        "source": str(pdf_path),
+        "pages": total,
+        "range": [s, e],
+        "metadata": meta,
+        "toc": toc,
+        "texts": texts,
+    }
+
+
+def _find_system_cjk_font() -> Path | None:
+    """探测本机可用的 CJK TrueType/OpenType 字体文件供 PyMuPDF 水印嵌入。"""
+    candidates = (
+        Path("C:/Windows/Fonts/simhei.ttf"),
+        Path("C:/Windows/Fonts/msyh.ttc"),
+        Path("C:/Windows/Fonts/simsun.ttc"),
+        Path("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"),
+        Path("/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc"),
+        Path("/System/Library/Fonts/PingFang.ttc"),
+    )
+    for cand in candidates:
+        if cand.is_file():
+            return cand
+    return None
+
+
+def stamp_pdf(
+    src_pdf: Path,
+    out_pdf: Path,
+    *,
+    text: str,
+    mode: str = "diagonal",
+    opacity: float = 0.14,
+    color_hex: str = "#64748B",
+) -> dict[str, Any]:
+    """基于 PyMuPDF 为 PDF 逐页叠加对角/页眉/页脚水印（自动检测中文并选用 CJK 字体，绝不覆盖原文件）。"""
+    import pymupdf
+
+    if src_pdf.resolve() == out_pdf.resolve():
+        raise ValueError("水印输出路径不能与原 PDF 相同，严禁覆盖原文件。")
+    if mode not in ("diagonal", "header", "footer"):
+        raise ValueError(f"不支持的水印模式：{mode}（可选 diagonal / header / footer）")
+
+    r, g, b = _parse_hex(color_hex)
+    rgb = (r / 255.0, g / 255.0, b / 255.0)
+    clamped_opacity = max(0.02, min(1.0, float(opacity)))
+    has_cjk = bool(re.search(r"[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]", text))
+
+    fontfile_path = _find_system_cjk_font() if has_cjk else None
+    if has_cjk:
+        fontname = "cjk_stamp" if fontfile_path is not None else "china-s"
+        fontfile = str(fontfile_path) if fontfile_path is not None else None
+    else:
+        fontname = "helv"
+        fontfile = None
+
+    out_pdf.parent.mkdir(parents=True, exist_ok=True)
+    with pymupdf.open(src_pdf) as doc:
+        page_count = len(doc)
+        for page in doc:
+            rect = page.rect
+            if mode == "diagonal":
+                fontsize = max(20.0, min(48.0, rect.width * 0.065))
+                est_w = len(text) * fontsize * (0.95 if has_cjk else 0.55)
+                if est_w > rect.width * 0.9:
+                    fontsize = max(14.0, fontsize * (rect.width * 0.9) / est_w)
+                    est_w = len(text) * fontsize * (0.95 if has_cjk else 0.55)
+                pivot = pymupdf.Point(rect.width / 2.0, rect.height / 2.0)
+                origin = pymupdf.Point(pivot.x - est_w / 2.0, pivot.y + fontsize * 0.35)
+                morph = (pivot, pymupdf.Matrix(-45))
+            elif mode == "header":
+                fontsize = 10.5
+                est_w = len(text) * fontsize * (0.95 if has_cjk else 0.55)
+                origin = pymupdf.Point(max(24.0, (rect.width - est_w) / 2.0), 22.0)
+                morph = None
+            else:
+                fontsize = 10.5
+                est_w = len(text) * fontsize * (0.95 if has_cjk else 0.55)
+                origin = pymupdf.Point(max(24.0, (rect.width - est_w) / 2.0), rect.height - 16.0)
+                morph = None
+
+            kwargs: dict[str, Any] = {
+                "fontsize": fontsize,
+                "fontname": fontname,
+                "color": rgb,
+                "fill_opacity": clamped_opacity,
+                "overlay": True,
+            }
+            if fontfile is not None:
+                kwargs["fontfile"] = fontfile
+            if morph is not None:
+                kwargs["morph"] = morph
+            page.insert_text(origin, text, **kwargs)
+        doc.save(str(out_pdf))
+
+    return {
+        "ok": True,
+        "source": str(src_pdf),
+        "output": str(out_pdf),
+        "pages": page_count,
+        "mode": mode,
+        "text": text,
+        "opacity": clamped_opacity,
+        "font": fontname,
+    }
+
+
 def build_paper_pdf(
     spec: dict[str, Any],
     out_pdf: Path,
@@ -463,6 +870,20 @@ def main(argv: list[str] | None = None) -> int:
     p_split.add_argument("--end", type=int, required=True)
     p_split.add_argument("--out", type=Path, required=True)
 
+    p_ext = sub.add_parser("extract", help="抽取 PDF 元信息、目录与逐页文本")
+    p_ext.add_argument("source", type=Path)
+    p_ext.add_argument("--start", type=int, default=1)
+    p_ext.add_argument("--end", type=int)
+    p_ext.add_argument("--out", type=Path, help="可选：将抽取结果 JSON 写入文件")
+
+    p_stamp = sub.add_parser("stamp", help="为 PDF 添加文字水印（支持中文与对角/页眉/页脚模式，不覆盖原文件）")
+    p_stamp.add_argument("source", type=Path)
+    p_stamp.add_argument("--out", type=Path, required=True)
+    p_stamp.add_argument("--text", required=True)
+    p_stamp.add_argument("--mode", choices=("diagonal", "header", "footer"), default="diagonal")
+    p_stamp.add_argument("--opacity", type=float, default=0.14)
+    p_stamp.add_argument("--color", default="#64748B")
+
     args = parser.parse_args(argv)
     if args.cmd == "render":
         if args.source.suffix.lower() == ".json":
@@ -486,6 +907,25 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.cmd == "split":
         print(json.dumps(split_pdf(args.source, args.out, start_page=args.start, end_page=args.end), ensure_ascii=False, indent=2))
+        return 0
+    if args.cmd == "extract":
+        res = extract_pdf(args.source, start_page=args.start, end_page=args.end)
+        out_json = json.dumps(res, ensure_ascii=False, indent=2)
+        if args.out:
+            args.out.parent.mkdir(parents=True, exist_ok=True)
+            args.out.write_text(out_json, encoding="utf-8")
+        print(out_json)
+        return 0
+    if args.cmd == "stamp":
+        res = stamp_pdf(
+            args.source,
+            args.out,
+            text=args.text,
+            mode=args.mode,
+            opacity=args.opacity,
+            color_hex=args.color,
+        )
+        print(json.dumps(res, ensure_ascii=False, indent=2))
         return 0
     return 0
 

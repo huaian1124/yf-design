@@ -1,4 +1,4 @@
-"""出版级科研配图与矢量架构图引擎（Matplotlib + OKLCH 色盲友好色板 + 折线/置信带/双Y轴/柱状/箱线/小提琴/热力/显著性标注/矢量流程图）。"""
+"""出版级科研配图与矢量架构图引擎（Matplotlib + OKLCH 色盲友好色板 + 折线/置信带/双Y轴/柱状/堆叠柱状/箱线/小提琴/散点回归/雷达/热力/显著性标注/矢量流程图）。"""
 from __future__ import annotations
 
 import argparse
@@ -232,12 +232,115 @@ def _draw_panel(ax, panel: dict[str, Any], colors: list[str], theme: dict[str, A
         ax.set_xticklabels(labels)
         ax.grid(True, axis="y", alpha=0.55)
 
+    elif kind == "stacked_bar":
+        categories = panel.get("categories", [])
+        idx = np.arange(len(categories))
+        normalize = bool(panel.get("normalize", False))
+        vals_mat = np.array([np.asarray(s["values"], dtype=float) for s in series], dtype=float) if series else np.zeros((0, len(categories)))
+        if normalize and vals_mat.size:
+            totals = np.sum(vals_mat, axis=0)
+            safe_totals = np.where(totals == 0.0, 1.0, totals)
+            plot_mat = (vals_mat / safe_totals) * 100.0
+        else:
+            plot_mat = vals_mat
+        bottom = np.zeros(len(categories), dtype=float)
+        max_col = float(np.max(np.sum(plot_mat, axis=0))) if plot_mat.size else 1.0
+        max_col = max_col or 1.0
+        for i, s in enumerate(series):
+            c = colors[i % len(colors)]
+            vals = plot_mat[i]
+            bars = ax.bar(
+                idx, vals, bottom=bottom, width=0.58, color=c,
+                edgecolor=theme["bg"], linewidth=0.7,
+                label=s.get("label", f"Group {i + 1}"),
+            )
+            if panel.get("show_values", True):
+                for j, b in enumerate(bars):
+                    v = float(vals[j])
+                    if abs(v) >= max_col * 0.06:
+                        txt = f"{v:.1f}%" if normalize else f"{v:g}"
+                        ax.text(
+                            b.get_x() + b.get_width() / 2.0,
+                            float(bottom[j]) + v / 2.0,
+                            txt,
+                            ha="center", va="center", fontsize=8.2, fontweight="bold",
+                            color="#FFFFFF",
+                        )
+            bottom = bottom + vals
+        if panel.get("show_values", True) and panel.get("show_totals", not normalize) and not normalize and len(categories) > 0:
+            for j, tot in enumerate(bottom):
+                ax.annotate(
+                    f"{float(tot):g}", (idx[j], float(tot)),
+                    xytext=(0, 3), textcoords="offset points",
+                    ha="center", va="bottom", fontsize=8.5, fontweight="bold", color=theme["ink"],
+                )
+        ax.set_xticks(idx)
+        ax.set_xticklabels(categories)
+        if normalize:
+            ax.set_ylim(0, 108)
+        ax.grid(True, axis="y", alpha=0.55)
+
     elif kind == "scatter":
+        has_reg = False
         for i, s in enumerate(series):
             c = colors[i % len(colors)]
             ax.scatter(s["x"], s["y"], color=c, s=36, alpha=0.85,
                        marker=markers[i % len(markers)], label=s.get("label", f"Group {i + 1}"))
+            if panel.get("regression") or s.get("regression"):
+                x_arr = np.asarray(s["x"], dtype=float)
+                y_arr = np.asarray(s["y"], dtype=float)
+                finite = np.isfinite(x_arr) & np.isfinite(y_arr)
+                x_arr, y_arr = x_arr[finite], y_arr[finite]
+                if len(x_arr) >= 2 and float(np.var(x_arr)) > 0.0:
+                    slope, intercept = np.polyfit(x_arr, y_arr, 1)
+                    y_pred = slope * x_arr + intercept
+                    ss_res = float(np.sum((y_arr - y_pred) ** 2))
+                    ss_tot = float(np.sum((y_arr - np.mean(y_arr)) ** 2))
+                    if ss_tot > 0.0:
+                        r2 = 1.0 - ss_res / ss_tot
+                    else:
+                        r2 = 1.0 if ss_res <= 1e-12 else 0.0
+                    x_line = np.linspace(float(np.min(x_arr)), float(np.max(x_arr)), 100)
+                    y_line = slope * x_line + intercept
+                    sign = "+" if intercept >= 0 else "-"
+                    eq_lbl = f"y = {slope:.2f}x {sign} {abs(intercept):.2f} (R² = {r2:.3f})"
+                    ax.plot(x_line, y_line, color=c, linestyle="--", linewidth=1.6, label=eq_lbl)
+                    has_reg = True
         ax.grid(True, alpha=0.5)
+        if has_reg and len(series) == 1:
+            ax.legend(fontsize=8.5, loc=panel.get("legend_loc", "best"))
+
+    elif kind == "radar":
+        raw_cats = panel.get("categories") or panel.get("indicators") or []
+        cat_labels = [str(it.get("name", "")) if isinstance(it, dict) else str(it) for it in raw_cats]
+        n_vars = len(cat_labels)
+        if n_vars == 0:
+            raise ValueError("radar 图表需要非空的 categories 或 indicators")
+        angles = np.linspace(0, 2 * np.pi, n_vars, endpoint=False).tolist()
+        angles_closed = angles + [angles[0]]
+        ax.set_theta_offset(np.pi / 2)
+        ax.set_theta_direction(-1)
+        for i, s in enumerate(series):
+            c = colors[i % len(colors)]
+            raw_vals = s.get("values") if s.get("values") is not None else s.get("y", [])
+            vals = [float(v) for v in raw_vals]
+            vals_closed = vals + [vals[0]]
+            ax.plot(
+                angles_closed, vals_closed, color=c, linewidth=1.9,
+                marker=markers[i % len(markers)], markersize=4.5,
+                label=s.get("label", f"Series {i + 1}"),
+            )
+            ax.fill(angles_closed, vals_closed, color=c, alpha=0.18)
+        ax.set_xticks(angles)
+        ax.set_xticklabels(cat_labels, fontsize=9)
+        ax.grid(True, alpha=0.55)
+        if panel.get("ylim"):
+            ax.set_ylim(*panel["ylim"])
+        if title:
+            ax.set_title(title, fontsize=11.5, fontweight="bold", pad=16, loc="left")
+        if len(series) > 1:
+            ax.legend(fontsize=8.5, loc=panel.get("legend_loc", "upper right"), bbox_to_anchor=(1.22, 1.12))
+        return
 
     elif kind == "heatmap":
         matrix = np.array(panel["matrix"], dtype=float)
@@ -293,19 +396,18 @@ def render_figure(
     ncols = int(spec.get("ncols") or (2 if n_panels >= 2 else 1))
     nrows = (n_panels + ncols - 1) // ncols
     figsize = spec.get("figsize") or (5.0 * ncols, 3.9 * nrows)
-    fig, axes = plt.subplots(nrows, ncols, figsize=figsize, squeeze=False)
+    fig = plt.figure(figsize=figsize)
     colors = colorblind_safe_series(8, accent_hex=theme["accent"])
 
     for idx, panel in enumerate(panels):
-        r, c = divmod(idx, ncols)
-        ax = axes[r][c]
+        is_polar = str(panel.get("type", "line")).lower() == "radar"
+        ax = fig.add_subplot(nrows, ncols, idx + 1, polar=is_polar)
         _draw_panel(ax, panel, colors, theme)
         if n_panels > 1:
             tag = panel.get("panel_tag") or f"({chr(ord('a') + idx)})"
-            ax.text(-0.12, 1.07, tag, transform=ax.transAxes, fontsize=11, fontweight="bold", va="top")
-    for idx in range(n_panels, nrows * ncols):
-        r, c = divmod(idx, ncols)
-        axes[r][c].axis("off")
+            tag_x = -0.16 if is_polar else -0.12
+            tag_y = 1.12 if is_polar else 1.07
+            ax.text(tag_x, tag_y, tag, transform=ax.transAxes, fontsize=11, fontweight="bold", va="top")
 
     if spec.get("suptitle"):
         fig.suptitle(spec["suptitle"], fontsize=13, fontweight="bold", y=0.99)
