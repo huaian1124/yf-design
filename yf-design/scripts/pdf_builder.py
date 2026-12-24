@@ -223,7 +223,47 @@ _INLINE_HTML_RE = re.compile(
     r"|(?P<math_tok>\$(?!\s)([^$\n]+?)(?<!\s)\$)"
     r"|(?P<bold_tok>\*\*[^*\n]+?\*\*)"
     r"|(?P<italic_tok>(?<!\*)\*[^*\n]+?\*(?!\*))"
+    r"|(?P<cite_tok>\[@[A-Za-z0-9_:\-.;\s@]+\])"
 )
+
+
+def _format_reference_item(ref: Any) -> str:
+    """将 dict 或 str 参考文献规范格式化为学术文献字符串，杜绝打印 Python dict。"""
+    if isinstance(ref, dict):
+        parts: list[str] = []
+        author = str(ref.get("author") or "").strip().rstrip(".")
+        title = str(ref.get("title") or "").strip().rstrip(".")
+        venue = str(ref.get("booktitle") or ref.get("journal") or ref.get("publisher") or "").strip().rstrip(".")
+        year = str(ref.get("year") or "").strip().rstrip(".")
+        if author:
+            parts.append(f"{author}.")
+        if title:
+            parts.append(f"{title}.")
+        if venue and year:
+            parts.append(f"{venue}, {year}.")
+        elif venue:
+            parts.append(f"{venue}.")
+        elif year:
+            parts.append(f"{year}.")
+        return " ".join(parts) if parts else str(ref.get("key") or "")
+    return str(ref).strip()
+
+
+def _render_cite_html(raw_token: str, cite_map: dict[str, int] | None) -> str:
+    if not cite_map:
+        return html.escape(raw_token)
+    inner = raw_token[1:-1]
+    keys = [part.strip().lstrip("@").strip() for part in inner.split(";") if part.strip().lstrip("@").strip()]
+    if not keys or not any(k in cite_map for k in keys):
+        return html.escape(raw_token)
+    chunks: list[str] = []
+    for k in keys:
+        if k in cite_map:
+            idx = cite_map[k]
+            chunks.append(f'<a class="cite-link" href="#ref-{idx}">[{idx}]</a>')
+        else:
+            chunks.append(html.escape(f"[@{k}]"))
+    return "".join(chunks)
 
 
 def _is_currency_math(inner: str) -> bool:
@@ -238,8 +278,8 @@ def _is_currency_math(inner: str) -> bool:
     return False
 
 
-def _render_inline_html(text: str) -> str:
-    """渲染段落/列表中的行内公式 $...$、行内代码 `code`、**bold**、*italic* 并安全转义 HTML。"""
+def _render_inline_html(text: str, *, cite_map: dict[str, int] | None = None) -> str:
+    """渲染段落/列表中的行内公式 $...$、行内代码 `code`、**bold**、*italic*、[@cite] 并安全转义 HTML。"""
     parts: list[str] = []
     pos = 0
     for m in _INLINE_HTML_RE.finditer(text):
@@ -257,6 +297,8 @@ def _render_inline_html(text: str) -> str:
             parts.append(f"<strong>{html.escape(m.group('bold_tok')[2:-2])}</strong>")
         elif m.group("italic_tok"):
             parts.append(f"<em>{html.escape(m.group('italic_tok')[1:-1])}</em>")
+        elif m.group("cite_tok"):
+            parts.append(_render_cite_html(m.group("cite_tok"), cite_map))
         pos = m.end()
     if pos < len(text):
         parts.append(html.escape(text[pos:]))
@@ -294,6 +336,10 @@ def render_paper_html(
     tbl_idx = 0
     eq_idx = 0
     body_parts: list[str] = []
+    cite_map: dict[str, int] = {}
+    for _c_idx, _ref in enumerate(spec.get("references", []), start=1):
+        if isinstance(_ref, dict) and _ref.get("key"):
+            cite_map[str(_ref["key"]).strip()] = _c_idx
 
     def _emit_section(sec: dict[str, Any], level: int = 2) -> None:
         nonlocal fig_idx, tbl_idx, eq_idx
@@ -301,9 +347,9 @@ def render_paper_html(
         if sec.get("heading"):
             body_parts.append(f"<{tag}>{html.escape(sec['heading'])}</{tag}>")
         for p in sec.get("paragraphs", []):
-            body_parts.append(f"<p>{_render_inline_html(str(p))}</p>")
+            body_parts.append(f"<p>{_render_inline_html(str(p), cite_map=cite_map)}</p>")
         if sec.get("bullets"):
-            items = "".join(f"<li>{_render_inline_html(str(b))}</li>" for b in sec["bullets"])
+            items = "".join(f"<li>{_render_inline_html(str(b), cite_map=cite_map)}</li>" for b in sec["bullets"])
             body_parts.append(f"<ul>{items}</ul>")
         for cb in sec.get("code_blocks", []):
             code_str = cb.get("code", "") if isinstance(cb, dict) else str(cb)
@@ -340,16 +386,43 @@ def render_paper_html(
             )
         for fig in sec.get("figures", []):
             fig_idx += 1
-            img_path = Path(fig["path"])
-            if not img_path.is_absolute():
-                img_path = (root_dir / img_path).resolve()
-            if not img_path.is_file():
-                raise FileNotFoundError(f"插图文件不存在：{img_path}")
-            uri = _inline_image_data_uri(img_path)
             cap = html.escape(fig.get("caption") or f"图 {fig_idx}")
-            body_parts.append(
-                f'<figure class="fig-block"><img src="{uri}" alt="{cap}"/><figcaption>{cap}</figcaption></figure>'
-            )
+            subfigs = fig.get("subfigures") or []
+            if subfigs:
+                ncols = max(1, int(fig.get("ncols", min(2, len(subfigs)))))
+                sf_items: list[str] = []
+                for s_idx, sf in enumerate(subfigs):
+                    sf_path = Path(sf["path"])
+                    if not sf_path.is_absolute():
+                        sf_path = (root_dir / sf_path).resolve()
+                    if not sf_path.is_file():
+                        raise FileNotFoundError(f"子图文件不存在：{sf_path}")
+                    uri = _inline_image_data_uri(sf_path)
+                    sub_tag = f"({chr(ord('a') + s_idx)})"
+                    raw_sc = str(sf.get("caption") or "").strip()
+                    if raw_sc:
+                        sc_text = raw_sc if re.match(r"^\([a-zA-Z0-9]+\)", raw_sc) else f"{sub_tag} {raw_sc}"
+                    else:
+                        sc_text = sub_tag
+                    sc_esc = html.escape(sc_text)
+                    sf_items.append(
+                        f'<div class="subfig-item"><img src="{uri}" alt="{sc_esc}"/>'
+                        f'<div class="subfig-cap">{sc_esc}</div></div>'
+                    )
+                body_parts.append(
+                    f'<figure class="fig-block"><div class="subfig-grid" style="--cols:{ncols}">'
+                    f'{"".join(sf_items)}</div><figcaption>{cap}</figcaption></figure>'
+                )
+            else:
+                img_path = Path(fig["path"])
+                if not img_path.is_absolute():
+                    img_path = (root_dir / img_path).resolve()
+                if not img_path.is_file():
+                    raise FileNotFoundError(f"插图文件不存在：{img_path}")
+                uri = _inline_image_data_uri(img_path)
+                body_parts.append(
+                    f'<figure class="fig-block"><img src="{uri}" alt="{cap}"/><figcaption>{cap}</figcaption></figure>'
+                )
         for sub in sec.get("subsections", []):
             _emit_section(sub, level + 1)
 
@@ -360,9 +433,9 @@ def render_paper_html(
     if refs:
         ref_items = []
         for idx, r in enumerate(refs, start=1):
-            t = str(r).strip()
-            pref = "" if t.startswith("[") else f"[{idx}] "
-            ref_items.append(f"<li>{html.escape(pref + t)}</li>")
+            t = _format_reference_item(r)
+            pref = "" if re.match(r"^\[\d+\]", t) else f"[{idx}] "
+            ref_items.append(f'<li id="ref-{idx}">{html.escape(pref + t)}</li>')
         body_parts.append(f'<section class="refs"><h2>参考文献</h2><ol class="ref-list">{"".join(ref_items)}</ol></section>')
 
     abstract_html = ""
@@ -505,6 +578,37 @@ figure.fig-block img {{
   max-width: 100%;
   height: auto;
   margin: 0 auto;
+}}
+.cite-link {{
+  color: var(--accent);
+  text-decoration: none;
+  font-weight: 500;
+}}
+.cite-link + .cite-link {{
+  margin-left: 1.5pt;
+}}
+.subfig-grid {{
+  display: grid;
+  grid-template-columns: repeat(var(--cols, 2), minmax(0, 1fr));
+  gap: 8pt;
+  align-items: end;
+}}
+.subfig-item {{
+  text-align: center;
+  break-inside: avoid;
+}}
+.subfig-item img {{
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 0 auto;
+}}
+.subfig-cap {{
+  font-family: 'Noto Sans SC', 'Microsoft YaHei', sans-serif;
+  font-size: 8.5pt;
+  color: var(--muted);
+  margin-top: 3pt;
+  text-align: center;
 }}
 table {{
   width: 100%;

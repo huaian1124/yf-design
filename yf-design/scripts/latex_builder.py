@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import inspect
 import json
 import os
 import re
@@ -75,6 +76,48 @@ def _esc_tex(text: Any) -> str:
     for k, v in repl:
         s = s.replace(k, v)
     return s
+
+
+_TEX_INLINE_RE = re.compile(
+    r"(?P<md_cite>\[@[A-Za-z0-9_:\-.;\s@]+\])"
+    r"|(?P<math>\$(?!\s)[^$\n]+?(?<!\s)\$)"
+    r"|(?P<tex_cmd>\\(?:cite[a-zA-Z*]*|ref|eqref|pageref|autoref|label|textbf|textit|emph|texttt)\{[^}]+\})"
+)
+
+
+def _render_tex_inline(text: Any, *, valid_bib_keys: set[str] | None = None) -> str:
+    """将段落/列表中的 [@k1; @k2] 转为 \\cite{k1,k2}，保留行内 $...$/\\cite/\\ref，其余普通文本走 _esc_tex()。"""
+    s = str(text)
+    parts: list[str] = []
+    pos = 0
+    for m in _TEX_INLINE_RE.finditer(s):
+        if m.start() > pos:
+            parts.append(_esc_tex(s[pos : m.start()]))
+        if m.group("md_cite"):
+            raw = m.group("md_cite")
+            inner = raw[1:-1]
+            keys = [p.strip().lstrip("@").strip() for p in inner.split(";") if p.strip().lstrip("@").strip()]
+            if not keys:
+                parts.append(_esc_tex(raw))
+            elif valid_bib_keys:
+                known = [k for k in keys if k in valid_bib_keys]
+                unknown = [k for k in keys if k not in valid_bib_keys]
+                if known:
+                    parts.append(f"\\cite{{{','.join(known)}}}")
+                    if unknown:
+                        parts.append(_esc_tex("[" + "; ".join(f"@{u}" for u in unknown) + "]"))
+                else:
+                    parts.append(_esc_tex(raw))
+            else:
+                parts.append(f"\\cite{{{','.join(keys)}}}")
+        elif m.group("math"):
+            parts.append(m.group("math"))
+        elif m.group("tex_cmd"):
+            parts.append(m.group("tex_cmd"))
+        pos = m.end()
+    if pos < len(s):
+        parts.append(_esc_tex(s[pos:]))
+    return "".join(parts)
 
 
 def _spec_has_cjk(spec: dict[str, Any]) -> bool:
@@ -231,6 +274,8 @@ def generate_latex_project(
     sections_tex: list[str] = []
     fig_idx = 0
     tbl_idx = 0
+    bib_key_set = set(bib_keys)
+    _table_supports_header_groups = "header_groups" in inspect.signature(export_academic_table).parameters
 
     def _emit_sec(sec: dict[str, Any], level: int = 1) -> None:
         nonlocal fig_idx, tbl_idx
@@ -238,12 +283,9 @@ def generate_latex_project(
         if sec.get("heading"):
             sections_tex.append(f"\\{cmd}{{{_esc_tex(sec['heading'])}}}\n")
         for para in sec.get("paragraphs", []):
-            if "\\cite{" in para or "\\ref{" in para or "$" in para:
-                sections_tex.append(para + "\n")
-            else:
-                sections_tex.append(_esc_tex(para) + "\n")
+            sections_tex.append(_render_tex_inline(para, valid_bib_keys=bib_key_set) + "\n")
         if sec.get("bullets"):
-            items = "\n".join(f"  \\item {_esc_tex(b)}" for b in sec["bullets"])
+            items = "\n".join(f"  \\item {_render_tex_inline(b, valid_bib_keys=bib_key_set)}" for b in sec["bullets"])
             sections_tex.append(f"\\begin{{itemize}}\n{items}\n\\end{{itemize}}\n")
         for cb in sec.get("code_blocks", []):
             code_raw = cb.get("code", "") if isinstance(cb, dict) else str(cb)
@@ -271,13 +313,18 @@ def generate_latex_project(
             sections_tex.append(f"\\begin{{equation}}\n  {expr}{lbl_tex}\n\\end{{equation}}\n")
         for tbl in sec.get("tables", []):
             tbl_idx += 1
+            tbl_kwargs: dict[str, Any] = {
+                "caption": tbl.get("caption") or f"表 {tbl_idx}",
+                "label": tbl.get("label") or f"tab:t{tbl_idx}",
+                "note": tbl.get("note", ""),
+                "fmt": "latex",
+            }
+            if _table_supports_header_groups and tbl.get("header_groups"):
+                tbl_kwargs["header_groups"] = tbl["header_groups"]
             sections_tex.append(export_academic_table(
                 tbl.get("headers", []),
                 tbl.get("rows", []),
-                caption=tbl.get("caption") or f"表 {tbl_idx}",
-                label=tbl.get("label") or f"tab:t{tbl_idx}",
-                note=tbl.get("note", ""),
-                fmt="latex",
+                **tbl_kwargs,
             ))
         for fig in sec.get("figures", []):
             fig_idx += 1
@@ -289,7 +336,7 @@ def generate_latex_project(
                 default_sf_w = f"{min(0.48, round(0.92 / max(1, n_sf), 2)):.2f}\\linewidth"
                 sf_blocks: list[str] = []
                 for s_idx, sf in enumerate(subfigs, start=1):
-                    sf_path = str(sf["path"]).replace("\\", "/")
+                    sf_path = str(sf.get("latex_path") or sf["path"]).replace("\\", "/")
                     sf_cap = _esc_tex(sf.get("caption") or f"({chr(ord('a') + s_idx - 1)})")
                     sf_lbl = sf.get("label") or f"{lbl}_{chr(ord('a') + s_idx - 1)}"
                     sf_w = sf.get("width_tex") or default_sf_w
@@ -311,7 +358,7 @@ def generate_latex_project(
                     "\\end{figure}\n"
                 )
             else:
-                fig_path = str(fig["path"]).replace("\\", "/")
+                fig_path = str(fig.get("latex_path") or fig["path"]).replace("\\", "/")
                 width = fig.get("width_tex", r"0.86\linewidth")
                 sections_tex.append(
                     "\\begin{figure}[htbp]\n"
@@ -327,10 +374,13 @@ def generate_latex_project(
     for sec in spec.get("sections", []):
         _emit_sec(sec, level=1)
 
+    body_tex_joined = "\n".join(sections_tex)
+    has_explicit_cite = bool(re.search(r"\\cite[a-zA-Z*]*\{", body_tex_joined))
     cite_block = ""
     if bib_keys:
         bib_style = "IEEEtran" if tpl == "ieee" else "plain"
-        cite_block = f"\\nocite{{*}}\n\\bibliographystyle{{{bib_style}}}\n\\bibliography{{references}}\n"
+        nocite_line = "" if has_explicit_cite else "\\nocite{*}\n"
+        cite_block = f"{nocite_line}\\bibliographystyle{{{bib_style}}}\n\\bibliography{{references}}\n"
 
     doc_lines: list[str] = [preamble]
     if tpl == "cn-thesis":

@@ -34,7 +34,9 @@ python -X utf8 "<技能目录>/scripts/palette.py" --accent "#1F5E51" --format t
 # 2. 精确不舍入 WCAG 对比度复测（普通文字 ≥4.5:1；加 --large 为大字/控件 ≥3:1）
 python -X utf8 "<技能目录>/scripts/palette.py" --contrast "#4A5568" "#FFFFFF"
 
-# 3. 静态源码 + Playwright 真渲染态双层门禁审计（1440px/320px/200%缩放/合成背景WCAG/Tab焦点/灰度图）
+# 3. 静态源码 + Playwright 深浅双模式真渲染态门禁审计（1440px/320px/200%缩放/合成背景WCAG/Tab焦点/深色对比度与溢出/灰度图）
 python -X utf8 "<技能目录>/scripts/ui_audit.py" "src/" --json
 python -X utf8 "<技能目录>/scripts/ui_audit.py" "dist/index.html" --render --json
+# 仅测浅色模式时可加 --no-dark 跳过 prefers-color-scheme: dark 核验
+python -X utf8 "<技能目录>/scripts/ui_audit.py" "dist/index.html" --render --no-dark --json
 ```

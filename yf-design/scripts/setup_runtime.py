@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import argparse
 from hashlib import sha256
+import importlib.metadata
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -11,6 +13,7 @@ import shutil
 import subprocess
 import sys
 from tempfile import NamedTemporaryFile
+from typing import Any
 import urllib.request
 import venv
 import zipfile
@@ -109,7 +112,126 @@ def install_tectonic(bin_dir: Path) -> Path:
     return target
 
 
+DOCTOR_PACKAGES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("playwright", ("playwright",)),
+    ("python-docx", ("docx",)),
+    ("openpyxl", ("openpyxl",)),
+    ("PyMuPDF", ("fitz", "pymupdf")),
+    ("matplotlib", ("matplotlib",)),
+    ("psd-tools", ("psd_tools",)),
+    ("opencv-python-headless", ("cv2",)),
+    ("rembg", ("rembg",)),
+    ("reportlab", ("reportlab",)),
+    ("Pillow", ("PIL",)),
+    ("google-genai", ("google.genai",)),
+)
+
+
+def _probe_package(dist_name: str, import_names: tuple[str, ...]) -> dict[str, Any]:
+    """轻量探测已安装包版本或模块规范（不 import 重模块）。"""
+    version: str | None = None
+    try:
+        version = importlib.metadata.version(dist_name)
+    except importlib.metadata.PackageNotFoundError:
+        pass
+    installed = version is not None
+    if not installed:
+        for mod in import_names:
+            try:
+                if importlib.util.find_spec(mod) is not None:
+                    installed = True
+                    break
+            except (ImportError, ModuleNotFoundError, ValueError):
+                pass
+    return {"installed": installed, "version": version}
+
+
+def _find_binary(candidates: list[Path], names: tuple[str, ...]) -> str | None:
+    for cand in candidates:
+        if cand.is_file():
+            return str(cand)
+    for name in names:
+        hit = shutil.which(name)
+        if hit:
+            return hit
+    return None
+
+
+def run_doctor(project: Path | None = None) -> dict[str, Any]:
+    """纯只读、零副作用环境与能力就绪自检（绝不触发安装，绝不输出任何密钥明文）。"""
+    proj = (project or Path.cwd()).resolve()
+    runtime_bin = proj / ".yf-design-runtime" / "bin"
+
+    python_info = {
+        "version": platform.python_version(),
+        "executable": sys.executable,
+        "ok": sys.version_info >= (3, 11),
+    }
+
+    packages: dict[str, dict[str, Any]] = {
+        dist_name: _probe_package(dist_name, mod_names)
+        for dist_name, mod_names in DOCTOR_PACKAGES
+    }
+
+    soffice_candidates = [
+        Path(r"C:\Program Files\LibreOffice\program\soffice.exe"),
+        Path(r"C:\Program Files (x86)\LibreOffice\program\soffice.exe"),
+    ]
+    tectonic_candidates = [
+        runtime_bin / ("tectonic.exe" if sys.platform == "win32" else "tectonic"),
+        runtime_bin / "tectonic.exe",
+        runtime_bin / "tectonic",
+        Path(r"D:\Tectonic\tectonic.exe"),
+    ]
+    binaries_raw = {
+        "pandoc": _find_binary([], ("pandoc",)),
+        "soffice": _find_binary(soffice_candidates, ("soffice", "libreoffice")),
+        "tectonic": _find_binary(tectonic_candidates, ("tectonic",)),
+        "xelatex": _find_binary([], ("xelatex",)),
+    }
+    binaries = {
+        name: {"available": path is not None, "path": path}
+        for name, path in binaries_raw.items()
+    }
+
+    env_info = {
+        "GEMINI_API_KEY_configured": bool(
+            os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
+        ),
+    }
+
+    pkg_ok = lambda name: bool(packages[name]["installed"])
+    bin_ok = lambda name: bool(binaries[name]["available"])
+    capabilities = {
+        "poster_2k_psd": pkg_ok("playwright") and pkg_ok("psd-tools"),
+        "docx_omml": pkg_ok("python-docx") and bin_ok("pandoc"),
+        "xlsx_tables": pkg_ok("openpyxl"),
+        "pdf_publish": pkg_ok("playwright") and pkg_ok("PyMuPDF"),
+        "latex_compile": bin_ok("tectonic") or bin_ok("xelatex"),
+        "scientific_figures": pkg_ok("matplotlib"),
+        "ui_render_audit": pkg_ok("playwright") and pkg_ok("Pillow"),
+        "cutout_psd": pkg_ok("psd-tools") and pkg_ok("opencv-python-headless") and pkg_ok("rembg"),
+        "ai_api": pkg_ok("google-genai") and env_info["GEMINI_API_KEY_configured"],
+    }
+
+    return {
+        "ok": python_info["ok"],
+        "project": str(proj),
+        "python": python_info,
+        "packages": packages,
+        "binaries": binaries,
+        "env": env_info,
+        "capabilities": capabilities,
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
+    if hasattr(sys.stdout, "reconfigure"):
+        try:
+            sys.stdout.reconfigure(encoding="utf-8")
+        except Exception:
+            pass
+
     parser = argparse.ArgumentParser(description="在项目内准备 yf-design 海报、PSD、抠图、Office/PDF、科研配图与 LaTeX 运行环境。")
     parser.add_argument("project", type=Path, nargs="?", default=Path.cwd(), help="项目目录")
     parser.add_argument(
@@ -120,7 +242,23 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--refresh", action="store_true", help="重新检查并安装当前模式的依赖")
     parser.add_argument("--system-site-packages", action="store_true", help="复用宿主 Python 已安装的第三方包以加速初始化")
+    parser.add_argument("--doctor", action="store_true", help="纯只读检查 Python、依赖包、外部工具、密钥配置与能力就绪度（不执行任何安装）")
+    parser.add_argument("--json", action="store_true", help="配合 --doctor 以 JSON 格式输出环境自检报告")
     args = parser.parse_args(argv)
+
+    if args.doctor:
+        report = run_doctor(args.project)
+        if args.json:
+            print(json.dumps(report, ensure_ascii=False, indent=2))
+        else:
+            py = report["python"]
+            print(f"Python：{py['version']} ({'OK' if py['ok'] else 'LOW'}) - {py['executable']}")
+            ready = [k for k, v in report["capabilities"].items() if v]
+            missing = [k for k, v in report["capabilities"].items() if not v]
+            print(f"已就绪能力 ({len(ready)})：{', '.join(ready) or '无'}")
+            print(f"待安装能力 ({len(missing)})：{', '.join(missing) or '无'}")
+            print(f"GEMINI_API_KEY_configured：{report['env']['GEMINI_API_KEY_configured']}")
+        return 0 if report["python"]["ok"] else 1
 
     if sys.version_info < (3, 11):
         parser.error("初始化需要 Python 3.11 或更新版本。")

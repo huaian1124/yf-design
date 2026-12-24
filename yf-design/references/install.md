@@ -1,4 +1,4 @@
-# 初始化与运行环境（v3.0.0）
+# 初始化与运行环境（v3.5.0）
 
 纯标准库即可运行：OKLCH 策展色板（`palette.py`）、UI 静态审美审计（`ui_audit.py`）、品牌知识库检索（`brand_kit.py`）、离线 HTML 海报编译（`poster.py --formats html`）、LaTeX 生成与静态校验（`latex_builder.py generate/lint`）与三线表导出（`table_builder.py booktabs`）。
 
@@ -21,6 +21,9 @@
 python -X utf8 "<技能目录>/scripts/setup_runtime.py" . --mode office
 python -X utf8 "<技能目录>/scripts/setup_runtime.py" . --mode poster
 python -X utf8 "<技能目录>/scripts/setup_runtime.py" . --mode latex
+
+# 一键只读环境与能力就绪自检（零副作用、不触发安装、仅返回密钥布尔配置状态）
+python -X utf8 "<技能目录>/scripts/setup_runtime.py" . --doctor --json
 
 # 核查海报与浏览器渲染环境
 .yf-design-runtime\Scripts\python.exe -X utf8 "<技能目录>/scripts/poster.py" --doctor

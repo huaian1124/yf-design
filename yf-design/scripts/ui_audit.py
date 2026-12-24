@@ -187,8 +187,13 @@ def audit_file(path: Path) -> list[dict[str, Any]]:
     return findings
 
 
-def audit_rendered_html(html_path: Path, *, out_dir: Path | None = None) -> dict[str, Any]:
-    """Playwright 真渲染态审计：实测 1440px/320px 重排溢出、200% 字体放大、合成背景 WCAG 对比度、24×24 触控区、Tab 焦点与灰度分层。"""
+def audit_rendered_html(
+    html_path: Path,
+    *,
+    out_dir: Path | None = None,
+    check_dark: bool = True,
+) -> dict[str, Any]:
+    """Playwright 真渲染态审计：实测 1440px/320px 重排溢出、200% 字体放大、合成背景 WCAG 对比度、24×24 触控区、Tab 焦点、深色模式与灰度分层。"""
     import aesthetic_audit
     import poster
 
@@ -198,7 +203,8 @@ def audit_rendered_html(html_path: Path, *, out_dir: Path | None = None) -> dict
     capture_dir.mkdir(parents=True, exist_ok=True)
     uri = html_path.resolve().as_uri()
 
-    dom_probe_js = r"""() => {
+    dom_probe_js = r"""(defaultBg) => {
+      const baseBg = (Array.isArray(defaultBg) && defaultBg.length === 4) ? defaultBg : [255, 255, 255, 1];
       const parseRgba = (s) => {
         const m = String(s || '').match(/rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)/);
         if (!m) return [0, 0, 0, 0];
@@ -216,7 +222,7 @@ def audit_rendered_html(html_path: Path, *, out_dir: Path | None = None) -> dict
       const effBg = (el) => {
         const chain = [];
         for (let n = el; n; n = n.parentElement) chain.push(parseRgba(getComputedStyle(n).backgroundColor));
-        let acc = [255, 255, 255, 1];
+        let acc = baseBg.slice();
         for (let i = chain.length - 1; i >= 0; i--) {
           if (chain[i][3] > 0) acc = blend(chain[i], acc);
         }
@@ -229,6 +235,17 @@ def audit_rendered_html(html_path: Path, *, out_dir: Path | None = None) -> dict
       const cr = (c1, c2) => {
         const l1 = lum(c1), l2 = lum(c2);
         return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+      };
+
+      const rootEl = document.documentElement;
+      const bodyEl = document.body || rootEl;
+      const rootStyle = getComputedStyle(rootEl);
+      const bodyStyle = getComputedStyle(bodyEl);
+      const rootColors = {
+        rootBg: rootStyle.backgroundColor,
+        rootFg: rootStyle.color,
+        bodyBg: bodyStyle.backgroundColor,
+        bodyFg: bodyStyle.color
       };
 
       const overflowX = document.documentElement.scrollWidth - document.documentElement.clientWidth;
@@ -275,17 +292,19 @@ def audit_rendered_html(html_path: Path, *, out_dir: Path | None = None) -> dict
           });
         }
       }
-      return { overflowX, contrastFails: contrastFails.slice(0, 12), smallTargets: smallTargets.slice(0, 12) };
+      return { overflowX, contrastFails: contrastFails.slice(0, 12), smallTargets: smallTargets.slice(0, 12), rootColors };
     }"""
 
     metrics: dict[str, Any] = {}
+    viewports = (("desktop-1440", {"width": 1440, "height": 900}), ("narrow-320", {"width": 320, "height": 640}))
     with poster.open_browser() as browser:
-        for vp_name, vp in (("desktop-1440", {"width": 1440, "height": 900}), ("narrow-320", {"width": 320, "height": 640})):
-            page = browser.new_page(viewport=vp, offline=True)
+        # 1. 浅色模式主审计（保持现有行为与截图命名不变）
+        for vp_name, vp in viewports:
+            page = browser.new_page(viewport=vp, offline=True, color_scheme="light")
             try:
                 page.goto(uri, wait_until="load")
                 page.evaluate("document.fonts ? document.fonts.ready : Promise.resolve()")
-                res = page.evaluate(dom_probe_js)
+                res = page.evaluate(dom_probe_js, [255, 255, 255, 1])
                 metrics[vp_name] = res
                 shot = capture_dir / f"{vp_name}.png"
                 page.screenshot(path=str(shot), full_page=True)
@@ -356,6 +375,54 @@ def audit_rendered_html(html_path: Path, *, out_dir: Path | None = None) -> dict
             finally:
                 page.close()
 
+        # 2. 深色模式复用同一浏览器进程核验（规则 12）
+        if check_dark:
+            for vp_name, vp in viewports:
+                dark_key = f"{vp_name}-dark"
+                page = browser.new_page(viewport=vp, offline=True, color_scheme="dark")
+                try:
+                    page.goto(uri, wait_until="load")
+                    page.evaluate("document.fonts ? document.fonts.ready : Promise.resolve()")
+                    res = page.evaluate(dom_probe_js, [18, 18, 18, 1])
+                    metrics[dark_key] = res
+                    shot = capture_dir / f"{dark_key}.png"
+                    page.screenshot(path=str(shot), full_page=True)
+                    screenshots.append(shot)
+                finally:
+                    page.close()
+
+            light_rc = metrics["desktop-1440"].get("rootColors", {})
+            dark_rc = metrics["desktop-1440-dark"].get("rootColors", {})
+            dark_responded = any(
+                light_rc.get(k) != dark_rc.get(k)
+                for k in ("rootBg", "rootFg", "bodyBg", "bodyFg")
+            )
+            metrics["dark_mode_responded"] = dark_responded
+            if dark_responded:
+                for vp_name, vp in viewports:
+                    dark_key = f"{vp_name}-dark"
+                    d_res = metrics[dark_key]
+                    if d_res["overflowX"] > 2:
+                        findings.append({
+                            "rule": "12",
+                            "code": "dark-mode-overflow",
+                            "severity": "error",
+                            "location": f"{html_path.name}@{dark_key}",
+                            "evidence": f"深色模式 {dark_key} 视口出现横向溢出 +{d_res['overflowX']}px",
+                            "fix": "检查深色主题下的边框/阴影/字体宽度变化，补齐 max-width:100% 与 overflow-wrap:anywhere。",
+                            "retest": f"在深色模式 {vp['width']}px 视口复测 scrollWidth <= clientWidth。",
+                        })
+                for item in metrics["desktop-1440-dark"]["contrastFails"]:
+                    findings.append({
+                        "rule": "12",
+                        "code": "dark-mode-low-contrast",
+                        "severity": "error",
+                        "location": f"{html_path.name}@dark<{item['tag']}>",
+                        "evidence": f"深色模式实测「{item['text']}」前景 {item['fg']} / 合成背景 {item['bg']} 对比度 {item['ratio']}:1 < {item['threshold']}:1",
+                        "fix": "为深色模式提供独立 OKLCH 明度映射，确保普通文字 ≥4.5:1、大字/控件 ≥3:1。",
+                        "retest": "重新运行 ui_audit.py --render 确认深浅双模式对比度达标。",
+                    })
+
     visual = aesthetic_audit.audit_targets(screenshots, out_sheet=capture_dir / "overview-aesthetic.png")
     errors = [f for f in findings if f["severity"] == "error"]
     return {
@@ -403,7 +470,8 @@ def audit_paths(paths: list[Path]) -> dict[str, Any]:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="yf-design UI 审美、配色与无障碍双层门禁审计（静态源码 + Playwright 渲染态）")
     parser.add_argument("targets", nargs="+", type=Path, help="要审计的 HTML/CSS/JS/TS/Vue 文件或目录")
-    parser.add_argument("--render", action="store_true", help="对 HTML 目标启动 Playwright 执行 1440px/320px/200%缩放/WCAG/Tab 焦点真渲染实测")
+    parser.add_argument("--render", action="store_true", help="对 HTML 目标启动 Playwright 执行 1440px/320px/200%缩放/WCAG/Tab 焦点/深浅模式真渲染实测")
+    parser.add_argument("--no-dark", action="store_true", help="配合 --render 跳过深色模式（prefers-color-scheme: dark）核验")
     parser.add_argument("--out-dir", type=Path, help="配合 --render 指定截图与灰度对照图输出目录")
     parser.add_argument("--strict", action="store_true", help="出现 error 或 warn 时返回非零退出码")
     parser.add_argument("--json", action="store_true", help="以 JSON 格式输出审计报告")
@@ -418,7 +486,7 @@ def main(argv: list[str] | None = None) -> int:
         rendered: list[dict[str, Any]] = []
         for t in args.targets:
             if t.is_file() and t.suffix.lower() in (".html", ".htm"):
-                r = audit_rendered_html(t, out_dir=args.out_dir)
+                r = audit_rendered_html(t, out_dir=args.out_dir, check_dark=not args.no_dark)
                 rendered.append(r)
                 report["error_count"] += r["error_count"]
                 report["warning_count"] += r["warning_count"]

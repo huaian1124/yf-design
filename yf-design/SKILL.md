@@ -1,12 +1,12 @@
 ---
 name: yf-design
-description: 统一视觉设计与学术文档出版技能（融合 yf-image v2.1.0、yf-aesthetic v1.4.0 与品牌设计体系）。支持网页与应用 UI 静态+真浏览器渲染审美审查、海报与 2K PNG/JPG/PDF/分层 PSD、位图抠图分层、品牌 Logo/CIP/零 API 几何 SVG/Banner、Markdown 一键编排论文 DOCX（行内+独立 OMML 公式/cn-thesis/代码块/反向抽取/模板/修订/LibreOffice 视觉审计）/ XLSX 动态公式与条件格式 / 出版级 PDF（离线公式/代码块/抽取/中文水印）/ LaTeX 5 模板代码块与子图真编译+视觉审计，以及 AI 生图与 300/600 DPI 科研配图（回归/堆叠/雷达混排/矢量架构图）。
+description: 统一视觉设计与学术文档出版技能（融合 yf-image v2.1.0、yf-aesthetic v1.4.0 与品牌设计体系）。支持网页与应用 UI 静态+浅/深色真浏览器渲染审美审查、海报与 2K PNG/JPG/PDF/分层 PSD、位图抠图分层、品牌 Logo/CIP/零 API 几何 SVG/Banner、Markdown 单源（含外部 .bib 统一引用、*.chart.json 自动图表与 subfigures 三端并排）一键编排论文 DOCX/PDF/LaTeX、XLSX 动态公式/两级分组表头与 .xlsx 反向抽三线表、出版级 PDF、LaTeX 5 模板真编译与 --doctor 环境自检，以及 AI 生图与 300/600 DPI 科研配图。
 license: MIT
 metadata:
-  version: "3.4.0"
+  version: "3.5.0"
 ---
 
-# yf-design v3.4.0
+# yf-design v3.5.0
 
 ## 全局铁律（所有媒介通用）
 
@@ -18,13 +18,13 @@ metadata:
 
 | 任务类型 | 先读手册 | 核心执行脚本 |
 | --- | --- | --- |
-| 网页/应用 UI 设计、改版、配色、深色模式与静态+真浏览器审查 | [UI 审美与 16 条门禁](references/ui-aesthetic.md) | `scripts/ui_audit.py`、`scripts/palette.py` |
+| 网页/应用 UI 设计、改版、配色、深色模式与静态+深浅真浏览器审查 | [UI 审美与 16 条门禁](references/ui-aesthetic.md) | `scripts/ui_audit.py`、`scripts/palette.py` |
 | 活动/产品/招募/社媒/学术海报，可改字 HTML、2K 图与分层 PSD | [视觉与文案](references/poster-design.md)、[构建与导出](references/poster-build.md) | `scripts/poster.py`、`scripts/extract_palette.py`、`scripts/aesthetic_audit.py` |
 | 已有 PNG/JPG 抠主体、语义分层与 16 位可编辑蒙版转 PSD | [位图转 PSD](references/image-to-psd.md) | `scripts/image_to_psd.py` |
 | 品牌视觉简报、Logo、零 API 几何 SVG、CIP 样机、多平台 Banner | [品牌视觉与多端物料](references/brand-identity.md) | `scripts/brand_kit.py`、`scripts/image_gen.py` |
-| 单份 Markdown 一键出论文 DOCX + LaTeX + PDF，或 DOCX 排版/抽取/修订 | [论文与 DOCX 排版](references/docx-paper.md) | `scripts/paper_ingest.py`、`scripts/docx_builder.py` |
-| 专业 Excel（`.xlsx`）动态/跨表公式、条件格式与学术三线表 | [表格与三线表](references/tables-xlsx.md) | `scripts/table_builder.py` |
+| 单份 Markdown（含 `.bib`/`.chart.json`/子图）一键出 DOCX+LaTeX+PDF | [论文与 DOCX 排版](references/docx-paper.md) | `scripts/paper_ingest.py`、`scripts/docx_builder.py` |
+| 专业 Excel（`.xlsx`）公式/两级表头、条件格式与 `.xlsx` 反向抽三线表 | [表格与三线表](references/tables-xlsx.md) | `scripts/table_builder.py` |
 | 出版级 PDF 排版（离线公式/代码块）、拆合转图、抽取、中文水印与视觉审计 | [出版级 PDF](references/pdf-publish.md) | `scripts/pdf_builder.py`、`scripts/aesthetic_audit.py` |
 | LaTeX 论文（5 模板/代码块/子图）静态校验、真编译日志诊断与视觉审计 | [LaTeX 论文双引擎](references/latex-paper.md) | `scripts/latex_builder.py` |
 | AI 生图提示词与 300/600 DPI 科研统计图（回归/堆叠/雷达）/矢量架构图 | [生图与科研配图](references/image-and-figures.md) | `scripts/image_gen.py`、`scripts/figure_chart.py` |
-| 首次初始化与分能力依赖安装（Playwright / Office / Tectonic） | [安装与运行环境](references/install.md) | `scripts/setup_runtime.py` |
+| 首次初始化、分能力依赖安装与 `--doctor` 只读环境自检 | [安装与运行环境](references/install.md) | `scripts/setup_runtime.py` |

@@ -36,6 +36,30 @@ def _hex_no_hash(h: str) -> str:
     return f"{r:02X}{g:02X}{b:02X}"
 
 
+def _validate_header_groups(
+    header_groups: list[dict[str, Any]] | None,
+    num_headers: int,
+) -> list[dict[str, Any]] | None:
+    """校验两级分组表头的 span 总和与列数一致。"""
+    if not header_groups:
+        return None
+    normalized: list[dict[str, Any]] = []
+    total_span = 0
+    for idx, grp in enumerate(header_groups):
+        if not isinstance(grp, dict) or "span" not in grp:
+            raise ValueError(f"header_groups[{idx}] 缺少有效的 span 字段")
+        span = int(grp["span"])
+        if span < 1:
+            raise ValueError(f"header_groups[{idx}] 的 span 必须 >= 1，实得 {span}")
+        normalized.append({"label": str(grp.get("label", "")), "span": span})
+        total_span += span
+    if total_span != num_headers:
+        raise ValueError(
+            f"header_groups span 总和 ({total_span}) 与表头列数 ({num_headers}) 不匹配"
+        )
+    return normalized
+
+
 def build_xlsx(
     spec: dict[str, Any],
     out_path: Path,
@@ -62,6 +86,7 @@ def build_xlsx(
         "name": spec.get("sheet_name", "数据汇总"),
         "title": spec.get("title", ""),
         "headers": spec.get("headers", []),
+        "header_groups": spec.get("header_groups"),
         "rows": spec.get("rows", []),
         "summary_row": spec.get("summary_row"),
         "number_formats": spec.get("number_formats", {}),
@@ -71,6 +96,7 @@ def build_xlsx(
     }]
 
     accent_hex = _hex_no_hash(theme["accent"])
+    group_fill = PatternFill("solid", fgColor=_hex_no_hash(theme["accent_scale"]["700"]))
     header_fill = PatternFill("solid", fgColor=accent_hex)
     zebra_fill = PatternFill("solid", fgColor=_hex_no_hash(theme["neutral_scale"]["50"]))
     summary_fill = PatternFill("solid", fgColor=_hex_no_hash(theme["accent_scale"]["50"]))
@@ -105,6 +131,31 @@ def build_xlsx(
             c.font = Font(name="Microsoft YaHei", size=9.5, italic=True, color=_hex_no_hash(theme["semantic"]["text_secondary"]))
             if len(headers) > 1:
                 ws.merge_cells(start_row=cur_row, start_column=1, end_row=cur_row, end_column=len(headers))
+            cur_row += 1
+
+        header_groups = _validate_header_groups(sh.get("header_groups"), len(headers))
+        if header_groups:
+            group_row = cur_row
+            col_cursor = 1
+            for grp in header_groups:
+                span = grp["span"]
+                end_col = col_cursor + span - 1
+                ws.cell(row=group_row, column=col_cursor, value=grp["label"])
+                for c_i in range(col_cursor, end_col + 1):
+                    gcell = ws.cell(row=group_row, column=c_i)
+                    gcell.font = header_font
+                    gcell.fill = group_fill
+                    gcell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+                    gcell.border = Border(top=border_top, bottom=border_thin)
+                if span > 1:
+                    ws.merge_cells(
+                        start_row=group_row,
+                        start_column=col_cursor,
+                        end_row=group_row,
+                        end_column=end_col,
+                    )
+                col_cursor = end_col + 1
+            ws.row_dimensions[group_row].height = 24
             cur_row += 1
 
         header_row = cur_row
@@ -327,14 +378,27 @@ def export_academic_table(
     label: str = "tab:results",
     note: str = "",
     fmt: str = "latex",
+    header_groups: list[dict[str, Any]] | None = None,
 ) -> str:
     """将数据导出为符合出版规范的学术三线表（LaTeX booktabs / Markdown / HTML）。"""
+    groups = _validate_header_groups(header_groups, len(headers))
     fmt = fmt.lower()
     if fmt in ("markdown", "md"):
+        md_headers = list(headers)
+        if groups:
+            expanded: list[str] = []
+            col_idx = 0
+            for grp in groups:
+                g_label = grp["label"].strip()
+                for _ in range(grp["span"]):
+                    h_text = str(headers[col_idx])
+                    expanded.append(f"{g_label} / {h_text}" if g_label else h_text)
+                    col_idx += 1
+            md_headers = expanded
         lines = []
         if caption:
             lines.append(f"**{caption}**\n")
-        lines.append("| " + " | ".join(str(h) for h in headers) + " |")
+        lines.append("| " + " | ".join(str(h) for h in md_headers) + " |")
         aligns = []
         for idx in range(len(headers)):
             col_vals = [r[idx] for r in rows if idx < len(r)]
@@ -361,6 +425,25 @@ def export_academic_table(
             is_num = bool(col_vals) and all(isinstance(v, (int, float)) or re.fullmatch(r"[-+]?\d+(?:\.\d+)?%?", str(v).strip()) for v in col_vals)
             col_spec.append("r" if is_num else "l")
         body = [" & ".join(esc(v) for v in r) + r" \\" for r in rows]
+        header_lines: list[str] = []
+        if groups:
+            top_cells: list[str] = []
+            cmidrules: list[str] = []
+            col_start = 1
+            for grp in groups:
+                span = grp["span"]
+                col_end = col_start + span - 1
+                g_label = grp["label"].strip()
+                if g_label:
+                    top_cells.append(f"\\multicolumn{{{span}}}{{c}}{{\\textbf{{{esc(g_label)}}}}}")
+                    cmidrules.append(f"\\cmidrule(lr){{{col_start}-{col_end}}}")
+                else:
+                    top_cells.append(f"\\multicolumn{{{span}}}{{c}}{{}}")
+                col_start = col_end + 1
+            header_lines.append("    " + " & ".join(top_cells) + r" \\")
+            if cmidrules:
+                header_lines.append("    " + " ".join(cmidrules))
+        header_lines.append("    " + " & ".join(f"\\textbf{{{esc(h)}}}" for h in headers) + r" \\")
         lines = [
             r"\begin{table}[htbp]",
             r"  \centering",
@@ -368,7 +451,7 @@ def export_academic_table(
             f"  \\label{{{label}}}",
             f"  \\begin{{tabular}}{{{''.join(col_spec)}}}",
             r"    \toprule",
-            "    " + " & ".join(f"\\textbf{{{esc(h)}}}" for h in headers) + r" \\",
+            *header_lines,
             r"    \midrule",
             *["    " + b for b in body],
             r"    \bottomrule",
@@ -380,6 +463,13 @@ def export_academic_table(
         return "\n".join(lines) + "\n"
 
     if fmt == "html":
+        group_tr = ""
+        if groups:
+            g_ths = "".join(
+                f'<th colspan="{grp["span"]}">{html.escape(grp["label"])}</th>'
+                for grp in groups
+            )
+            group_tr = f"<tr>{g_ths}</tr>"
         ths = "".join(f"<th>{html.escape(str(h))}</th>" for h in headers)
         trs = []
         for r in rows:
@@ -391,14 +481,115 @@ def export_academic_table(
         cap = f"<caption>{html.escape(caption)}</caption>" if caption else ""
         nt = f'<p class="table-note">注：{html.escape(note)}</p>' if note else ""
         return (
-            f'<figure class="yf-booktabs"><table>{cap}<thead><tr>{ths}</tr></thead>'
+            f'<figure class="yf-booktabs"><table>{cap}<thead>{group_tr}<tr>{ths}</tr></thead>'
             f'<tbody>{"".join(trs)}</tbody></table>{nt}</figure>\n'
         )
     raise ValueError(f"不支持的学术表格导出格式：{fmt}")
 
 
-def _load_table_input(path: Path) -> dict[str, Any]:
-    if path.suffix.lower() == ".csv":
+def _is_empty_cell(val: Any) -> bool:
+    return val is None or (isinstance(val, str) and val.strip() == "")
+
+
+def _load_xlsx_sheet(path: Path, sheet_name: str | None = None) -> dict[str, Any]:
+    """从 .xlsx 工作表反向抽取表头、数据与可选标题，对未缓存公式自动回退至原始表达式。"""
+    from openpyxl import load_workbook
+
+    wb_val = load_workbook(path, data_only=True)
+    wb_raw = load_workbook(path, data_only=False)
+    try:
+        if sheet_name is not None:
+            if sheet_name not in wb_val.sheetnames:
+                raise ValueError(f"工作表不存在：{sheet_name}（可选：{', '.join(wb_val.sheetnames)}）")
+            ws_val = wb_val[sheet_name]
+        else:
+            ws_val = wb_val.active
+        ws_title = ws_val.title
+        ws_raw = wb_raw[ws_title]
+
+        max_row = max(ws_val.max_row or 0, ws_raw.max_row or 0)
+        max_col = max(ws_val.max_column or 0, ws_raw.max_column or 0)
+        formula_fallback_count = 0
+        grid: list[list[Any]] = []
+        for r in range(1, max_row + 1):
+            row_vals: list[Any] = []
+            for c in range(1, max_col + 1):
+                v_val = ws_val.cell(row=r, column=c).value
+                v_raw = ws_raw.cell(row=r, column=c).value
+                if v_val is None and v_raw is not None:
+                    row_vals.append(v_raw)
+                    formula_fallback_count += 1
+                else:
+                    row_vals.append(v_val)
+            grid.append(row_vals)
+    finally:
+        wb_val.close()
+        wb_raw.close()
+
+    # 跳过全空前导/尾部行
+    while grid and all(_is_empty_cell(v) for v in grid[0]):
+        grid.pop(0)
+    while grid and all(_is_empty_cell(v) for v in grid[-1]):
+        grid.pop()
+    if not grid:
+        return {
+            "name": ws_title,
+            "title": "",
+            "headers": [],
+            "rows": [],
+            "formula_fallback_count": formula_fallback_count,
+        }
+
+    # 跳过全空前导/尾部列
+    num_cols = len(grid[0])
+    left = 0
+    while left < num_cols and all(_is_empty_cell(r[left]) for r in grid):
+        left += 1
+    right = num_cols - 1
+    while right >= left and all(_is_empty_cell(r[right]) for r in grid):
+        right -= 1
+    grid = [r[left : right + 1] for r in grid]
+
+    title = ""
+    non_empty_0 = [v for v in grid[0] if not _is_empty_cell(v)]
+    if len(grid) >= 2:
+        non_empty_1 = [v for v in grid[1] if not _is_empty_cell(v)]
+        if len(non_empty_0) == 1 and len(non_empty_1) >= 2:
+            title = str(non_empty_0[0]).strip()
+            header_raw = grid[1]
+            data_raw = grid[2:]
+        elif (
+            len(grid) >= 3
+            and len(non_empty_0) == 1
+            and len(non_empty_1) == 1
+            and len([v for v in grid[2] if not _is_empty_cell(v)]) >= 2
+        ):
+            title = str(non_empty_0[0]).strip()
+            header_raw = grid[2]
+            data_raw = grid[3:]
+        else:
+            header_raw = grid[0]
+            data_raw = grid[1:]
+    else:
+        header_raw = grid[0]
+        data_raw = []
+
+    headers = ["" if v is None else str(v).strip() for v in header_raw]
+    rows = [["" if v is None else v for v in r] for r in data_raw]
+    return {
+        "name": ws_title,
+        "title": title,
+        "headers": headers,
+        "rows": rows,
+        "formula_fallback_count": formula_fallback_count,
+    }
+
+
+def _load_table_input(path: Path, *, sheet_name: str | None = None) -> dict[str, Any]:
+    suffix = path.suffix.lower()
+    if suffix in (".xlsx", ".xlsm"):
+        return _load_xlsx_sheet(path, sheet_name=sheet_name)
+    if suffix == ".csv":
         with path.open("r", encoding="utf-8-sig", newline="") as f:
             raw = list(csv.reader(f))
         if not raw:
@@ -431,13 +622,18 @@ def main(argv: list[str] | None = None) -> int:
     p_audit.add_argument("target", type=Path, help="要审计的 .xlsx 路径")
     p_audit.add_argument("--visual", action="store_true", help="附加 LibreOffice 打印视觉与求值审计")
 
-    p_tab = sub.add_parser("booktabs", help="导出学术三线表（latex / markdown / html）")
-    p_tab.add_argument("source", type=Path, help="输入 JSON 或 CSV")
-    p_tab.add_argument("--format", choices=("latex", "markdown", "html"), default="latex")
-    p_tab.add_argument("--caption", default="")
-    p_tab.add_argument("--label", default="tab:results")
-    p_tab.add_argument("--note", default="")
-    p_tab.add_argument("--out", type=Path, help="可选输出文件路径")
+    for sub_name, sub_help in (
+        ("booktabs", "导出学术三线表（latex / markdown / html，支持 JSON / CSV / XLSX）"),
+        ("xlsx-to-booktabs", "从 .xlsx 工作表反向抽取并导出学术三线表（booktabs 别名）"),
+    ):
+        p_tab = sub.add_parser(sub_name, help=sub_help)
+        p_tab.add_argument("source", type=Path, help="输入 JSON / CSV / XLSX")
+        p_tab.add_argument("--sheet", default=None, help="指定工作表名称（用于 .xlsx 或多表 JSON）")
+        p_tab.add_argument("--format", choices=("latex", "markdown", "html"), default="latex")
+        p_tab.add_argument("--caption", default="")
+        p_tab.add_argument("--label", default="tab:results")
+        p_tab.add_argument("--note", default="")
+        p_tab.add_argument("--out", type=Path, help="可选输出文件路径")
 
     args = parser.parse_args(argv)
     if args.cmd == "xlsx":
@@ -453,9 +649,18 @@ def main(argv: list[str] | None = None) -> int:
             res["ok"] = res["ok"] and va["ok"]
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return 0 if res["ok"] else 1
-    if args.cmd == "booktabs":
-        spec = _load_table_input(args.source)
-        sheet0 = spec["sheets"][0] if "sheets" in spec and spec["sheets"] else spec
+    if args.cmd in ("booktabs", "xlsx-to-booktabs"):
+        spec = _load_table_input(args.source, sheet_name=args.sheet)
+        if "sheets" in spec and spec["sheets"]:
+            if args.sheet:
+                matched = [s for s in spec["sheets"] if s.get("name") == args.sheet]
+                if not matched:
+                    raise ValueError(f"工作表不存在：{args.sheet}")
+                sheet0 = matched[0]
+            else:
+                sheet0 = spec["sheets"][0]
+        else:
+            sheet0 = spec
         out_text = export_academic_table(
             sheet0.get("headers", []),
             sheet0.get("rows", []),
@@ -463,6 +668,7 @@ def main(argv: list[str] | None = None) -> int:
             label=args.label,
             note=args.note or sheet0.get("note", ""),
             fmt=args.format,
+            header_groups=sheet0.get("header_groups"),
         )
         if args.out:
             args.out.parent.mkdir(parents=True, exist_ok=True)

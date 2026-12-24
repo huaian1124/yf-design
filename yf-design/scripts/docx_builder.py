@@ -176,7 +176,22 @@ _INLINE_RICH_RE = re.compile(
     r"|(?P<math_tok>\$(?!\s)([^$\n]+?)(?<!\s)\$)"
     r"|(?P<bold_tok>\*\*[^*\n]+?\*\*)"
     r"|(?P<italic_tok>(?<!\*)\*[^*\n]+?\*(?!\*))"
+    r"|(?P<cite_tok>\[@[A-Za-z0-9_:\-.;\s@]+\])"
 )
+
+
+def _format_cite_token_docx(raw_token: str, cite_map: dict[str, int] | None) -> str:
+    """将 [@k1; @k2] 映射为 [1, 2]；未知键保留原样不崩溃。"""
+    if not cite_map:
+        return raw_token
+    inner = raw_token[1:-1]
+    keys = [part.strip().lstrip("@").strip() for part in inner.split(";") if part.strip().lstrip("@").strip()]
+    if not keys:
+        return raw_token
+    if not any(k in cite_map for k in keys):
+        return raw_token
+    resolved = [str(cite_map[k]) if k in cite_map else f"@{k}" for k in keys]
+    return "[" + ", ".join(resolved) + "]"
 
 
 def _is_currency_math_false_positive(inner: str) -> bool:
@@ -211,8 +226,9 @@ def _append_rich_runs(
     body_en: str,
     body_cn: str,
     code_bg: str = "F2F2F0",
+    cite_map: dict[str, int] | None = None,
 ) -> None:
-    """按序解析段落中的行内公式 $...$、行内代码 `code`、**bold**、*italic* 与普通文本并写入 runs。"""
+    """按序解析段落中的行内公式 $...$、行内代码 `code`、**bold**、*italic*、[@cite] 与普通文本并写入 runs。"""
     from docx.shared import Pt
 
     pos = 0
@@ -242,6 +258,10 @@ def _append_rich_runs(
             r_it = paragraph.add_run(m.group("italic_tok")[1:-1])
             r_it.italic = True
             _bind_east_asia_font(r_it, body_en, body_cn)
+        elif m.group("cite_tok"):
+            cite_txt = _format_cite_token_docx(m.group("cite_tok"), cite_map)
+            r_cite = paragraph.add_run(cite_txt)
+            _bind_east_asia_font(r_cite, body_en, body_cn)
         pos = m.end()
     if pos < len(text):
         r_tail = paragraph.add_run(text[pos:])
@@ -393,6 +413,103 @@ def _add_booktabs_table(
             r.font.size = Pt(10)
             r.font.color.rgb = RGBColor(*_rgb_tuple(ink_hex))
             _bind_east_asia_font(r, body_en, body_cn)
+
+
+def _add_subfigures_block(
+    doc,
+    subfigs: list[dict[str, Any]],
+    *,
+    caption: str,
+    root_dir: Path,
+    ncols: int,
+    total_width_in: float = 5.8,
+    body_en: str = "Times New Roman",
+    body_cn: str = "SimSun",
+    muted_rgb=None,
+) -> None:
+    """使用无边框固定布局等宽多列表格并排插入多子图与居中小字子题注，表格下方输出总图注。"""
+    from docx.enum.table import WD_TABLE_ALIGNMENT
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+    from docx.shared import Inches, Pt
+
+    cols = max(1, ncols)
+    rows = (len(subfigs) + cols - 1) // cols
+    col_w = total_width_in / cols
+    img_w = max(1.0, col_w - 0.18)
+    col_dxa = int(round(col_w * 1440))
+
+    tbl = doc.add_table(rows=rows, cols=cols)
+    tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
+    tbl.autofit = False
+
+    # 显式写入固定布局 <w:tblLayout w:type="fixed"/>
+    tblPr = tbl._tbl.tblPr
+    tblLayout = tblPr.find(qn("w:tblLayout"))
+    if tblLayout is None:
+        tblLayout = OxmlElement("w:tblLayout")
+        tblPr.append(tblLayout)
+    tblLayout.set(qn("w:type"), "fixed")
+
+    for r_i in range(rows):
+        for c_i in range(cols):
+            cell = tbl.cell(r_i, c_i)
+            cell.width = Inches(col_w)
+            _set_cell_borders(cell)
+            _set_cell_margins(cell, top=40, bottom=40, left=60, right=60)
+            tcPr = cell._tc.get_or_add_tcPr()
+            tcW = tcPr.find(qn("w:tcW"))
+            if tcW is None:
+                tcW = OxmlElement("w:tcW")
+                tcPr.append(tcW)
+            tcW.set(qn("w:w"), str(col_dxa))
+            tcW.set(qn("w:type"), "dxa")
+
+            sf_idx = r_i * cols + c_i
+            if sf_idx < len(subfigs):
+                sf = subfigs[sf_idx]
+                sf_path = Path(sf["path"])
+                if not sf_path.is_absolute():
+                    sf_path = (root_dir / sf_path).resolve()
+                if not sf_path.is_file():
+                    raise FileNotFoundError(f"子图文件不存在：{sf_path}")
+
+                p_img = cell.paragraphs[0]
+                p_img.alignment = WD_ALIGN_PARAGRAPH.CENTER
+                p_img.paragraph_format.space_before = Pt(2)
+                p_img.paragraph_format.space_after = Pt(2)
+                p_img.paragraph_format.keep_with_next = True
+                p_img.add_run().add_picture(str(sf_path), width=Inches(img_w))
+
+                tag = f"({chr(ord('a') + sf_idx)})"
+                raw_sc = str(sf.get("caption") or "").strip()
+                if raw_sc:
+                    sc_text = raw_sc if re.match(r"^\([a-zA-Z0-9]+\)", raw_sc) else f"{tag} {raw_sc}"
+                else:
+                    sc_text = tag
+                p_sc = cell.add_paragraph()
+                p_sc.alignment = WD_ALIGN_PARAGRAPH.CENTER
+                p_sc.paragraph_format.space_before = Pt(0)
+                p_sc.paragraph_format.space_after = Pt(4)
+                p_sc.paragraph_format.keep_with_next = True
+                r_sc = p_sc.add_run(sc_text)
+                r_sc.font.size = Pt(8.5)
+                if muted_rgb is not None:
+                    r_sc.font.color.rgb = muted_rgb
+                _bind_east_asia_font(r_sc, body_en, body_cn)
+            else:
+                cell.paragraphs[0].paragraph_format.keep_with_next = True
+
+    cap_p = doc.add_paragraph()
+    cap_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    cap_p.paragraph_format.space_before = Pt(2)
+    cap_p.paragraph_format.space_after = Pt(8)
+    cr = cap_p.add_run(caption)
+    cr.font.size = Pt(9.5)
+    if muted_rgb is not None:
+        cr.font.color.rgb = muted_rgb
+    _bind_east_asia_font(cr, body_en, body_cn)
 
 
 def _add_equation_block(doc, expr: str, number: str, *, body_en: str = "Times New Roman") -> None:
@@ -809,6 +926,10 @@ def build_docx(
     tbl_count = 0
     eq_count = 0
     root_dir = base_dir or out_path.parent
+    cite_map: dict[str, int] = {}
+    for _c_idx, _ref in enumerate(spec.get("references", []), start=1):
+        if isinstance(_ref, dict) and _ref.get("key"):
+            cite_map[str(_ref["key"]).strip()] = _c_idx
 
     def _render_section(sec_obj: dict[str, Any], level: int = 1) -> None:
         nonlocal fig_count, tbl_count, eq_count
@@ -818,10 +939,10 @@ def build_docx(
             p = doc.add_paragraph()
             if is_cn_academic:
                 p.paragraph_format.first_line_indent = Pt(21)
-            _append_rich_runs(p, str(para_text), body_en=body_en, body_cn=body_cn)
+            _append_rich_runs(p, str(para_text), body_en=body_en, body_cn=body_cn, cite_map=cite_map)
         for bullet in sec_obj.get("bullets", []):
             bp = doc.add_paragraph(style="List Bullet")
-            _append_rich_runs(bp, str(bullet), body_en=body_en, body_cn=body_cn)
+            _append_rich_runs(bp, str(bullet), body_en=body_en, body_cn=body_cn, cite_map=cite_map)
         for cb in sec_obj.get("code_blocks", []):
             code_str = cb.get("code", "") if isinstance(cb, dict) else str(cb)
             lang = cb.get("lang", "") if isinstance(cb, dict) else ""
@@ -858,25 +979,40 @@ def build_docx(
             )
         for fig in sec_obj.get("figures", []):
             fig_count += 1
-            img_path = Path(fig["path"])
-            if not img_path.is_absolute():
-                img_path = (root_dir / img_path).resolve()
-            if not img_path.is_file():
-                raise FileNotFoundError(f"插图文件不存在：{img_path}")
-            fp_img = doc.add_paragraph()
-            fp_img.alignment = WD_ALIGN_PARAGRAPH.CENTER
-            fp_img.paragraph_format.space_before = Pt(8)
-            fp_img.paragraph_format.space_after = Pt(4)
-            fp_img.paragraph_format.keep_with_next = True
-            width_in = float(fig.get("width_in", 5.2))
-            fp_img.add_run().add_picture(str(img_path), width=Inches(width_in))
-            cap_p = doc.add_paragraph()
-            cap_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-            cap_p.paragraph_format.space_after = Pt(8)
-            cr = cap_p.add_run(fig.get("caption") or f"图 {fig_count}")
-            cr.font.size = Pt(9.5)
-            cr.font.color.rgb = muted_rgb
-            _bind_east_asia_font(cr, body_en, body_cn)
+            subfigs = fig.get("subfigures") or []
+            if subfigs:
+                ncols = int(fig.get("ncols", min(2, len(subfigs))))
+                _add_subfigures_block(
+                    doc,
+                    subfigs,
+                    caption=fig.get("caption") or f"图 {fig_count}",
+                    root_dir=root_dir,
+                    ncols=ncols,
+                    total_width_in=float(fig.get("width_in", 5.8)),
+                    body_en=body_en,
+                    body_cn=body_cn,
+                    muted_rgb=muted_rgb,
+                )
+            else:
+                img_path = Path(fig["path"])
+                if not img_path.is_absolute():
+                    img_path = (root_dir / img_path).resolve()
+                if not img_path.is_file():
+                    raise FileNotFoundError(f"插图文件不存在：{img_path}")
+                fp_img = doc.add_paragraph()
+                fp_img.alignment = WD_ALIGN_PARAGRAPH.CENTER
+                fp_img.paragraph_format.space_before = Pt(8)
+                fp_img.paragraph_format.space_after = Pt(4)
+                fp_img.paragraph_format.keep_with_next = True
+                width_in = float(fig.get("width_in", 5.2))
+                fp_img.add_run().add_picture(str(img_path), width=Inches(width_in))
+                cap_p = doc.add_paragraph()
+                cap_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+                cap_p.paragraph_format.space_after = Pt(8)
+                cr = cap_p.add_run(fig.get("caption") or f"图 {fig_count}")
+                cr.font.size = Pt(9.5)
+                cr.font.color.rgb = muted_rgb
+                _bind_east_asia_font(cr, body_en, body_cn)
         for sub in sec_obj.get("subsections", []):
             _render_section(sub, level + 1)
 
