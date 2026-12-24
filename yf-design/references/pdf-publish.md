@@ -1,8 +1,8 @@
-# 出版级 PDF 排版、处理与视觉审计规范（v3.4.0）
+# 出版级 PDF 排版、处理与视觉审计规范（v3.6.0）
 
 ## 适用场景
 
-- **出版级论文与研究报告 PDF**：由结构化 JSON（或手写 HTML/CSS Paged Media）经 Playwright 无头 Chromium 渲染为精确 A4 / Letter 印刷级 PDF，原生支持单/双栏（`columns: 1 | 2`）、`@page` 页眉页码、孤寡行保护、防跨页撕裂、学术三线表、**零 CDN 离线 LaTeX 数学排版**（分式/根号/上下标/希腊字母 + 段落行内 `$...$` 与货币防护）、**代码框渲染（`code_blocks`）** 与 GB/T 7714 参考文献悬挂缩进。
+- **出版级论文与研究报告 PDF**：由结构化 JSON（或手写 HTML/CSS Paged Media）经 Playwright 无头 Chromium 渲染为精确 A4 / Letter 印刷级 PDF，原生支持单/双栏（`columns: 1 | 2`）、`@page` 页眉页码、孤寡行保护、防跨页撕裂、学术三线表与 **`header_groups` 两级分组表头（`colspan`）**、**交叉引用锚点（`@fig:`/`@tab:`/`@eq:`）与文末脚注区（`[^1]`）**、**零 CDN 离线 LaTeX 数学排版**（分式/根号/上下标/希腊字母 + 段落行内 `$...$` 与货币防护）、**代码框渲染（`code_blocks`）** 与 GB/T 7714 参考文献悬挂缩进。
 - **PDF 工程处理与反向抽取/水印**：基于 `PyMuPDF (pymupdf)` 零额外系统依赖执行合并（`merge`）、按页拆分（`split`）、逐页转 PNG（`to-images`）、结构核查（`inspect`）、**元信息/目录/逐页文本抽取（`extract`）** 与 **中文/英文水印叠加（`stamp`，支持 `diagonal`/`header`/`footer`，绝不覆盖原文件）**。
 - **视觉灰度与对比度闭环**：`render --audit` 自动栅格化为逐页 PNG 并调用 `aesthetic_audit.py` 输出全彩/灰度并排对照图，复核黑白打印层次与视觉重心。
 

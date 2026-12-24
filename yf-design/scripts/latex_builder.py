@@ -82,11 +82,18 @@ _TEX_INLINE_RE = re.compile(
     r"(?P<md_cite>\[@[A-Za-z0-9_:\-.;\s@]+\])"
     r"|(?P<math>\$(?!\s)[^$\n]+?(?<!\s)\$)"
     r"|(?P<tex_cmd>\\(?:cite[a-zA-Z*]*|ref|eqref|pageref|autoref|label|textbf|textit|emph|texttt)\{[^}]+\})"
+    r"|@(?P<xref>(?:fig|tab|eq):[A-Za-z0-9_:\-]+)"
+    r"|\[\^(?P<fn_id>[^\]]+)\]"
 )
 
 
-def _render_tex_inline(text: Any, *, valid_bib_keys: set[str] | None = None) -> str:
-    """将段落/列表中的 [@k1; @k2] 转为 \\cite{k1,k2}，保留行内 $...$/\\cite/\\ref，其余普通文本走 _esc_tex()。"""
+def _render_tex_inline(
+    text: Any,
+    *,
+    valid_bib_keys: set[str] | None = None,
+    footnotes: dict[str, str] | None = None,
+) -> str:
+    """将段落/列表中的 [@k1; @k2] 转为 \\cite{k1,k2}，@fig:/@tab:/@eq: 转为 \\ref/\\eqref，[^id] 转为 \\footnote{}，其余走 _esc_tex()。"""
     s = str(text)
     parts: list[str] = []
     pos = 0
@@ -114,6 +121,25 @@ def _render_tex_inline(text: Any, *, valid_bib_keys: set[str] | None = None) -> 
             parts.append(m.group("math"))
         elif m.group("tex_cmd"):
             parts.append(m.group("tex_cmd"))
+        elif m.group("xref"):
+            lbl = m.group("xref")
+            if lbl.startswith("fig:"):
+                parts.append(f"图~\\ref{{{lbl}}}")
+            elif lbl.startswith("tab:"):
+                parts.append(f"表~\\ref{{{lbl}}}")
+            else:
+                parts.append(f"式~\\eqref{{{lbl}}}")
+        elif m.group("fn_id"):
+            fid = m.group("fn_id").strip()
+            if footnotes and fid in footnotes:
+                fn_rendered = _render_tex_inline(
+                    footnotes[fid],
+                    valid_bib_keys=valid_bib_keys,
+                    footnotes=None,
+                )
+                parts.append(f"\\footnote{{{fn_rendered}}}")
+            else:
+                parts.append(_esc_tex(m.group(0)))
         pos = m.end()
     if pos < len(s):
         parts.append(_esc_tex(s[pos:]))
@@ -275,6 +301,7 @@ def generate_latex_project(
     fig_idx = 0
     tbl_idx = 0
     bib_key_set = set(bib_keys)
+    footnotes_map: dict[str, str] | None = spec.get("footnotes") or None
     _table_supports_header_groups = "header_groups" in inspect.signature(export_academic_table).parameters
 
     def _emit_sec(sec: dict[str, Any], level: int = 1) -> None:
@@ -283,9 +310,12 @@ def generate_latex_project(
         if sec.get("heading"):
             sections_tex.append(f"\\{cmd}{{{_esc_tex(sec['heading'])}}}\n")
         for para in sec.get("paragraphs", []):
-            sections_tex.append(_render_tex_inline(para, valid_bib_keys=bib_key_set) + "\n")
+            sections_tex.append(_render_tex_inline(para, valid_bib_keys=bib_key_set, footnotes=footnotes_map) + "\n")
         if sec.get("bullets"):
-            items = "\n".join(f"  \\item {_render_tex_inline(b, valid_bib_keys=bib_key_set)}" for b in sec["bullets"])
+            items = "\n".join(
+                f"  \\item {_render_tex_inline(b, valid_bib_keys=bib_key_set, footnotes=footnotes_map)}"
+                for b in sec["bullets"]
+            )
             sections_tex.append(f"\\begin{{itemize}}\n{items}\n\\end{{itemize}}\n")
         for cb in sec.get("code_blocks", []):
             code_raw = cb.get("code", "") if isinstance(cb, dict) else str(cb)
@@ -538,6 +568,23 @@ def lint_latex(tex_path: Path) -> dict[str, Any]:
         for tok in ("TODO", "TBD", "Lorem ipsum", "Sarah Chen", "Acme Corp"):
             if re.search(rf"\b{re.escape(tok)}\b", line, re.IGNORECASE):
                 issues.append({"line": idx, "code": "placeholder-leak", "detail": f"检测到占位符或假名：{tok}"})
+
+    # 7. 交叉引用非阻塞核查（\ref / \eqref 对应 \label）
+    defined_labels: set[str] = set()
+    for line in clean_lines:
+        for m in re.finditer(r"\\label\{([^}]+)\}", line):
+            defined_labels.add(m.group(1).strip())
+        for m in re.finditer(r"\blabel=\{([^}]+)\}", line):
+            defined_labels.add(m.group(1).strip())
+    for idx, line in enumerate(clean_lines, start=1):
+        for m in re.finditer(r"\\(?:eq)?ref\{([^}]+)\}", line):
+            ref_key = m.group(1).strip()
+            if ref_key and ref_key not in defined_labels:
+                warnings.append({
+                    "line": idx,
+                    "code": "undefined-ref",
+                    "detail": f"交叉引用 {ref_key!r} 未找到对应的 \\label{{{ref_key}}}",
+                })
 
     return {"ok": len(issues) == 0, "issues": issues, "warnings": warnings}
 

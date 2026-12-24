@@ -18,6 +18,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from palette import CURATED_PALETTES, build_poster_palette, resolve_theme
+from qr_svg import generate_qr_svg
 
 DOMAIN_CONFIG: dict[str, dict[str, Any]] = {
     "logo-style": {"file": "logo/styles.csv", "search": ["Style Name", "Keywords", "Characteristics", "Best For", "Mood/Tone"], "out": ["Style Name", "Category", "Best For", "Mood/Tone", "Prompt Template"]},
@@ -381,6 +382,16 @@ def main(argv: list[str] | None = None) -> int:
     p_svg.add_argument("--icon-only", action="store_true", help="仅输出 1:1 图标徽标")
     p_svg.add_argument("--subtitle", default="", help="可选副标题/标语")
 
+    p_qr = sub.add_parser("generate-qr", help="零外部依赖生成 ISO/IEC 18004 矢量 QR Code SVG")
+    p_qr.add_argument("data", help="待编码文本或 URL（UTF-8）")
+    p_qr.add_argument("--out", type=Path, required=True, help="输出 .svg 文件路径")
+    p_qr.add_argument("--fg", default=None, help="可选前景色 #RRGGBB")
+    p_qr.add_argument("--bg", default=None, help="可选背景色 #RRGGBB")
+    p_qr.add_argument("--palette", default="warm-editorial", help="OKLCH 预设色板名")
+    p_qr.add_argument("--ec", choices=("L", "M"), default="M", help="纠错等级（L/M，默认 M）")
+    p_qr.add_argument("--quiet-zone", type=int, default=4, help="静区模块数（默认 4）")
+    p_qr.add_argument("--module-px", type=int, default=8, help="单模块输出像素宽度（默认 8）")
+
     args = parser.parse_args(argv)
     if args.cmd == "search":
         print(json.dumps(search_domain(args.domain, args.query, limit=args.limit), ensure_ascii=False, indent=2))
@@ -402,6 +413,18 @@ def main(argv: list[str] | None = None) -> int:
             palette_name=args.palette,
             icon_only=args.icon_only,
             subtitle=args.subtitle,
+        )
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+    elif args.cmd == "generate-qr":
+        res = generate_qr_svg(
+            args.data,
+            args.out,
+            fg=args.fg,
+            bg=args.bg,
+            palette_name=args.palette,
+            ec_level=args.ec,
+            quiet_zone=args.quiet_zone,
+            module_px=args.module_px,
         )
         print(json.dumps(res, ensure_ascii=False, indent=2))
     return 0

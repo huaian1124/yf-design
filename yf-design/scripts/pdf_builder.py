@@ -224,7 +224,13 @@ _INLINE_HTML_RE = re.compile(
     r"|(?P<bold_tok>\*\*[^*\n]+?\*\*)"
     r"|(?P<italic_tok>(?<!\*)\*[^*\n]+?\*(?!\*))"
     r"|(?P<cite_tok>\[@[A-Za-z0-9_:\-.;\s@]+\])"
+    r"|@(?P<xref_tok>(?:fig|tab|eq):[A-Za-z0-9_:\-]+)"
+    r"|\[\^(?P<fn_id>[^\]]+)\]"
 )
+
+
+def _safe_xref_id(label: str) -> str:
+    return re.sub(r"[^A-Za-z0-9_\-]", "-", label.strip())
 
 
 def _format_reference_item(ref: Any) -> str:
@@ -278,8 +284,15 @@ def _is_currency_math(inner: str) -> bool:
     return False
 
 
-def _render_inline_html(text: str, *, cite_map: dict[str, int] | None = None) -> str:
-    """渲染段落/列表中的行内公式 $...$、行内代码 `code`、**bold**、*italic*、[@cite] 并安全转义 HTML。"""
+def _render_inline_html(
+    text: str,
+    *,
+    cite_map: dict[str, int] | None = None,
+    xref_map: dict[str, tuple[str, str]] | None = None,
+    footnotes: dict[str, str] | None = None,
+    fn_order: list[str] | None = None,
+) -> str:
+    """渲染段落/列表中的行内公式 $...$、行内代码 `code`、**bold**、*italic*、[@cite]、@fig:/@tab:/@eq:、[^fn] 并安全转义 HTML。"""
     parts: list[str] = []
     pos = 0
     for m in _INLINE_HTML_RE.finditer(text):
@@ -299,6 +312,23 @@ def _render_inline_html(text: str, *, cite_map: dict[str, int] | None = None) ->
             parts.append(f"<em>{html.escape(m.group('italic_tok')[1:-1])}</em>")
         elif m.group("cite_tok"):
             parts.append(_render_cite_html(m.group("cite_tok"), cite_map))
+        elif m.group("xref_tok"):
+            lbl = m.group("xref_tok")
+            hit = xref_map.get(lbl) if xref_map else None
+            if hit is not None:
+                disp, safe_id = hit
+                parts.append(f'<a class="xref-link" href="#xref-{safe_id}">{html.escape(disp)}</a>')
+            else:
+                parts.append(html.escape(m.group(0)))
+        elif m.group("fn_id"):
+            fid = m.group("fn_id").strip()
+            if footnotes and fid in footnotes and fn_order is not None:
+                if fid not in fn_order:
+                    fn_order.append(fid)
+                n = fn_order.index(fid) + 1
+                parts.append(f'<a class="fn-ref" href="#fn-{n}"><sup>{n}</sup></a>')
+            else:
+                parts.append(html.escape(m.group(0)))
         pos = m.end()
     if pos < len(text):
         parts.append(html.escape(text[pos:]))
@@ -341,15 +371,62 @@ def render_paper_html(
         if isinstance(_ref, dict) and _ref.get("key"):
             cite_map[str(_ref["key"]).strip()] = _c_idx
 
+    # 预扫描构建交叉引用映射 label -> (display_text, safe_id)
+    xref_map: dict[str, tuple[str, str]] = {}
+    _pre_fig = 0
+    _pre_tbl = 0
+    _pre_eq = 0
+
+    def _prescan_xrefs(sec_obj: dict[str, Any]) -> None:
+        nonlocal _pre_fig, _pre_tbl, _pre_eq
+        for eq in sec_obj.get("equations", []):
+            _pre_eq += 1
+            if isinstance(eq, dict) and eq.get("label"):
+                lbl = str(eq["label"]).strip()
+                num = str(eq.get("number", str(_pre_eq))).strip().strip("()")
+                xref_map[lbl] = (f"式 ({num})", _safe_xref_id(lbl))
+        for tbl in sec_obj.get("tables", []):
+            _pre_tbl += 1
+            if isinstance(tbl, dict) and tbl.get("label"):
+                lbl = str(tbl["label"]).strip()
+                xref_map[lbl] = (f"表 {_pre_tbl}", _safe_xref_id(lbl))
+        for fig in sec_obj.get("figures", []):
+            _pre_fig += 1
+            if isinstance(fig, dict):
+                if fig.get("label"):
+                    lbl = str(fig["label"]).strip()
+                    xref_map[lbl] = (f"图 {_pre_fig}", _safe_xref_id(lbl))
+                for s_i, sf in enumerate(fig.get("subfigures") or []):
+                    if isinstance(sf, dict) and sf.get("label"):
+                        sf_lbl = str(sf["label"]).strip()
+                        xref_map[sf_lbl] = (f"图 {_pre_fig}({chr(97 + s_i)})", _safe_xref_id(sf_lbl))
+        for sub in sec_obj.get("subsections", []):
+            if isinstance(sub, dict):
+                _prescan_xrefs(sub)
+
+    for _sec in spec.get("sections", []):
+        if isinstance(_sec, dict):
+            _prescan_xrefs(_sec)
+
+    footnotes_map: dict[str, str] = {
+        str(k).strip(): str(v) for k, v in (spec.get("footnotes") or {}).items()
+    }
+    fn_order: list[str] = []
+
     def _emit_section(sec: dict[str, Any], level: int = 2) -> None:
         nonlocal fig_idx, tbl_idx, eq_idx
         tag = f"h{min(4, level)}"
         if sec.get("heading"):
             body_parts.append(f"<{tag}>{html.escape(sec['heading'])}</{tag}>")
         for p in sec.get("paragraphs", []):
-            body_parts.append(f"<p>{_render_inline_html(str(p), cite_map=cite_map)}</p>")
+            body_parts.append(
+                f"<p>{_render_inline_html(str(p), cite_map=cite_map, xref_map=xref_map, footnotes=footnotes_map, fn_order=fn_order)}</p>"
+            )
         if sec.get("bullets"):
-            items = "".join(f"<li>{_render_inline_html(str(b), cite_map=cite_map)}</li>" for b in sec["bullets"])
+            items = "".join(
+                f"<li>{_render_inline_html(str(b), cite_map=cite_map, xref_map=xref_map, footnotes=footnotes_map, fn_order=fn_order)}</li>"
+                for b in sec["bullets"]
+            )
             body_parts.append(f"<ul>{items}</ul>")
         for cb in sec.get("code_blocks", []):
             code_str = cb.get("code", "") if isinstance(cb, dict) else str(cb)
@@ -365,14 +442,31 @@ def render_paper_html(
             expr = eq["expr"] if isinstance(eq, dict) else str(eq)
             num = eq.get("number", str(eq_idx)) if isinstance(eq, dict) else str(eq_idx)
             num_str = str(num) if str(num).startswith("(") else f"({num})"
+            eq_lbl = eq.get("label") if isinstance(eq, dict) else None
+            eq_id_attr = f' id="xref-{_safe_xref_id(str(eq_lbl))}"' if eq_lbl else ""
             body_parts.append(
-                f'<div class="eq-row"><span class="eq-expr">{_latex_to_math_html(expr)}</span>'
+                f'<div class="eq-row"{eq_id_attr}><span class="eq-expr">{_latex_to_math_html(expr)}</span>'
                 f'<span class="eq-num">{html.escape(num_str)}</span></div>'
             )
         for tbl in sec.get("tables", []):
             tbl_idx += 1
             cap = html.escape(tbl.get("caption") or f"表 {tbl_idx}")
-            ths = "".join(f"<th>{html.escape(str(h))}</th>" for h in tbl.get("headers", []))
+            tbl_lbl = tbl.get("label")
+            tbl_id_attr = f' id="xref-{_safe_xref_id(str(tbl_lbl))}"' if tbl_lbl else ""
+            headers_list = tbl.get("headers", [])
+            group_tr = ""
+            if tbl.get("header_groups"):
+                from table_builder import _validate_header_groups
+
+                groups = _validate_header_groups(tbl.get("header_groups"), len(headers_list))
+                if groups:
+                    g_ths = []
+                    for grp in groups:
+                        g_lbl = grp["label"].strip()
+                        cls = "grp-head grp-named" if g_lbl else "grp-head grp-empty"
+                        g_ths.append(f'<th colspan="{grp["span"]}" class="{cls}">{html.escape(g_lbl)}</th>')
+                    group_tr = f'<tr class="hdr-group">{"".join(g_ths)}</tr>'
+            ths = "".join(f"<th>{html.escape(str(h))}</th>" for h in headers_list)
             trs = []
             for r in tbl.get("rows", []):
                 tds = "".join(
@@ -381,12 +475,14 @@ def render_paper_html(
                 )
                 trs.append(f"<tr>{tds}</tr>")
             body_parts.append(
-                f'<figure class="tbl-block"><figcaption>{cap}</figcaption>'
-                f'<table><thead><tr>{ths}</tr></thead><tbody>{"".join(trs)}</tbody></table></figure>'
+                f'<figure class="tbl-block"{tbl_id_attr}><figcaption>{cap}</figcaption>'
+                f'<table><thead>{group_tr}<tr>{ths}</tr></thead><tbody>{"".join(trs)}</tbody></table></figure>'
             )
         for fig in sec.get("figures", []):
             fig_idx += 1
             cap = html.escape(fig.get("caption") or f"图 {fig_idx}")
+            fig_lbl = fig.get("label")
+            fig_id_attr = f' id="xref-{_safe_xref_id(str(fig_lbl))}"' if fig_lbl else ""
             subfigs = fig.get("subfigures") or []
             if subfigs:
                 ncols = max(1, int(fig.get("ncols", min(2, len(subfigs)))))
@@ -405,12 +501,14 @@ def render_paper_html(
                     else:
                         sc_text = sub_tag
                     sc_esc = html.escape(sc_text)
+                    sf_lbl = sf.get("label")
+                    sf_id_attr = f' id="xref-{_safe_xref_id(str(sf_lbl))}"' if sf_lbl else ""
                     sf_items.append(
-                        f'<div class="subfig-item"><img src="{uri}" alt="{sc_esc}"/>'
+                        f'<div class="subfig-item"{sf_id_attr}><img src="{uri}" alt="{sc_esc}"/>'
                         f'<div class="subfig-cap">{sc_esc}</div></div>'
                     )
                 body_parts.append(
-                    f'<figure class="fig-block"><div class="subfig-grid" style="--cols:{ncols}">'
+                    f'<figure class="fig-block"{fig_id_attr}><div class="subfig-grid" style="--cols:{ncols}">'
                     f'{"".join(sf_items)}</div><figcaption>{cap}</figcaption></figure>'
                 )
             else:
@@ -421,13 +519,26 @@ def render_paper_html(
                     raise FileNotFoundError(f"插图文件不存在：{img_path}")
                 uri = _inline_image_data_uri(img_path)
                 body_parts.append(
-                    f'<figure class="fig-block"><img src="{uri}" alt="{cap}"/><figcaption>{cap}</figcaption></figure>'
+                    f'<figure class="fig-block"{fig_id_attr}><img src="{uri}" alt="{cap}"/><figcaption>{cap}</figcaption></figure>'
                 )
         for sub in sec.get("subsections", []):
             _emit_section(sub, level + 1)
 
     for sec in spec.get("sections", []):
         _emit_section(sec, level=2)
+
+    if fn_order:
+        fn_items = []
+        for idx, fid in enumerate(fn_order, start=1):
+            fn_html = _render_inline_html(
+                str(footnotes_map[fid]),
+                cite_map=cite_map,
+                xref_map=xref_map,
+            )
+            fn_items.append(f'<li id="fn-{idx}">{fn_html}</li>')
+        body_parts.append(
+            f'<section class="footnotes"><h2>注释</h2><ol class="fn-list">{"".join(fn_items)}</ol></section>'
+        )
 
     refs = spec.get("references", [])
     if refs:
@@ -579,13 +690,34 @@ figure.fig-block img {{
   height: auto;
   margin: 0 auto;
 }}
-.cite-link {{
+.cite-link, .xref-link {{
   color: var(--accent);
   text-decoration: none;
   font-weight: 500;
 }}
 .cite-link + .cite-link {{
   margin-left: 1.5pt;
+}}
+.fn-ref {{
+  color: var(--accent);
+  text-decoration: none;
+  font-weight: 600;
+  margin-left: 1pt;
+}}
+.footnotes {{
+  margin-top: 12pt;
+  padding-top: 6pt;
+  border-top: 0.6pt solid var(--border);
+}}
+.fn-list {{
+  padding-left: 1.5em;
+  margin: 4pt 0 0;
+  font-size: 8.6pt;
+  line-height: 1.42;
+  color: var(--muted);
+}}
+.fn-list li {{
+  margin-bottom: 2.5pt;
 }}
 .subfig-grid {{
   display: grid;
@@ -623,6 +755,13 @@ thead th {{
   text-align: center;
   font-family: 'Noto Sans SC', 'Microsoft YaHei', sans-serif;
   font-weight: 700;
+}}
+thead tr.hdr-group th.grp-head {{
+  border-bottom: none;
+  padding: 3.5pt 6pt 2pt;
+}}
+thead tr.hdr-group th.grp-head.grp-named {{
+  border-bottom: 0.6pt solid var(--accent);
 }}
 tbody td {{
   padding: 4pt 6pt;

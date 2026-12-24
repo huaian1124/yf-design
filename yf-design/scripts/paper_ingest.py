@@ -16,6 +16,16 @@ if str(SCRIPT_DIR) not in sys.path:
 from palette import ALL_PALETTES
 
 _CITE_TOKEN_RE = re.compile(r"\[@([A-Za-z0-9_:\-.;\s@]+)\]")
+_TAIL_LABEL_RE = re.compile(r"\s*\{#([A-Za-z0-9_:\-]+)\}\s*$")
+_FOOTNOTE_DEF_RE = re.compile(r"^\[\^([^\]]+)\]:\s*(.+)$")
+
+
+def _strip_tail_label(text: str) -> tuple[str, str | None]:
+    """剥离行尾 `{#label}` 锚点标记并返回 `(clean_text, label)`。"""
+    m = _TAIL_LABEL_RE.search(text)
+    if not m:
+        return text.strip(), None
+    return text[: m.start()].strip(), m.group(1)
 
 
 def _extract_cite_keys_from_match(inner: str) -> list[str]:
@@ -279,6 +289,7 @@ def parse_markdown_paper(md_text: str) -> dict[str, Any]:
         "keywords_en": meta.get("keywords_en", []),
         "sections": [],
         "references": [],
+        "footnotes": {},
     }
     if meta.get("toc"):
         spec["toc"] = True
@@ -290,6 +301,7 @@ def parse_markdown_paper(md_text: str) -> dict[str, Any]:
     current_sec: dict[str, Any] | None = None
     in_refs = False
     pending_caption: str | None = None
+    pending_label: str | None = None
     eq_counter = 0
 
     def ensure_sec(default_heading: str = "正文") -> dict[str, Any]:
@@ -334,6 +346,13 @@ def parse_markdown_paper(md_text: str) -> dict[str, Any]:
             i += 1
             continue
 
+        # 脚注定义 [^id]: 说明文本（优先于 in_refs 判断，兼容脚注写在参考文献之后）
+        m_fn = _FOOTNOTE_DEF_RE.match(stripped)
+        if m_fn:
+            spec["footnotes"][m_fn.group(1).strip()] = m_fn.group(2).strip()
+            i += 1
+            continue
+
         # 参考文献条目
         if in_refs:
             ref_item = re.sub(r"^(?:[-*]|\d+\.)\s+", "", stripped)
@@ -341,11 +360,54 @@ def parse_markdown_paper(md_text: str) -> dict[str, Any]:
             i += 1
             continue
 
+        # Markdown 原生并排子图块 :::subfigures ... :::
+        m_fence_sub = re.match(r"^:::subfigures\b(.*)$", stripped, re.IGNORECASE)
+        if m_fence_sub:
+            attr_str = m_fence_sub.group(1) or ""
+            attrs: dict[str, str] = {}
+            for am in re.finditer(r'([A-Za-z_][A-Za-z0-9_\-]*)\s*=\s*(?:"([^"]*)"|\'([^\']*)\'|(\S+))', attr_str):
+                val = am.group(2) if am.group(2) is not None else (am.group(3) if am.group(3) is not None else am.group(4))
+                attrs[am.group(1).lower()] = val
+            sf_cap_raw = attrs.get("caption") or pending_caption or ""
+            sf_cap, cap_lbl = _strip_tail_label(sf_cap_raw)
+            sf_lbl = attrs.get("label") or cap_lbl or pending_label
+            sf_ncols = int(attrs["ncols"]) if attrs.get("ncols") and attrs["ncols"].isdigit() else None
+            pending_caption = None
+            pending_label = None
+            i += 1
+            subfigs_fence: list[dict[str, Any]] = []
+            while i < len(lines):
+                sf_line = lines[i].strip()
+                if sf_line == ":::":
+                    i += 1
+                    break
+                if not sf_line:
+                    i += 1
+                    continue
+                m_sf = re.match(r"^!\[([^\]]*)\]\(([^)]+)\)(?:\s*\{#([A-Za-z0-9_:\-]+)\})?$", sf_line)
+                if m_sf:
+                    sf_item: dict[str, Any] = {"path": m_sf.group(2).strip(), "caption": m_sf.group(1).strip()}
+                    if m_sf.group(3):
+                        sf_item["label"] = m_sf.group(3)
+                    subfigs_fence.append(sf_item)
+                i += 1
+            if subfigs_fence:
+                fig_obj: dict[str, Any] = {"caption": sf_cap, "subfigures": subfigs_fence}
+                if sf_lbl:
+                    fig_obj["label"] = sf_lbl
+                if sf_ncols is not None:
+                    fig_obj["ncols"] = sf_ncols
+                ensure_sec().setdefault("figures", []).append(fig_obj)
+            continue
+
         # 表注/图注注释或加粗表题
         m_subfigs = re.match(r"^<!--\s*subfigures(?:\s*:\s*(.*?))?\s*-->$", stripped, re.IGNORECASE)
         if m_subfigs:
-            sf_total_cap = (m_subfigs.group(1) or "").strip() or pending_caption or ""
+            raw_total_cap = (m_subfigs.group(1) or "").strip() or pending_caption or ""
+            sf_total_cap, cap_lbl = _strip_tail_label(raw_total_cap)
+            sf_lbl = cap_lbl or pending_label
             pending_caption = None
+            pending_label = None
             i += 1
             subfigs: list[dict[str, Any]] = []
             while i < len(lines):
@@ -355,24 +417,39 @@ def parse_markdown_paper(md_text: str) -> dict[str, Any]:
                         break
                     i += 1
                     continue
-                m_sf = re.match(r"^!\[([^\]]*)\]\(([^)]+)\)$", sf_line)
+                m_sf = re.match(r"^!\[([^\]]*)\]\(([^)]+)\)(?:\s*\{#([A-Za-z0-9_:\-]+)\})?$", sf_line)
                 if not m_sf:
                     break
-                subfigs.append({"path": m_sf.group(2).strip(), "caption": m_sf.group(1).strip()})
+                sf_item = {"path": m_sf.group(2).strip(), "caption": m_sf.group(1).strip()}
+                if m_sf.group(3):
+                    sf_item["label"] = m_sf.group(3)
+                subfigs.append(sf_item)
                 i += 1
             if subfigs:
-                ensure_sec().setdefault("figures", []).append({
-                    "caption": sf_total_cap,
-                    "subfigures": subfigs,
-                })
+                fig_obj = {"caption": sf_total_cap, "subfigures": subfigs}
+                if sf_lbl:
+                    fig_obj["label"] = sf_lbl
+                ensure_sec().setdefault("figures", []).append(fig_obj)
+            continue
+        m_lbl_comment = re.match(r"^<!--\s*label\s*:\s*([A-Za-z0-9_:\-]+)\s*-->$", stripped, re.IGNORECASE)
+        if m_lbl_comment:
+            pending_label = m_lbl_comment.group(1).strip()
+            i += 1
             continue
         m_cap = re.match(r"^<!--\s*caption\s*:\s*(.+?)\s*-->$", stripped, re.IGNORECASE)
         if m_cap:
-            pending_caption = m_cap.group(1).strip()
+            cap_clean, cap_lbl = _strip_tail_label(m_cap.group(1).strip())
+            pending_caption = cap_clean
+            if cap_lbl:
+                pending_label = cap_lbl
             i += 1
             continue
-        if re.match(r"^\*\*(?:表|Table)\s*[\d.\-]+\s*.+\*\*$", stripped):
-            pending_caption = stripped.strip("*").strip()
+        m_bold_cap = re.match(r"^\*\*((?:表|Table)\s*[\d.\-]+\s*.+?)\*\*(?:\s*\{#([A-Za-z0-9_:\-]+)\})?$", stripped)
+        if m_bold_cap:
+            cap_clean, cap_lbl = _strip_tail_label(m_bold_cap.group(1).strip())
+            pending_caption = cap_clean
+            if m_bold_cap.group(2) or cap_lbl:
+                pending_label = m_bold_cap.group(2) or cap_lbl
             i += 1
             continue
 
@@ -390,6 +467,9 @@ def parse_markdown_paper(md_text: str) -> dict[str, Any]:
             if pending_caption:
                 code_obj["caption"] = pending_caption
                 pending_caption = None
+            if pending_label:
+                code_obj["label"] = pending_label
+                pending_label = None
             ensure_sec().setdefault("code_blocks", []).append(code_obj)
             continue
 
@@ -422,23 +502,36 @@ def parse_markdown_paper(md_text: str) -> dict[str, Any]:
 
         # 同行多张图片 ![cap1](p1) ![cap2](p2) -> 自动归组为 subfigures
         if stripped.startswith("!["):
-            inline_imgs = re.findall(r"!\[([^\]]*)\]\(([^)]+)\)", stripped)
-            if len(inline_imgs) >= 2 and not re.sub(r"!\[[^\]]*\]\([^)]+\)", "", stripped).strip():
+            inline_imgs = re.findall(r"!\[([^\]]*)\]\(([^)]+)\)(?:\s*\{#([A-Za-z0-9_:\-]+)\})?", stripped)
+            if len(inline_imgs) >= 2 and not re.sub(r"!\[[^\]]*\]\([^)]+\)(?:\s*\{#([A-Za-z0-9_:\-]+)\})?", "", stripped).strip():
                 cap = pending_caption or ""
+                fig_lbl = pending_label
                 pending_caption = None
-                ensure_sec().setdefault("figures", []).append({
-                    "caption": cap,
-                    "subfigures": [{"path": p.strip(), "caption": c.strip()} for c, p in inline_imgs],
-                })
+                pending_label = None
+                sf_list: list[dict[str, Any]] = []
+                for c, p, lbl in inline_imgs:
+                    sf_entry: dict[str, Any] = {"path": p.strip(), "caption": c.strip()}
+                    if lbl:
+                        sf_entry["label"] = lbl
+                    sf_list.append(sf_entry)
+                fig_obj = {"caption": cap, "subfigures": sf_list}
+                if fig_lbl:
+                    fig_obj["label"] = fig_lbl
+                ensure_sec().setdefault("figures", []).append(fig_obj)
                 i += 1
                 continue
 
-        # 图片 ![caption](path)
-        m_img = re.match(r"^!\[([^\]]*)\]\(([^)]+)\)$", stripped)
+        # 图片 ![caption](path){#fig:id}
+        m_img = re.match(r"^!\[([^\]]*)\]\(([^)]+)\)(?:\s*\{#([A-Za-z0-9_:\-]+)\})?$", stripped)
         if m_img:
             cap = m_img.group(1).strip() or pending_caption or ""
+            fig_lbl = m_img.group(3) or pending_label
             pending_caption = None
-            ensure_sec().setdefault("figures", []).append({"path": m_img.group(2).strip(), "caption": cap})
+            pending_label = None
+            fig_obj = {"path": m_img.group(2).strip(), "caption": cap}
+            if fig_lbl:
+                fig_obj["label"] = fig_lbl
+            ensure_sec().setdefault("figures", []).append(fig_obj)
             i += 1
             continue
 
@@ -450,12 +543,16 @@ def parse_markdown_paper(md_text: str) -> dict[str, Any]:
                 tbl_lines.append(lines[i])
                 i += 1
             headers, rows = _parse_md_table(tbl_lines)
-            ensure_sec().setdefault("tables", []).append({
+            tbl_obj: dict[str, Any] = {
                 "caption": pending_caption or "",
                 "headers": headers,
                 "rows": rows,
-            })
+            }
+            if pending_label:
+                tbl_obj["label"] = pending_label
+            ensure_sec().setdefault("tables", []).append(tbl_obj)
             pending_caption = None
+            pending_label = None
             continue
 
         # 无序列表项
@@ -472,7 +569,7 @@ def parse_markdown_paper(md_text: str) -> dict[str, Any]:
         i += 1
         while i < len(lines):
             nxt = lines[i].strip()
-            if not nxt or nxt.startswith(("#", "$$", "![", "<!--", "- ", "* ", "```")) or ("|" in nxt and i + 1 < len(lines) and "---" in lines[i + 1]):
+            if not nxt or nxt.startswith(("#", "$$", "![", "<!--", "- ", "* ", "```", "[^", ":::")) or ("|" in nxt and i + 1 < len(lines) and "---" in lines[i + 1]):
                 break
             para_lines.append(nxt)
             i += 1
@@ -558,6 +655,8 @@ def compile_markdown_paper(
             _scan_text_cites(spec.get("abstract_en"))
             for sec in spec.get("sections", []):
                 _scan_sec_cites(sec)
+            for fn_val in (spec.get("footnotes") or {}).values():
+                _scan_text_cites(fn_val)
 
             ordered_refs: list[dict[str, Any]] = []
             if cited_order:
@@ -707,9 +806,137 @@ def compile_markdown_paper(
     return results
 
 
+def init_paper_project(out_dir: Path, *, template: str = "cn-article") -> dict[str, Any]:
+    """在 out_dir 一键生成开箱即可 compile 的单源 Markdown 论文脚手架（manuscript.md + refs.bib + fig1.chart.json）。"""
+    tpl = template.strip().lower()
+    if tpl not in ("cn-article", "cn-thesis", "ieee", "arxiv"):
+        raise ValueError(f"未知论文脚手架模板 {template!r}，可选：cn-article, cn-thesis, ieee, arxiv")
+
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    docx_tpl = "cn-thesis" if tpl == "cn-thesis" else "cn-paper"
+    columns = 2 if tpl == "ieee" else 1
+    extra_frontmatter = ""
+    if tpl == "cn-thesis":
+        extra_frontmatter = (
+            "toc: true\n"
+            "abstract_en: This paper demonstrates a single-source Markdown publishing workflow "
+            "with unified cross-references, footnotes, vector charts, and booktabs tables.\n"
+            "keywords_en:\n"
+            "  - Single-Source Publishing\n"
+            "  - Cross-Reference\n"
+            "  - Automated Typesetting\n"
+        )
+
+    manuscript_text = f"""---
+title: 单源学术论文自动化编排与三端一致性研究
+authors:
+  - 张明远
+  - 李思涵
+affiliation: 智能出版与信息设计实验室
+date: 2026年12月
+template: {docx_tpl}
+latex_template: {tpl}
+palette: academic-paper
+columns: {columns}
+bibliography: refs.bib
+abstract: 本文展示基于单源 Markdown 的学术论文自动化编排脚手架，涵盖外部 BibTeX 文献引用、图表公式交叉引用、脚注、数据驱动矢量图表、三线表与代码块。
+keywords:
+  - 单源出版
+  - 交叉引用
+  - 学术排版
+{extra_frontmatter}---
+
+## 1 引言
+
+现代学术写作常需同时交付 Word 审稿稿、LaTeX 终稿与出版级 PDF[@vaswani2017]。本脚手架在统一解析阶段自动绑定文献索引[@vaswani2017; @he2016]、交叉引用与脚注[^1]，显著降低多端排版维护成本。
+
+## 2 方法与核心模型
+
+系统的加权目标函数如@eq:loss 所示，其中正则项系数记为 $\\lambda = 0.05$：
+
+$$
+\\mathcal{{L}}(\\theta) = \\frac{{1}}{{N}} \\sum_{{i=1}}^{{N}} \\ell(f_\\theta(x_i), y_i) + \\lambda \\|\\theta\\|_2^2 \\label{{eq:loss}}
+$$
+
+训练管线的核心调度逻辑可由如下代码片段表示：
+
+```python
+def train_step(loss_val: float, lr: float = 0.01) -> float:
+    return round(loss_val * (1.0 - lr), 4)
+```
+
+## 3 实验结果
+
+如图@fig:conv 所示，验证集损失在五个训练周期内稳定收敛；具体指标对比见@tab:metrics。
+
+![训练与验证损失收敛曲线](fig1.chart.json){{#fig:conv}}
+
+<!-- caption: 不同优化配置下的实验指标对比 {{#tab:metrics}} -->
+| 配置方案 | 准确率(%) | 宏平均F1(%) | 推理延迟(ms) |
+| :--- | ---: | ---: | ---: |
+| 基线模型 | 88.4 | 87.9 | 14.2 |
+| 本文方案 | 93.6 | 93.1 | 11.8 |
+
+- 相较基线方案，本文方案在@tab:metrics 中实现了 5.2 个百分点的准确率提升。
+- 收敛曲线@fig:conv 与目标函数@eq:loss 保持一致的下降趋势。
+
+[^1]: 本脚手架由 `paper_ingest.py init` 自动生成，可直接执行 `compile` 输出三端成品[@vaswani2017]。
+"""
+
+    bib_text = """@inproceedings{vaswani2017,
+  author = {Vaswani, Ashish and Shazeer, Noam and Parmar, Niki},
+  title = {Attention Is {All} You {Need}},
+  booktitle = {Advances in Neural Information Processing Systems (NeurIPS)},
+  year = {2017}
+}
+
+@inproceedings{he2016,
+  author = {He, Kaiming and Zhang, Xiangyu and Ren, Shaoqing and Sun, Jian},
+  title = {Deep Residual Learning for Image Recognition},
+  booktitle = {IEEE Conference on Computer Vision and Pattern Recognition (CVPR)},
+  year = {2016}
+}
+"""
+
+    chart_spec = {
+        "type": "line",
+        "title": "训练与验证损失收敛曲线",
+        "xlabel": "Epoch",
+        "ylabel": "Loss",
+        "series": [
+            {"name": "Train", "x": [1, 2, 3, 4, 5], "y": [1.38, 0.89, 0.58, 0.41, 0.29]},
+            {"name": "Val", "x": [1, 2, 3, 4, 5], "y": [1.46, 0.97, 0.67, 0.51, 0.42]},
+        ],
+    }
+
+    manuscript_path = out_dir / "manuscript.md"
+    bib_path = out_dir / "refs.bib"
+    chart_path = out_dir / "fig1.chart.json"
+
+    manuscript_path.write_text(manuscript_text, encoding="utf-8")
+    bib_path.write_text(bib_text, encoding="utf-8")
+    chart_path.write_text(json.dumps(chart_spec, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    return {
+        "ok": True,
+        "template": tpl,
+        "out_dir": str(out_dir),
+        "manuscript": str(manuscript_path),
+        "bib": str(bib_path),
+        "chart": str(chart_path),
+        "files": [str(manuscript_path), str(bib_path), str(chart_path)],
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="yf-design Markdown 单源论文解析与 DOCX/LaTeX/PDF 三端编排工具")
     sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_init = sub.add_parser("init", help="一键生成开箱可编译的 Markdown 论文脚手架工程")
+    p_init.add_argument("out_dir", type=Path, help="目标工程目录")
+    p_init.add_argument("--template", default="cn-article", choices=("cn-article", "cn-thesis", "ieee", "arxiv"))
 
     p_parse = sub.add_parser("parse", help="将 Markdown 论文解析为统一 JSON 规范")
     p_parse.add_argument("source", type=Path)
@@ -725,6 +952,10 @@ def main(argv: list[str] | None = None) -> int:
     p_cmp.add_argument("--visual-audit", action="store_true", help="对 DOCX(经LibreOffice) 与 PDF 开启视觉灰度审计")
 
     args = parser.parse_args(argv)
+    if args.cmd == "init":
+        res = init_paper_project(args.out_dir, template=args.template)
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0 if res["ok"] else 1
     if args.cmd == "parse":
         spec = parse_markdown_paper(args.source.read_text(encoding="utf-8-sig"))
         text = json.dumps(spec, ensure_ascii=False, indent=2)

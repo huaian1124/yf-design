@@ -177,6 +177,8 @@ _INLINE_RICH_RE = re.compile(
     r"|(?P<bold_tok>\*\*[^*\n]+?\*\*)"
     r"|(?P<italic_tok>(?<!\*)\*[^*\n]+?\*(?!\*))"
     r"|(?P<cite_tok>\[@[A-Za-z0-9_:\-.;\s@]+\])"
+    r"|@(?P<xref_tok>(?:fig|tab|eq):[A-Za-z0-9_:\-]+)"
+    r"|\[\^(?P<fn_id>[^\]]+)\]"
 )
 
 
@@ -227,8 +229,11 @@ def _append_rich_runs(
     body_cn: str,
     code_bg: str = "F2F2F0",
     cite_map: dict[str, int] | None = None,
+    xref_map: dict[str, str] | None = None,
+    footnotes: dict[str, str] | None = None,
+    fn_order: list[str] | None = None,
 ) -> None:
-    """按序解析段落中的行内公式 $...$、行内代码 `code`、**bold**、*italic*、[@cite] 与普通文本并写入 runs。"""
+    """按序解析段落中的行内公式 $...$、行内代码 `code`、**bold**、*italic*、[@cite]、@fig:/@tab:/@eq:、[^fn] 与普通文本并写入 runs。"""
     from docx.shared import Pt
 
     pos = 0
@@ -262,6 +267,23 @@ def _append_rich_runs(
             cite_txt = _format_cite_token_docx(m.group("cite_tok"), cite_map)
             r_cite = paragraph.add_run(cite_txt)
             _bind_east_asia_font(r_cite, body_en, body_cn)
+        elif m.group("xref_tok"):
+            lbl = m.group("xref_tok")
+            rep = xref_map.get(lbl) if xref_map else None
+            r_xr = paragraph.add_run(rep if rep is not None else f"@{lbl}")
+            _bind_east_asia_font(r_xr, body_en, body_cn)
+        elif m.group("fn_id"):
+            fid = m.group("fn_id").strip()
+            if footnotes and fid in footnotes and fn_order is not None:
+                if fid not in fn_order:
+                    fn_order.append(fid)
+                fn_num = fn_order.index(fid) + 1
+                r_fn = paragraph.add_run(f"[注{fn_num}]")
+                r_fn.font.superscript = True
+                _bind_east_asia_font(r_fn, body_en, body_cn)
+            else:
+                r_raw = paragraph.add_run(m.group(0))
+                _bind_east_asia_font(r_raw, body_en, body_cn)
         pos = m.end()
     if pos < len(text):
         r_tail = paragraph.add_run(text[pos:])
@@ -351,11 +373,15 @@ def _add_booktabs_table(
     body_cn: str = "SimSun",
     body_en: str = "Times New Roman",
     zebra_hex: str | None = None,
+    header_groups: list[dict[str, Any]] | None = None,
 ) -> None:
     from docx.enum.table import WD_TABLE_ALIGNMENT
     from docx.enum.text import WD_ALIGN_PARAGRAPH
     from docx.oxml import OxmlElement
     from docx.shared import Pt, RGBColor
+    from table_builder import _validate_header_groups
+
+    groups = _validate_header_groups(header_groups, len(headers))
 
     if caption:
         cap_p = doc.add_paragraph()
@@ -369,21 +395,48 @@ def _add_booktabs_table(
         r.font.color.rgb = RGBColor(*_rgb_tuple(ink_hex))
         _bind_east_asia_font(r, body_en, "SimHei")
 
-    table = doc.add_table(rows=1 + len(rows), cols=max(1, len(headers)))
+    header_row_count = 2 if groups else 1
+    table = doc.add_table(rows=header_row_count + len(rows), cols=max(1, len(headers)))
     table.alignment = WD_TABLE_ALIGNMENT.CENTER
     table.autofit = True
 
     top_rule = {"val": "single", "sz": 12, "color": _hex6(accent_hex)}
     mid_rule = {"val": "single", "sz": 6, "color": _hex6(accent_hex)}
     bot_rule = {"val": "single", "sz": 12, "color": _hex6(accent_hex)}
+    grp_rule = {"val": "single", "sz": 4, "color": _hex6(accent_hex)}
 
     # 表头行跨页重复
-    trPr = table.rows[0]._tr.get_or_add_trPr()
-    trPr.append(OxmlElement("w:tblHeader"))
+    for h_r in range(header_row_count):
+        trPr = table.rows[h_r]._tr.get_or_add_trPr()
+        trPr.append(OxmlElement("w:tblHeader"))
 
+    if groups:
+        col_cursor = 0
+        for grp in groups:
+            span = grp["span"]
+            end_col = col_cursor + span - 1
+            g_label = grp["label"].strip()
+            cell = table.cell(0, col_cursor)
+            if span > 1:
+                cell = cell.merge(table.cell(0, end_col))
+            _set_cell_borders(cell, top=top_rule, bottom=grp_rule if g_label else None)
+            _set_cell_margins(cell)
+            p = cell.paragraphs[0]
+            p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            p.paragraph_format.space_before = Pt(2)
+            p.paragraph_format.space_after = Pt(2)
+            if g_label:
+                r = p.add_run(g_label)
+                r.bold = True
+                r.font.size = Pt(10)
+                r.font.color.rgb = RGBColor(*_rgb_tuple(ink_hex))
+                _bind_east_asia_font(r, body_en, "SimHei")
+            col_cursor = end_col + 1
+
+    sub_hdr_row = 1 if groups else 0
     for c_idx, h_text in enumerate(headers):
-        cell = table.cell(0, c_idx)
-        _set_cell_borders(cell, top=top_rule, bottom=mid_rule)
+        cell = table.cell(sub_hdr_row, c_idx)
+        _set_cell_borders(cell, top=None if groups else top_rule, bottom=mid_rule)
         _set_cell_margins(cell)
         p = cell.paragraphs[0]
         p.alignment = WD_ALIGN_PARAGRAPH.CENTER
@@ -395,14 +448,15 @@ def _add_booktabs_table(
         r.font.color.rgb = RGBColor(*_rgb_tuple(ink_hex))
         _bind_east_asia_font(r, body_en, "SimHei")
 
-    for r_idx, row_vals in enumerate(rows, start=1):
-        is_last = r_idx == len(rows)
+    for data_i, row_vals in enumerate(rows):
+        r_idx = header_row_count + data_i
+        is_last = data_i == len(rows) - 1
         for c_idx in range(len(headers)):
             val = row_vals[c_idx] if c_idx < len(row_vals) else ""
             cell = table.cell(r_idx, c_idx)
             _set_cell_borders(cell, bottom=bot_rule if is_last else None)
             _set_cell_margins(cell)
-            if zebra_hex and r_idx % 2 == 0:
+            if zebra_hex and (data_i + 1) % 2 == 0:
                 _set_cell_shading(cell, zebra_hex)
             p = cell.paragraphs[0]
             is_num = isinstance(val, (int, float)) or bool(re.fullmatch(r"[-+]?\d+(?:\.\d+)?%?", str(val).strip()))
@@ -922,6 +976,61 @@ def build_docx(
         _add_field(toc_p, 'TOC \\o "1-3" \\h \\z \\u', font_size_pt=10.5)
         doc.add_page_break()
 
+    is_two_col = (not is_cn_thesis) and (int(spec.get("columns", 1)) == 2)
+    if is_two_col:
+        from docx.oxml import OxmlElement
+        from docx.oxml.ns import qn
+
+        col_sec = doc.add_section(WD_SECTION.CONTINUOUS)
+        if not using_template:
+            _apply_page_geometry(col_sec)
+        sectPr = col_sec._sectPr
+        cols_el = sectPr.find(qn("w:cols"))
+        if cols_el is None:
+            cols_el = OxmlElement("w:cols")
+            sectPr.append(cols_el)
+        cols_el.set(qn("w:num"), "2")
+        cols_el.set(qn("w:space"), "420")
+
+    # 预扫描章节树构建交叉引用映射 xref_map
+    xref_map: dict[str, str] = {}
+    _pre_fig = 0
+    _pre_tbl = 0
+    _pre_eq = 0
+
+    def _prescan_xrefs(sec_obj: dict[str, Any]) -> None:
+        nonlocal _pre_fig, _pre_tbl, _pre_eq
+        for eq in sec_obj.get("equations", []):
+            _pre_eq += 1
+            if isinstance(eq, dict):
+                num = str(eq.get("number", str(_pre_eq))).strip().strip("()")
+                if eq.get("label"):
+                    xref_map[str(eq["label"]).strip()] = f"式 ({num})"
+        for tbl in sec_obj.get("tables", []):
+            _pre_tbl += 1
+            if isinstance(tbl, dict) and tbl.get("label"):
+                xref_map[str(tbl["label"]).strip()] = f"表 {_pre_tbl}"
+        for fig in sec_obj.get("figures", []):
+            _pre_fig += 1
+            if isinstance(fig, dict):
+                if fig.get("label"):
+                    xref_map[str(fig["label"]).strip()] = f"图 {_pre_fig}"
+                for j, sf in enumerate(fig.get("subfigures") or []):
+                    if isinstance(sf, dict) and sf.get("label"):
+                        xref_map[str(sf["label"]).strip()] = f"图 {_pre_fig}({chr(97 + j)})"
+        for sub in sec_obj.get("subsections", []):
+            if isinstance(sub, dict):
+                _prescan_xrefs(sub)
+
+    for _sec in spec.get("sections", []):
+        if isinstance(_sec, dict):
+            _prescan_xrefs(_sec)
+
+    footnotes_map: dict[str, str] = {
+        str(k).strip(): str(v) for k, v in (spec.get("footnotes") or {}).items()
+    }
+    fn_order: list[str] = []
+
     fig_count = 0
     tbl_count = 0
     eq_count = 0
@@ -939,10 +1048,28 @@ def build_docx(
             p = doc.add_paragraph()
             if is_cn_academic:
                 p.paragraph_format.first_line_indent = Pt(21)
-            _append_rich_runs(p, str(para_text), body_en=body_en, body_cn=body_cn, cite_map=cite_map)
+            _append_rich_runs(
+                p,
+                str(para_text),
+                body_en=body_en,
+                body_cn=body_cn,
+                cite_map=cite_map,
+                xref_map=xref_map,
+                footnotes=footnotes_map,
+                fn_order=fn_order,
+            )
         for bullet in sec_obj.get("bullets", []):
             bp = doc.add_paragraph(style="List Bullet")
-            _append_rich_runs(bp, str(bullet), body_en=body_en, body_cn=body_cn, cite_map=cite_map)
+            _append_rich_runs(
+                bp,
+                str(bullet),
+                body_en=body_en,
+                body_cn=body_cn,
+                cite_map=cite_map,
+                xref_map=xref_map,
+                footnotes=footnotes_map,
+                fn_order=fn_order,
+            )
         for cb in sec_obj.get("code_blocks", []):
             code_str = cb.get("code", "") if isinstance(cb, dict) else str(cb)
             lang = cb.get("lang", "") if isinstance(cb, dict) else ""
@@ -976,19 +1103,21 @@ def build_docx(
                 body_cn=body_cn,
                 body_en=body_en,
                 zebra_hex=theme["neutral_scale"]["50"] if not is_cn_academic else None,
+                header_groups=tbl.get("header_groups"),
             )
         for fig in sec_obj.get("figures", []):
             fig_count += 1
             subfigs = fig.get("subfigures") or []
             if subfigs:
                 ncols = int(fig.get("ncols", min(2, len(subfigs))))
+                default_sf_w = 3.0 if is_two_col else 5.8
                 _add_subfigures_block(
                     doc,
                     subfigs,
                     caption=fig.get("caption") or f"图 {fig_count}",
                     root_dir=root_dir,
                     ncols=ncols,
-                    total_width_in=float(fig.get("width_in", 5.8)),
+                    total_width_in=float(fig.get("width_in", default_sf_w)),
                     body_en=body_en,
                     body_cn=body_cn,
                     muted_rgb=muted_rgb,
@@ -1004,7 +1133,8 @@ def build_docx(
                 fp_img.paragraph_format.space_before = Pt(8)
                 fp_img.paragraph_format.space_after = Pt(4)
                 fp_img.paragraph_format.keep_with_next = True
-                width_in = float(fig.get("width_in", 5.2))
+                default_fig_w = 3.0 if is_two_col else 5.2
+                width_in = float(fig.get("width_in", default_fig_w))
                 fp_img.add_run().add_picture(str(img_path), width=Inches(width_in))
                 cap_p = doc.add_paragraph()
                 cap_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
@@ -1018,6 +1148,29 @@ def build_docx(
 
     for section in spec.get("sections", []):
         _render_section(section, level=1)
+
+    if fn_order:
+        doc.add_heading("注释", level=1)
+        for idx, fid in enumerate(fn_order, start=1):
+            fp_fn = doc.add_paragraph()
+            fp_fn.paragraph_format.left_indent = Cm(0.75)
+            fp_fn.paragraph_format.first_line_indent = Cm(-0.75)
+            fp_fn.paragraph_format.line_spacing = 1.25
+            fp_fn.paragraph_format.space_after = Pt(3)
+            r_lbl = fp_fn.add_run(f"[注{idx}] ")
+            r_lbl.font.size = Pt(9.5)
+            _bind_east_asia_font(r_lbl, body_en, body_cn)
+            _append_rich_runs(
+                fp_fn,
+                str(footnotes_map[fid]),
+                body_en=body_en,
+                body_cn=body_cn,
+                cite_map=cite_map,
+                xref_map=xref_map,
+            )
+            for run in fp_fn.runs:
+                if run.font.size is None:
+                    run.font.size = Pt(9.5)
 
     refs = spec.get("references", [])
     if refs:
