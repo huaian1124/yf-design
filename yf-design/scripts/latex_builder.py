@@ -1,4 +1,4 @@
-"""LaTeX 学术论文生成（cn-article/IEEE/ACM/arXiv）、静态语法/引用/三线表校验与双引擎编译工具（XeLaTeX/Tectonic + HTML-PDF 兜底）。"""
+"""LaTeX 学术论文生成（cn-article/cn-thesis/IEEE/ACM/arXiv）、静态校验、TeX 日志诊断与双引擎编译工具（Tectonic/XeLaTeX + HTML-PDF 兜底）。"""
 from __future__ import annotations
 
 import argparse
@@ -19,7 +19,8 @@ if str(SCRIPT_DIR) not in sys.path:
 from palette import ALL_PALETTES, export_latex_xcolor, resolve_theme
 from table_builder import export_academic_table
 
-TEMPLATES = ("cn-article", "ieee", "acm", "arxiv")
+TEMPLATES = ("cn-article", "cn-thesis", "ieee", "acm", "arxiv")
+CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 
 
 def _esc_tex(text: Any) -> str:
@@ -39,6 +40,10 @@ def _esc_tex(text: Any) -> str:
     for k, v in repl:
         s = s.replace(k, v)
     return s
+
+
+def _spec_has_cjk(spec: dict[str, Any]) -> bool:
+    return bool(CJK_RE.search(json.dumps(spec, ensure_ascii=False)))
 
 
 def _build_bib_entries(spec: dict[str, Any]) -> tuple[str, list[str]]:
@@ -87,17 +92,23 @@ def generate_latex_project(
     bib_path = out_dir / "references.bib"
     bib_path.write_text(bib_text, encoding="utf-8")
 
+    has_cjk = _spec_has_cjk(spec)
+    cjk_pkg = "\\usepackage[heading=false]{ctex}\n" if has_cjk else ""
     title = _esc_tex(spec.get("title", "未命名论文"))
+    subtitle = _esc_tex(spec.get("subtitle", "")) if spec.get("subtitle") else ""
     authors_raw = spec.get("authors", [])
     authors_list = authors_raw if isinstance(authors_raw, list) else [str(authors_raw)]
     authors_tex = r" \and ".join(_esc_tex(a) for a in authors_list) if authors_list else "Author"
     affil = _esc_tex(spec.get("affiliation", ""))
     date_str = _esc_tex(spec.get("date", r"\today")) if spec.get("date") else r"\today"
     abstract = _esc_tex(spec.get("abstract", ""))
+    abstract_en = _esc_tex(spec.get("abstract_en", "")) if spec.get("abstract_en") else ""
     kw_raw = spec.get("keywords", [])
     keywords = "；".join(_esc_tex(k) for k in kw_raw) if isinstance(kw_raw, list) else _esc_tex(kw_raw)
+    kw_en_raw = spec.get("keywords_en", [])
+    keywords_en = "; ".join(_esc_tex(k) for k in kw_en_raw) if isinstance(kw_en_raw, list) else _esc_tex(kw_en_raw)
 
-    # 模板导言区
+    # 模板导言区（全部确保 Tectonic XeTeX 引擎零缺失宏包可真编译）
     if tpl == "cn-article":
         preamble = r"""\documentclass[11pt,a4paper]{ctexart}
 \usepackage[margin=2.5cm]{geometry}
@@ -106,24 +117,48 @@ def generate_latex_project(
 \hypersetup{colorlinks=true,linkcolor=yfAccent,citecolor=yfAccentDark,urlcolor=yfAccent}
 \captionsetup{font=small,labelfont=bf}
 """
+    elif tpl == "cn-thesis":
+        preamble = r"""\documentclass[12pt,a4paper]{ctexart}
+\usepackage[top=2.54cm,bottom=2.54cm,left=2.8cm,right=2.8cm]{geometry}
+\usepackage{amsmath,amssymb,booktabs,graphicx,xcolor,hyperref,caption,fancyhdr,setspace}
+\input{yf-colors.tex}
+\onehalfspacing
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[R]{\small\color{yfMuted}""" + title[:32] + r"""}
+\fancyfoot[C]{\small\thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+\hypersetup{colorlinks=true,linkcolor=yfAccent,citecolor=yfAccentDark,urlcolor=yfAccent}
+\captionsetup{font=small,labelfont=bf}
+"""
     elif tpl == "ieee":
-        preamble = r"""\documentclass[conference]{IEEEtran}
-\usepackage{amsmath,amssymb,booktabs,graphicx,xcolor,hyperref}
-\input{yf-colors.tex}
-\hypersetup{colorlinks=true,linkcolor=yfAccent,citecolor=yfAccentDark,urlcolor=yfAccent}
-"""
+        preamble = (
+            "\\documentclass[conference]{IEEEtran}\n"
+            + cjk_pkg
+            + "\\usepackage{amsmath,amssymb,booktabs,graphicx,xcolor,hyperref}\n"
+            + "\\input{yf-colors.tex}\n"
+            + "\\hypersetup{colorlinks=true,linkcolor=yfAccent,citecolor=yfAccentDark,urlcolor=yfAccent}\n"
+        )
     elif tpl == "acm":
-        preamble = r"""\documentclass[sigconf,nonacm]{acmart}
-\usepackage{booktabs,graphicx,xcolor}
-\input{yf-colors.tex}
-"""
+        # 双栏会议排布，兼容 Tectonic 轻量发行版并原生支持中英混排
+        preamble = (
+            "\\documentclass[10pt,twocolumn,letterpaper]{article}\n"
+            + cjk_pkg
+            + "\\usepackage[top=1.9cm,bottom=2.2cm,left=1.7cm,right=1.7cm,columnsep=0.65cm]{geometry}\n"
+            + "\\usepackage{amsmath,amssymb,booktabs,graphicx,xcolor,hyperref,caption}\n"
+            + "\\input{yf-colors.tex}\n"
+            + "\\hypersetup{colorlinks=true,linkcolor=yfAccent,citecolor=yfAccentDark,urlcolor=yfAccent}\n"
+            + "\\captionsetup{font=footnotesize,labelfont=bf}\n"
+        )
     else:  # arxiv
-        preamble = r"""\documentclass[11pt,a4paper]{article}
-\usepackage[margin=2.54cm]{geometry}
-\usepackage{amsmath,amssymb,booktabs,graphicx,xcolor,hyperref,caption}
-\input{yf-colors.tex}
-\hypersetup{colorlinks=true,linkcolor=yfAccent,citecolor=yfAccentDark,urlcolor=yfAccent}
-"""
+        preamble = (
+            "\\documentclass[11pt,a4paper]{article}\n"
+            + cjk_pkg
+            + "\\usepackage[margin=2.54cm]{geometry}\n"
+            + "\\usepackage{amsmath,amssymb,booktabs,graphicx,xcolor,hyperref,caption}\n"
+            + "\\input{yf-colors.tex}\n"
+            + "\\hypersetup{colorlinks=true,linkcolor=yfAccent,citecolor=yfAccentDark,urlcolor=yfAccent}\n"
+        )
 
     sections_tex: list[str] = []
     fig_idx = 0
@@ -135,7 +170,6 @@ def generate_latex_project(
         if sec.get("heading"):
             sections_tex.append(f"\\{cmd}{{{_esc_tex(sec['heading'])}}}\n")
         for para in sec.get("paragraphs", []):
-            # 允许段落内直接包含合法 \cite{...} / \ref{...}，其余做转义
             if "\\cite{" in para or "\\ref{" in para or "$" in para:
                 sections_tex.append(para + "\n")
             else:
@@ -180,21 +214,60 @@ def generate_latex_project(
 
     cite_block = ""
     if bib_keys:
-        cite_block = "\\nocite{*}\n\\bibliographystyle{plain}\n\\bibliography{references}\n"
+        bib_style = "IEEEtran" if tpl == "ieee" else "plain"
+        cite_block = f"\\nocite{{*}}\n\\bibliographystyle{{{bib_style}}}\n\\bibliography{{references}}\n"
 
-    doc_lines = [
-        preamble,
-        f"\\title{{{title}}}",
-        f"\\author{{{authors_tex}" + (f" \\\\ \\small {affil}" if affil and tpl != "acm" else "") + "}",
-        f"\\date{{{date_str}}}" if tpl != "acm" else "",
-        "",
-        "\\begin{document}",
-        "\\maketitle",
-    ]
-    if abstract:
-        doc_lines.extend(["\\begin{abstract}", abstract, "\\end{abstract}"])
-    if keywords and tpl == "cn-article":
-        doc_lines.append(f"\\noindent\\textbf{{关键词：}}{keywords}\\par\\medskip")
+    doc_lines: list[str] = [preamble]
+    if tpl == "cn-thesis":
+        thesis_authors = "、".join(_esc_tex(a) for a in authors_list) if authors_list else "Author"
+        doc_lines.extend([
+            "\\begin{document}",
+            "\\begin{titlepage}",
+            "  \\centering",
+            "  \\vspace*{2.6cm}",
+            f"  {{\\Huge\\bfseries\\color{{yfInk}} {title} \\par}}",
+            f"  \\vspace{{0.6cm}}{{\\Large\\color{{yfMuted}} {subtitle} \\par}}" if subtitle else "",
+            "  \\vspace{2.4cm}",
+            f"  {{\\large 作者：{thesis_authors} \\par}}",
+            f"  \\vspace{{0.4cm}}{{\\large 单位：{affil} \\par}}" if affil else "",
+            f"  \\vspace{{0.4cm}}{{\\large 日期：{date_str} \\par}}",
+            "  \\vfill",
+            "\\end{titlepage}",
+            "\\pagenumbering{Roman}",
+        ])
+        if abstract:
+            doc_lines.extend([
+                "\\section*{摘\\quad 要}",
+                abstract,
+                f"\\par\\medskip\\noindent\\textbf{{关键词：}}{keywords}\\par" if keywords else "",
+                "\\clearpage",
+            ])
+        if abstract_en:
+            doc_lines.extend([
+                "\\section*{Abstract}",
+                abstract_en,
+                f"\\par\\medskip\\noindent\\textbf{{Keywords: }}{keywords_en}\\par" if keywords_en else "",
+                "\\clearpage",
+            ])
+        doc_lines.extend([
+            "\\tableofcontents",
+            "\\clearpage",
+            "\\pagenumbering{arabic}",
+        ])
+    else:
+        doc_lines.extend([
+            f"\\title{{{title}}}",
+            f"\\author{{{authors_tex}" + (f" \\\\ \\small {affil}" if affil else "") + "}",
+            f"\\date{{{date_str}}}",
+            "",
+            "\\begin{document}",
+            "\\maketitle",
+        ])
+        if abstract:
+            doc_lines.extend(["\\begin{abstract}", abstract, "\\end{abstract}"])
+        if keywords and tpl == "cn-article":
+            doc_lines.append(f"\\noindent\\textbf{{关键词：}}{keywords}\\par\\medskip")
+
     doc_lines.append("\n".join(sections_tex))
     if cite_block:
         doc_lines.append(cite_block)
@@ -220,9 +293,7 @@ def lint_latex(tex_path: Path) -> dict[str, Any]:
     issues: list[dict[str, Any]] = []
     warnings: list[dict[str, Any]] = []
 
-    # 剥离注释（保留 \%）
     clean_lines = [re.sub(r"(?<!\\)%.*$", "", line) for line in text.splitlines()]
-    clean = "\n".join(clean_lines)
 
     # 1. 花括号平衡
     depth = 0
@@ -290,6 +361,35 @@ def lint_latex(tex_path: Path) -> dict[str, Any]:
     return {"ok": len(issues) == 0, "issues": issues, "warnings": warnings}
 
 
+def parse_tex_log(log_text: str) -> dict[str, Any]:
+    """解析 Tectonic / XeLaTeX 编译日志，提取 Overfull hbox、未定义引用与编译错误。"""
+    overfull: list[dict[str, Any]] = []
+    undef_refs: list[str] = []
+    undef_cites: list[str] = []
+    errors: list[str] = []
+
+    for m in re.finditer(r"Overfull \\hbox \(([\d.]+pt) too wide\).*?(?:lines?\s+(\d+(?:--\d+)?))?", log_text):
+        overfull.append({"overflow": m.group(1), "lines": m.group(2) or ""})
+    for m in re.finditer(r"Reference `([^']+)' on page \S+ undefined", log_text):
+        if m.group(1) not in undef_refs:
+            undef_refs.append(m.group(1))
+    for m in re.finditer(r"Citation `([^']+)' on page \S+ undefined", log_text):
+        if m.group(1) not in undef_cites:
+            undef_cites.append(m.group(1))
+    for line in log_text.splitlines():
+        s = line.strip()
+        if s.startswith("!") or s.startswith("error:"):
+            errors.append(s)
+
+    return {
+        "overfull_hbox": overfull,
+        "undefined_refs": undef_refs,
+        "undefined_cites": undef_cites,
+        "errors": errors,
+        "clean": not errors and not undef_refs and not undef_cites,
+    }
+
+
 def detect_tex_engine(project_dir: Path | None = None) -> tuple[str | None, str | None]:
     """按优先级探测本机或项目运行时中的 LaTeX 编译器（tectonic / xelatex / lualatex / pdflatex）。"""
     env_bin = os.environ.get("TECTONIC_BIN")
@@ -333,7 +433,7 @@ def compile_latex(
     fallback_pdf: bool = False,
     out_pdf: Path | None = None,
 ) -> dict[str, Any]:
-    """双引擎编译：优先调用本机/运行时 Tectonic 或 XeLaTeX 真编译；缺失编译器且开启 --fallback-pdf 时以同色板 HTML/Playwright 输出出版 PDF。"""
+    """双引擎编译：优先调用本机/运行时 Tectonic 或 XeLaTeX 真编译并解析编译日志；缺失编译器且开启 --fallback-pdf 时以同色板 HTML/Playwright 输出出版 PDF。"""
     lint = lint_latex(tex_path)
     if not lint["ok"]:
         return {"ok": False, "engine": "lint-blocked", "lint": lint}
@@ -345,7 +445,7 @@ def compile_latex(
         tex_env = _build_tex_env()
         if engine == "tectonic":
             proc = subprocess.run(
-                [exe, str(tex_path.name), "--outdir", str(target_pdf.parent)],
+                [exe, "--keep-logs", str(tex_path.name), "--outdir", str(target_pdf.parent)],
                 cwd=cwd, env=tex_env, capture_output=True, text=True, encoding="utf-8", errors="replace",
             )
         else:
@@ -353,9 +453,26 @@ def compile_latex(
                 [exe, "-interaction=nonstopmode", "-halt-on-error", str(tex_path.name)],
                 cwd=cwd, env=tex_env, capture_output=True, text=True, encoding="utf-8", errors="replace",
             )
+        log_file = target_pdf.with_suffix(".log")
+        raw_log = log_file.read_text(encoding="utf-8", errors="replace") if log_file.is_file() else ""
+        diag = parse_tex_log(raw_log + "\n" + (proc.stdout or "") + "\n" + (proc.stderr or ""))
         if proc.returncode != 0:
-            return {"ok": False, "engine": engine, "returncode": proc.returncode, "stdout": proc.stdout[-1500:], "stderr": proc.stderr[-1500:], "lint": lint}
-        return {"ok": target_pdf.is_file(), "engine": engine, "output": str(target_pdf), "lint": lint}
+            return {
+                "ok": False,
+                "engine": engine,
+                "returncode": proc.returncode,
+                "log_diagnostics": diag,
+                "stdout": proc.stdout[-1500:],
+                "stderr": proc.stderr[-1500:],
+                "lint": lint,
+            }
+        return {
+            "ok": target_pdf.is_file(),
+            "engine": engine,
+            "output": str(target_pdf),
+            "log_diagnostics": diag,
+            "lint": lint,
+        }
 
     if fallback_pdf and spec_path and spec_path.is_file():
         from pdf_builder import build_paper_pdf
@@ -379,7 +496,7 @@ def compile_latex(
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="yf-design LaTeX 论文生成、静态校验与双引擎编译工具")
+    parser = argparse.ArgumentParser(description="yf-design LaTeX 论文生成、静态校验、日志诊断与双引擎编译工具")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     p_gen = sub.add_parser("generate", help="由论文 JSON 生成 main.tex / references.bib / yf-colors.tex")
@@ -391,7 +508,7 @@ def main(argv: list[str] | None = None) -> int:
     p_lint = sub.add_parser("lint", help="对已有 .tex 文件执行语法/引用/图路径/三线表静态校验")
     p_lint.add_argument("tex", type=Path)
 
-    p_build = sub.add_parser("build", help="双引擎编译 .tex（优先真编译，支持 --fallback-pdf）")
+    p_build = sub.add_parser("build", help="双引擎编译 .tex（优先真编译并诊断日志，支持 --fallback-pdf）")
     p_build.add_argument("tex", type=Path)
     p_build.add_argument("--spec", type=Path, help="配合 --fallback-pdf 使用的原论文 JSON")
     p_build.add_argument("--fallback-pdf", action="store_true")

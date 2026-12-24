@@ -1,4 +1,4 @@
-"""网页与应用 UI 静态审美、配色与无障碍门禁审计工具（融合 yf-aesthetic v1.4.0）。"""
+"""网页与应用 UI 静态源码 + Playwright 真渲染态双层审美与无障碍门禁审计工具（融合 yf-aesthetic v1.4.0）。"""
 from __future__ import annotations
 
 import argparse
@@ -14,7 +14,6 @@ if str(SCRIPT_DIR) not in sys.path:
 
 from palette import (
     AI_PURPLE_BLUE_HEXES,
-    TAILWIND_BANNED_HEXES,
     _parse_hex,
     contrast_ratio,
     detect_tailwind_hexes,
@@ -30,7 +29,6 @@ OUTLINE_NONE_RE = re.compile(r"outline\s*:\s*(none|0)\b", re.IGNORECASE)
 FOCUS_VISIBLE_RE = re.compile(r":focus-visible\b")
 REDUCED_MOTION_RE = re.compile(r"prefers-reduced-motion\b")
 ANIMATION_RE = re.compile(r"\b(animation|transition)\s*:", re.IGNORECASE)
-TABULAR_NUMS_RE = re.compile(r"tabular-nums\b")
 COLOR_SCHEME_RE = re.compile(r"color-scheme\s*:", re.IGNORECASE)
 DARK_MEDIA_RE = re.compile(r"prefers-color-scheme\s*:\s*dark|data-theme\s*=\s*['\"]dark['\"]|\.dark\b", re.IGNORECASE)
 BODY_FONT_SIZE_RE = re.compile(r"(?:body|html)\s*\{[^}]*font-size\s*:\s*(\d+(?:\.\d+)?)px", re.IGNORECASE | re.DOTALL)
@@ -55,7 +53,6 @@ def audit_file(path: Path) -> list[dict[str, Any]]:
     findings: list[dict[str, Any]] = []
     rel = str(path)
 
-    # 1. Tailwind 默认原值 & AI 紫蓝默认配色（规则 08/09/10 + 反 AI 味）
     raw_hexes = [_normalize_hex(m.group(1)) for m in HEX_RE.finditer(text)]
     tw_hits = detect_tailwind_hexes(raw_hexes)
     if len(tw_hits) >= 3:
@@ -83,7 +80,6 @@ def audit_file(path: Path) -> list[dict[str, Any]]:
             "retest": "复核主视觉与按钮色值，确保无默认紫蓝渐变。",
         })
 
-    # 2. 正文字号下限 ≥16px（规则 03）
     for m in BODY_FONT_SIZE_RE.finditer(text):
         px = float(m.group(1))
         if px < 16.0:
@@ -97,7 +93,6 @@ def audit_file(path: Path) -> list[dict[str, Any]]:
                 "retest": "检查计算样式 font-size >= 16px 且 200% 放大无截断。",
             })
 
-    # 3. 焦点轮廓与无障碍交互（规则 13）
     if OUTLINE_NONE_RE.search(text) and not FOCUS_VISIBLE_RE.search(text):
         m = OUTLINE_NONE_RE.search(text)
         findings.append({
@@ -110,7 +105,6 @@ def audit_file(path: Path) -> list[dict[str, Any]]:
             "retest": "用 Tab / Shift+Tab 走查所有交互控件，确认焦点清晰且无遮挡。",
         })
 
-    # 4. 动效尊重 prefers-reduced-motion（规则 16）
     if ANIMATION_RE.search(text) and not REDUCED_MOTION_RE.search(text):
         m = ANIMATION_RE.search(text)
         findings.append({
@@ -123,7 +117,6 @@ def audit_file(path: Path) -> list[dict[str, Any]]:
             "retest": "在系统或 DevTools 启用减少动态效果后复测页面交互。",
         })
 
-    # 5. 深色模式与 color-scheme（规则 12）
     if DARK_MEDIA_RE.search(text) and not COLOR_SCHEME_RE.search(text):
         m = DARK_MEDIA_RE.search(text)
         findings.append({
@@ -136,7 +129,6 @@ def audit_file(path: Path) -> list[dict[str, Any]]:
             "retest": "切换深浅模式核对原生输入框、滚动条、边框与焦点对比度。",
         })
 
-    # 6. 触控区过小预警（规则 13：<24px）
     for m in SMALL_TARGET_RE.finditer(text):
         px = float(m.group(1))
         if 0 < px < 24.0:
@@ -150,7 +142,6 @@ def audit_file(path: Path) -> list[dict[str, Any]]:
                 "retest": "在 320px 窄屏与触控设备上复测点击热区。",
             })
 
-    # 7. 反 AI 味：模板假名 / Emoji 堆砌
     cliche_m = CLICHE_NAME_RE.search(text)
     if cliche_m:
         findings.append({
@@ -174,7 +165,6 @@ def audit_file(path: Path) -> list[dict[str, Any]]:
             "retest": "核对界面信息层级，确认无冗余装饰符号。",
         })
 
-    # 8. 内联前背景色对 WCAG 精确核查（规则 14，不舍入）
     block_re = re.compile(r"\{([^{}]+)\}")
     for bm in block_re.finditer(text):
         body = bm.group(1)
@@ -191,10 +181,192 @@ def audit_file(path: Path) -> list[dict[str, Any]]:
                     "location": f"{rel}:{_line_of_offset(text, bm.start())}",
                     "evidence": f"前景 {fg_hex} / 背景 {bg_hex} 实测对比度 {ratio:.2f}:1（普通文字门槛 ≥4.5:1，大字/控件 ≥3:1，不舍入）",
                     "fix": "拉大前景与背景 OKLCH 明度差，使普通文字 ≥4.5:1、大字及控件 ≥3:1。",
-                    "retest": "用 palette.py 或渲染态工具复测合成背景后的精确对比度。",
+                    "retest": "用 palette.py 或 --render 真浏览器复测合成背景后的精确对比度。",
                 })
 
     return findings
+
+
+def audit_rendered_html(html_path: Path, *, out_dir: Path | None = None) -> dict[str, Any]:
+    """Playwright 真渲染态审计：实测 1440px/320px 重排溢出、200% 字体放大、合成背景 WCAG 对比度、24×24 触控区、Tab 焦点与灰度分层。"""
+    import aesthetic_audit
+    import poster
+
+    findings: list[dict[str, Any]] = []
+    screenshots: list[Path] = []
+    capture_dir = out_dir or (html_path.parent / f"{html_path.stem}_ui_audit")
+    capture_dir.mkdir(parents=True, exist_ok=True)
+    uri = html_path.resolve().as_uri()
+
+    dom_probe_js = r"""() => {
+      const parseRgba = (s) => {
+        const m = String(s || '').match(/rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)/);
+        if (!m) return [0, 0, 0, 0];
+        return [+m[1], +m[2], +m[3], m[4] === undefined ? 1 : parseFloat(m[4])];
+      };
+      const blend = (fg, bg) => {
+        const a = fg[3];
+        return [
+          Math.round(fg[0] * a + bg[0] * (1 - a)),
+          Math.round(fg[1] * a + bg[1] * (1 - a)),
+          Math.round(fg[2] * a + bg[2] * (1 - a)),
+          1
+        ];
+      };
+      const effBg = (el) => {
+        const chain = [];
+        for (let n = el; n; n = n.parentElement) chain.push(parseRgba(getComputedStyle(n).backgroundColor));
+        let acc = [255, 255, 255, 1];
+        for (let i = chain.length - 1; i >= 0; i--) {
+          if (chain[i][3] > 0) acc = blend(chain[i], acc);
+        }
+        return acc;
+      };
+      const lum = ([r, g, b]) => {
+        const lin = (c) => { const v = c / 255; return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); };
+        return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+      };
+      const cr = (c1, c2) => {
+        const l1 = lum(c1), l2 = lum(c2);
+        return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+      };
+
+      const overflowX = document.documentElement.scrollWidth - document.documentElement.clientWidth;
+      const contrastFails = [];
+      const smallTargets = [];
+      for (const el of document.querySelectorAll('h1,h2,h3,h4,p,a,button,label,li,td,th,span')) {
+        const rect = el.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) continue;
+        const st = getComputedStyle(el);
+        if (st.visibility === 'hidden' || parseFloat(st.opacity) === 0) continue;
+        const txt = (el.innerText || '').trim();
+        if (txt && el.children.length === 0) {
+          const bg = effBg(el);
+          const fgRaw = parseRgba(st.color);
+          const fg = blend([fgRaw[0], fgRaw[1], fgRaw[2], fgRaw[3] * parseFloat(st.opacity)], bg);
+          const ratio = cr(fg, bg);
+          const fs = parseFloat(st.fontSize) || 16;
+          const bold = (parseInt(st.fontWeight, 10) || 400) >= 700;
+          const isLarge = fs >= 24 || (bold && fs >= 18.66);
+          const threshold = isLarge ? 3.0 : 4.5;
+          if (ratio < threshold) {
+            contrastFails.push({
+              tag: el.tagName.toLowerCase(),
+              text: txt.slice(0, 28),
+              ratio: Number(ratio.toFixed(2)),
+              threshold,
+              fg: `rgb(${fg[0]},${fg[1]},${fg[2]})`,
+              bg: `rgb(${bg[0]},${bg[1]},${bg[2]})`
+            });
+          }
+        }
+      }
+      for (const el of document.querySelectorAll('button, a[href], input:not([type=hidden]), select, textarea, [role=button]')) {
+        const rect = el.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) continue;
+        const st = getComputedStyle(el);
+        const isInlineLink = el.tagName === 'A' && st.display === 'inline';
+        if (!isInlineLink && (rect.width < 24 || rect.height < 24)) {
+          smallTargets.push({
+            tag: el.tagName.toLowerCase(),
+            text: (el.innerText || el.getAttribute('aria-label') || '').trim().slice(0, 20),
+            w: Math.round(rect.width),
+            h: Math.round(rect.height)
+          });
+        }
+      }
+      return { overflowX, contrastFails: contrastFails.slice(0, 12), smallTargets: smallTargets.slice(0, 12) };
+    }"""
+
+    metrics: dict[str, Any] = {}
+    with poster.open_browser() as browser:
+        for vp_name, vp in (("desktop-1440", {"width": 1440, "height": 900}), ("narrow-320", {"width": 320, "height": 640})):
+            page = browser.new_page(viewport=vp, offline=True)
+            try:
+                page.goto(uri, wait_until="load")
+                page.evaluate("document.fonts ? document.fonts.ready : Promise.resolve()")
+                res = page.evaluate(dom_probe_js)
+                metrics[vp_name] = res
+                shot = capture_dir / f"{vp_name}.png"
+                page.screenshot(path=str(shot), full_page=True)
+                screenshots.append(shot)
+
+                if res["overflowX"] > 2:
+                    findings.append({
+                        "rule": "16",
+                        "code": "horizontal-overflow",
+                        "severity": "error",
+                        "location": f"{html_path.name}@{vp_name}",
+                        "evidence": f"{vp_name} 视口出现横向溢出 +{res['overflowX']}px",
+                        "fix": "检查固定宽度容器与长串文本，补齐 max-width:100% 与 overflow-wrap:anywhere。",
+                        "retest": f"在 {vp['width']}px 视口复测 scrollWidth <= clientWidth。",
+                    })
+                if vp_name == "desktop-1440":
+                    for item in res["contrastFails"]:
+                        findings.append({
+                            "rule": "14",
+                            "code": "rendered-low-contrast",
+                            "severity": "error",
+                            "location": f"{html_path.name}<{item['tag']}>",
+                            "evidence": f"实测「{item['text']}」前景 {item['fg']} / 合成背景 {item['bg']} 对比度 {item['ratio']}:1 < {item['threshold']}:1",
+                            "fix": "提升该文本与实际背景的明度差（不舍入判定）。",
+                            "retest": "重新运行 ui_audit.py --render 确认对比度达标。",
+                        })
+                    for tgt in res["smallTargets"]:
+                        findings.append({
+                            "rule": "13",
+                            "code": "rendered-small-target",
+                            "severity": "warn",
+                            "location": f"{html_path.name}<{tgt['tag']}>",
+                            "evidence": f"交互控件「{tgt['text']}」实测尺寸 {tgt['w']}×{tgt['h']} CSS px < 24×24",
+                            "fix": "扩大控件点击区至 ≥24×24 CSS px 或核查间距例外。",
+                            "retest": "复测控件 getBoundingClientRect() 宽高 ≥24px。",
+                        })
+                    # 200% 字体缩放重排检查（规则 16）
+                    page.evaluate("document.documentElement.style.fontSize = '200%'")
+                    zoom_overflow = page.evaluate("document.documentElement.scrollWidth - document.documentElement.clientWidth")
+                    metrics["zoom_200_overflow_x"] = zoom_overflow
+                    if zoom_overflow > 4:
+                        findings.append({
+                            "rule": "16",
+                            "code": "zoom-200-overflow",
+                            "severity": "warn",
+                            "location": f"{html_path.name}@zoom200",
+                            "evidence": f"文字放大 200% 后出现横向溢出 +{zoom_overflow}px",
+                            "fix": "放宽固定高度/宽度容器，数字/短标签优先扩栏或堆叠。",
+                            "retest": "在 200% 字体放大下复测无截断无横向滚动条。",
+                        })
+                    # 键盘 Tab 焦点可达性检查（规则 13）
+                    page.evaluate("document.documentElement.style.fontSize = ''")
+                    has_interactive = page.evaluate("document.querySelectorAll('button,a[href],input,select,textarea').length > 0")
+                    if has_interactive:
+                        page.keyboard.press("Tab")
+                        focused_tag = page.evaluate("document.activeElement ? document.activeElement.tagName.toLowerCase() : 'none'")
+                        metrics["first_tab_focus"] = focused_tag
+                        if focused_tag in ("body", "html", "none"):
+                            findings.append({
+                                "rule": "13",
+                                "code": "keyboard-tab-unreachable",
+                                "severity": "error",
+                                "location": f"{html_path.name}@keyboard",
+                                "evidence": "页面存在交互控件但首次 Tab 未落入任何可聚焦元素",
+                                "fix": "改用原生 button/a/input 或修正 tabindex 与焦点顺序。",
+                                "retest": "按 Tab/Shift+Tab 验证所有交互项可依次聚焦。",
+                            })
+            finally:
+                page.close()
+
+    visual = aesthetic_audit.audit_targets(screenshots, out_sheet=capture_dir / "overview-aesthetic.png")
+    errors = [f for f in findings if f["severity"] == "error"]
+    return {
+        "ok": len(errors) == 0,
+        "target": str(html_path),
+        "error_count": len(errors),
+        "warning_count": len(findings) - len(errors),
+        "findings": findings,
+        "metrics": metrics,
+        "visual_audit": visual,
+    }
 
 
 def collect_targets(paths: list[Path]) -> list[Path]:
@@ -224,13 +396,15 @@ def audit_paths(paths: list[Path]) -> dict[str, Any]:
         "warning_count": len(warns),
         "ok": len(errors) == 0,
         "findings": findings,
-        "notes": "静态源码核查不替代渲染态验证；透明度合成、渐变背景、320px 重排、200% 放大与焦点陷阱须结合浏览器实测（待实测项请另行确认）。",
+        "notes": "静态源码核查已执行；如需覆盖透明合成背景、320px 重排、200% 放大与 Tab 焦点，请附加 --render 对 HTML 执行真浏览器实测。",
     }
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="yf-design UI 审美、配色与无障碍静态门禁审计（yf-aesthetic 规则引擎）")
+    parser = argparse.ArgumentParser(description="yf-design UI 审美、配色与无障碍双层门禁审计（静态源码 + Playwright 渲染态）")
     parser.add_argument("targets", nargs="+", type=Path, help="要审计的 HTML/CSS/JS/TS/Vue 文件或目录")
+    parser.add_argument("--render", action="store_true", help="对 HTML 目标启动 Playwright 执行 1440px/320px/200%缩放/WCAG/Tab 焦点真渲染实测")
+    parser.add_argument("--out-dir", type=Path, help="配合 --render 指定截图与灰度对照图输出目录")
     parser.add_argument("--strict", action="store_true", help="出现 error 或 warn 时返回非零退出码")
     parser.add_argument("--json", action="store_true", help="以 JSON 格式输出审计报告")
     args = parser.parse_args(argv)
@@ -240,13 +414,24 @@ def main(argv: list[str] | None = None) -> int:
         parser.exit(1, f"路径不存在：{', '.join(missing)}\n")
 
     report = audit_paths(args.targets)
+    if args.render:
+        rendered: list[dict[str, Any]] = []
+        for t in args.targets:
+            if t.is_file() and t.suffix.lower() in (".html", ".htm"):
+                r = audit_rendered_html(t, out_dir=args.out_dir)
+                rendered.append(r)
+                report["error_count"] += r["error_count"]
+                report["warning_count"] += r["warning_count"]
+                report["findings"].extend(r["findings"])
+        report["rendered"] = rendered
+        report["ok"] = report["error_count"] == 0
+
     if args.json:
         print(json.dumps(report, ensure_ascii=False, indent=2))
     else:
         print(f"已扫描 {report['files_scanned']} 个文件 | 错误 {report['error_count']} | 预警 {report['warning_count']}")
         for item in report["findings"]:
             print(f"[{item['severity'].upper()}][规则 {item['rule']}] {item['location']} — {item['evidence']} | 改法：{item['fix']}")
-        print(report["notes"])
 
     if report["error_count"] > 0 or (args.strict and report["warning_count"] > 0):
         return 1

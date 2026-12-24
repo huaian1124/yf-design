@@ -1,40 +1,25 @@
-# LaTeX 论文排版、静态校验与双引擎编译规范
+# LaTeX 论文排版、静态校验、日志诊断与双引擎编译规范（v3.3.0）
 
-## 支持模板与统一样式
+## 5 套内置零 Tailwind OKLCH 模板（全兼容 Tectonic）
 
-| 模板名 | 适用场景 | 底层宏包 |
+| 模板名 | 适用场景 | 特性说明 |
 | --- | --- | --- |
-| `cn-article` | 中文期刊/课程/毕业论文 | `ctexart`、`geometry`、`booktabs`、`amsmath`、`hyperref`、`yf-colors.tex` |
-| `ieee` | IEEE 双栏会议/期刊 | `IEEEtran`、`booktabs`、`amsmath`、`hyperref`、`yf-colors.tex` |
-| `acm` | ACM SIGCONF 双栏会议 | `acmart`、`booktabs`、`yf-colors.tex` |
-| `arxiv` | 英文预印本/单栏技术报告 | `article`、`geometry`、`booktabs`、`amsmath`、`hyperref`、`yf-colors.tex` |
+| `cn-article` | 中文期刊/课程论文 | `ctexart`、A4、`booktabs`、`amsmath`、`hyperref`、`yf-colors.tex` |
+| `cn-thesis` | 中文毕业/学位论文 | 独立封面页、罗马页码中英双摘要、自动目录、`fancyhdr` 页眉、1.5 倍行距 |
+| `ieee` | IEEE 双栏会议/期刊 | `IEEEtran` 双栏 + `IEEEtran` 参考文献样式，含中文时自动注入 `ctex` |
+| `acm` | ACM 风格双栏会议 | Letter 紧凑双栏几何、`booktabs`、含中文时自动注入 `ctex` |
+| `arxiv` | 英文/中英预印本与技术报告 | `article` 单栏、`geometry`、`booktabs`、`yf-colors.tex` |
 
-所有模板自动生成并 `\input{yf-colors.tex}`，使超链接、章节重点色与配套科研图表、海报、DOCX 保持同一套零 Tailwind OKLCH 色板。
+## 静态门禁 + TeX 编译日志诊断
 
-## 静态门禁（Lint）
+1. **静态 Linter（`lint`）**：拦截花括号失衡、`\begin`/`\end` 错配、`.bib` 未定义 `\cite`、缺失 `\includegraphics` 文件、占位符残留，预警表格竖线 `|`。
+2. **日志诊断（`log_diagnostics`）**：调用 Tectonic `--keep-logs` / XeLaTeX 真编译后自动解析 `.log`，结构化汇报 `Overfull \hbox`（溢出 pt 与行号）、未解析引用 `undefined_refs` / `undefined_cites` 与致命错误。
+3. **双引擎策略**：自动探测 `TECTONIC_BIN` → `.yf-design-runtime/bin/tectonic` → PATH(`tectonic`/`xelatex`/`lualatex`/`pdflatex`) → `D:\Tectonic\tectonic.exe`，自动透传 Windows 系统代理与 `D:\Tectonic\cache`；无 TeX 编译器时可传 `--fallback-pdf --spec paper.json` 以同色板 HTML/Playwright 输出 PDF 并如实标明引擎名。
 
-`latex_builder.py lint` 强制检查：
-1. **花括号与环境成对**：拦截未闭合 `{}` 与 `\begin{...}`/`\end{...}` 错配。
-2. **参考文献键完整性**：核对所有 `\cite{key}` 是否在同目录 `.bib` 中存在对应条目。
-3. **插图路径存在性**：检查 `\includegraphics{...}` 所指文件（含 `.png`/`.pdf`/`.jpg`/`.eps` 隐式扩展名）是否真实存在。
-4. **学术三线表规范**：预警 `tabular` 中出现竖线 `|`，强制推荐使用 `booktabs`（`\toprule`/`\midrule`/`\bottomrule`）。
-5. **反占位符残留**：拦截 `TODO`/`TBD`/`Lorem ipsum`/`Sarah Chen`/`Acme Corp`。
-
-## 双引擎编译策略
-
-1. **优先真实 TeX 编译**：自动检测项目 `.yf-design-runtime/bin/tectonic` 或系统 PATH 中的 `tectonic`、`xelatex`、`lualatex`、`pdflatex`，存在时直接执行真编译。
-2. **按需一键安装轻量 Tectonic**：若本机无 TeX 发行版，可运行 `setup_runtime.py --mode latex` 自动下载轻量单文件 Tectonic 编译器（无需安装数 GB TeX Live）。
-3. **同色板 HTML/Playwright 出版 PDF 兜底**：未装 TeX 且需立即交付审阅 PDF 时，传 `--fallback-pdf --spec paper.json`，由 `pdf_builder.py` 使用同一份 JSON 与 OKLCH 色板渲染出版级 PDF，并在报告中明确标注 `"engine": "html-fallback-pdf"`（绝不伪报 TeX 编译成功）。
-
-## 命令示例
+## 常用命令
 
 ```powershell
-# 1. 由论文 JSON 生成完整 LaTeX 工程（main.tex + references.bib + yf-colors.tex）并自动 Lint
-python -X utf8 "<技能目录>/scripts/latex_builder.py" generate paper.json --out-dir dist/latex --template cn-article --palette academic-paper
-
-# 2. 对已有 .tex 单独跑静态校验
-python -X utf8 "<技能目录>/scripts/latex_builder.py" lint dist/latex/main.tex
-
-# 3. 双引擎编译（有 Tectonic/XeLaTeX 真编译；缺失时开启 --fallback-pdf 输出同色板 PDF）
-python -X utf8 "<技能目录>/scripts/latex_builder.py" build dist/latex/main.tex --spec paper.json --fallback-pdf --out dist/latex/main.pdf
+python -X utf8 "<技能目录>/scripts/latex_builder.py" generate paper.json --out-dir dist/tex --template cn-thesis --palette academic-paper
+python -X utf8 "<技能目录>/scripts/latex_builder.py" lint dist/tex/main.tex
+python -X utf8 "<技能目录>/scripts/latex_builder.py" build dist/tex/main.tex --spec paper.json --fallback-pdf --out dist/tex/main.pdf
 ```

@@ -1,10 +1,15 @@
-"""学术论文与专业报告 DOCX 排版构建与质量审计引擎（python-docx + 中英双字体 XML 绑定 + 三线表 + 公式编号 + 页眉页码）。"""
+"""学术论文与专业报告 DOCX 排版构建与质量审计引擎（原生 OMML 公式 + 中英双字体 XML 绑定 + 三线表 + 模板套用/修订 + LibreOffice 视觉审计）。"""
 from __future__ import annotations
 
 import argparse
+from datetime import datetime, timezone
 import json
 import re
+import shutil
+import subprocess
 import sys
+import tempfile
+import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +18,9 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from palette import ALL_PALETTES, _parse_hex, resolve_theme
+
+OMML_NS = "http://schemas.openxmlformats.org/officeDocument/2006/math"
+W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 
 
 def _rgb_tuple(hex_str: str) -> tuple[int, int, int]:
@@ -116,6 +124,45 @@ def _set_cell_shading(cell, fill_hex: str) -> None:
     tcPr.append(shd)
 
 
+def _latex_to_omml_element(expr: str):
+    """将 LaTeX 公式优先通过 Pandoc 转为 Word 原生可编辑 <m:oMath> 节点；缺失 Pandoc 时回退纯 Python OMML。"""
+    from lxml import etree
+
+    pandoc_exe = shutil.which("pandoc")
+    if pandoc_exe:
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                out_docx = Path(td) / "eq.docx"
+                clean_expr = expr.strip().strip("$")
+                proc = subprocess.run(
+                    [pandoc_exe, "-f", "markdown", "-t", "docx", "-o", str(out_docx)],
+                    input=f"$${clean_expr}$$\n",
+                    text=True,
+                    encoding="utf-8",
+                    capture_output=True,
+                    timeout=15,
+                )
+                if proc.returncode == 0 and out_docx.is_file():
+                    with zipfile.ZipFile(out_docx, "r") as zf:
+                        root = etree.fromstring(zf.read("word/document.xml"))
+                    omath = root.find(f".//{{{OMML_NS}}}oMath")
+                    if omath is not None:
+                        return omath
+        except Exception:
+            pass
+
+    # 纯 Python 兜底：构造标准 <m:oMath><m:r><m:t>...</m:t></m:r></m:oMath>
+    omath = etree.Element(f"{{{OMML_NS}}}oMath", nsmap={"m": OMML_NS, "w": W_NS})
+    m_r = etree.SubElement(omath, f"{{{OMML_NS}}}r")
+    w_rpr = etree.SubElement(m_r, f"{{{W_NS}}}rPr")
+    r_fonts = etree.SubElement(w_rpr, f"{{{W_NS}}}rFonts")
+    r_fonts.set(f"{{{W_NS}}}ascii", "Cambria Math")
+    r_fonts.set(f"{{{W_NS}}}hAnsi", "Cambria Math")
+    m_t = etree.SubElement(m_r, f"{{{OMML_NS}}}t")
+    m_t.text = expr.strip().strip("$")
+    return omath
+
+
 def _add_booktabs_table(
     doc,
     headers: list[str],
@@ -131,7 +178,6 @@ def _add_booktabs_table(
     from docx.enum.table import WD_TABLE_ALIGNMENT
     from docx.enum.text import WD_ALIGN_PARAGRAPH
     from docx.oxml import OxmlElement
-    from docx.oxml.ns import qn
     from docx.shared import Pt, RGBColor
 
     if caption:
@@ -154,7 +200,7 @@ def _add_booktabs_table(
     mid_rule = {"val": "single", "sz": 6, "color": _hex6(accent_hex)}
     bot_rule = {"val": "single", "sz": 12, "color": _hex6(accent_hex)}
 
-    # 表头行重复跨页
+    # 表头行跨页重复
     trPr = table.rows[0]._tr.get_or_add_trPr()
     trPr.append(OxmlElement("w:tblHeader"))
 
@@ -193,7 +239,7 @@ def _add_booktabs_table(
 
 
 def _add_equation_block(doc, expr: str, number: str, *, body_en: str = "Times New Roman") -> None:
-    """使用无边框两列表格实现居中公式 + 右对齐编号（学术论文标准排法）。"""
+    """使用无边框两列表格实现「居中原生可编辑 OMML 公式 + 右对齐编号」。"""
     from docx.enum.table import WD_TABLE_ALIGNMENT
     from docx.enum.text import WD_ALIGN_PARAGRAPH
     from docx.shared import Inches, Pt
@@ -208,10 +254,7 @@ def _add_equation_block(doc, expr: str, number: str, *, body_en: str = "Times Ne
         _set_cell_margins(cell, top=40, bottom=40, left=40, right=40)
     p1 = c_eq.paragraphs[0]
     p1.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    r1 = p1.add_run(expr)
-    r1.italic = True
-    r1.font.size = Pt(11)
-    _bind_east_asia_font(r1, body_en, "Cambria Math")
+    p1._p.append(_latex_to_omml_element(expr))
     p2 = c_num.paragraphs[0]
     p2.alignment = WD_ALIGN_PARAGRAPH.RIGHT
     r2 = p2.add_run(f"({number})" if not str(number).startswith("(") else str(number))
@@ -219,8 +262,170 @@ def _add_equation_block(doc, expr: str, number: str, *, body_en: str = "Times Ne
     _bind_east_asia_font(r2, body_en, body_en)
 
 
-def build_docx(spec: dict[str, Any], out_path: Path, *, palette_name: str | None = None, base_dir: Path | None = None) -> dict[str, Any]:
-    """根据结构化论文/报告 JSON 生成符合中文/国际出版规范的 .docx 文档并执行结构审计。"""
+def detect_libreoffice() -> str | None:
+    """探测本机 LibreOffice（soffice）可执行路径。"""
+    found = shutil.which("soffice") or shutil.which("libreoffice")
+    if found:
+        return found
+    for cand in (
+        Path("C:/Program Files/LibreOffice/program/soffice.exe"),
+        Path("C:/Program Files (x86)/LibreOffice/program/soffice.exe"),
+        Path("/Applications/LibreOffice.app/Contents/MacOS/soffice"),
+    ):
+        if cand.is_file():
+            return str(cand)
+    return None
+
+
+def convert_office_to_pdf(src_path: Path, out_dir: Path) -> Path:
+    """使用隔离 Profile 调用 LibreOffice 无头将 .docx/.xlsx 转为 .pdf 供视觉审计。"""
+    soffice = detect_libreoffice()
+    if not soffice:
+        raise RuntimeError("未检测到 LibreOffice (soffice)，无法执行 Office 转 PDF 视觉审计。")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory() as prof_dir:
+        prof_uri = Path(prof_dir).resolve().as_uri()
+        proc = subprocess.run(
+            [
+                soffice,
+                f"-env:UserInstallation={prof_uri}",
+                "--headless",
+                "--norestore",
+                "--convert-to", "pdf",
+                "--outdir", str(out_dir.resolve()),
+                str(src_path.resolve()),
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=90,
+        )
+        pdf_path = out_dir / f"{src_path.stem}.pdf"
+        if proc.returncode != 0 or not pdf_path.is_file():
+            raise RuntimeError(f"LibreOffice 转 PDF 失败 (rc={proc.returncode}): {proc.stderr or proc.stdout}")
+        return pdf_path
+
+
+def visual_audit_docx(docx_path: Path) -> dict[str, Any]:
+    """通过 LibreOffice → PDF → PyMuPDF 逐页 PNG + aesthetic_audit 灰度分层核验 DOCX 实际排版效果。"""
+    import aesthetic_audit
+    import pdf_builder
+
+    preview_dir = docx_path.parent / f"{docx_path.stem}_visual_audit"
+    pdf_path = convert_office_to_pdf(docx_path, preview_dir)
+    pdf_info = pdf_builder.inspect_pdf(pdf_path)
+    pngs = pdf_builder.pdf_to_images(pdf_path, preview_dir, dpi=140)
+    sheet = preview_dir / "overview-aesthetic.png"
+    audit = aesthetic_audit.audit_targets(pngs, out_sheet=sheet)
+    # 白底文字页尾页（如仅几行参考文献）墨色像素占比可 <1%，不套用海报 P01 阈值误杀；以无空白页且每页存在有效墨色为准。
+    has_ink_all_pages = all(
+        (item["zones"]["dark_pct"] + item["zones"]["mid_pct"]) > 0.05
+        for item in audit.get("items", [])
+    )
+    return {
+        "ok": pdf_info["ok"] and has_ink_all_pages,
+        "pdf": str(pdf_path),
+        "pages": pdf_info["pages"],
+        "preview_pages": [str(p) for p in pngs],
+        "compare_sheet": audit["compare_sheet"],
+        "pdf_issues": pdf_info["issues"],
+        "visual_audit": audit,
+    }
+
+
+def patch_docx_with_revision(
+    src_docx: Path,
+    out_docx: Path,
+    replacements: dict[str, str],
+    *,
+    author: str = "yf-design",
+) -> dict[str, Any]:
+    """在副本上以原生 OOXML 修订模式（w:del + w:ins）执行定向改稿，绝不覆盖原文件。"""
+    from lxml import etree
+
+    if src_docx.resolve() == out_docx.resolve():
+        raise ValueError("修订改稿须输出到新副本路径，严禁覆盖原文件。")
+    out_docx.parent.mkdir(parents=True, exist_ok=True)
+    now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    rev_id = 100
+    applied = 0
+
+    with zipfile.ZipFile(src_docx, "r") as zin, zipfile.ZipFile(out_docx, "w", zipfile.ZIP_DEFLATED) as zout:
+        for item in zin.infolist():
+            raw = zin.read(item.filename)
+            if item.filename == "word/document.xml":
+                root = etree.fromstring(raw)
+                for p in root.findall(f".//{{{W_NS}}}p"):
+                    for r in list(p.findall(f"{{{W_NS}}}r")):
+                        t = r.find(f"{{{W_NS}}}t")
+                        if t is None or not t.text:
+                            continue
+                        for old_txt, new_txt in replacements.items():
+                            if old_txt in t.text:
+                                idx = list(p).index(r)
+                                rpr = r.find(f"{{{W_NS}}}rPr")
+                                before, _, after = t.text.partition(old_txt)
+                                p.remove(r)
+                                insert_pos = idx
+                                if before:
+                                    rb = etree.Element(f"{{{W_NS}}}r")
+                                    if rpr is not None:
+                                        rb.append(etree.fromstring(etree.tostring(rpr)))
+                                    tb = etree.SubElement(rb, f"{{{W_NS}}}t")
+                                    tb.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
+                                    tb.text = before
+                                    p.insert(insert_pos, rb)
+                                    insert_pos += 1
+                                rev_id += 1
+                                w_del = etree.Element(f"{{{W_NS}}}del", {f"{{{W_NS}}}id": str(rev_id), f"{{{W_NS}}}author": author, f"{{{W_NS}}}date": now_iso})
+                                rd = etree.SubElement(w_del, f"{{{W_NS}}}r")
+                                if rpr is not None:
+                                    rd.append(etree.fromstring(etree.tostring(rpr)))
+                                dt = etree.SubElement(rd, f"{{{W_NS}}}delText")
+                                dt.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
+                                dt.text = old_txt
+                                p.insert(insert_pos, w_del)
+                                insert_pos += 1
+
+                                rev_id += 1
+                                w_ins = etree.Element(f"{{{W_NS}}}ins", {f"{{{W_NS}}}id": str(rev_id), f"{{{W_NS}}}author": author, f"{{{W_NS}}}date": now_iso})
+                                ri = etree.SubElement(w_ins, f"{{{W_NS}}}r")
+                                if rpr is not None:
+                                    ri.append(etree.fromstring(etree.tostring(rpr)))
+                                it = etree.SubElement(ri, f"{{{W_NS}}}t")
+                                it.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
+                                it.text = new_txt
+                                p.insert(insert_pos, w_ins)
+                                insert_pos += 1
+
+                                if after:
+                                    ra = etree.Element(f"{{{W_NS}}}r")
+                                    if rpr is not None:
+                                        ra.append(etree.fromstring(etree.tostring(rpr)))
+                                    ta = etree.SubElement(ra, f"{{{W_NS}}}t")
+                                    ta.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
+                                    ta.text = after
+                                    p.insert(insert_pos, ra)
+                                applied += 1
+                                break
+                raw = etree.tostring(root, xml_declaration=True, encoding="UTF-8", standalone=True)
+            zout.writestr(item, raw)
+
+    audit = inspect_docx(out_docx)
+    return {"ok": audit["ok"] and applied > 0, "output": str(out_docx), "revisions_applied": applied, "audit": audit}
+
+
+def build_docx(
+    spec: dict[str, Any],
+    out_path: Path,
+    *,
+    palette_name: str | None = None,
+    base_dir: Path | None = None,
+    template_docx: Path | None = None,
+    visual_audit: bool = False,
+) -> dict[str, Any]:
+    """根据结构化论文/报告 JSON 生成符合中文/国际出版规范的 .docx 文档并执行结构与可选视觉审计。"""
     from docx import Document
     from docx.enum.text import WD_ALIGN_PARAGRAPH
     from docx.shared import Cm, Inches, Pt, RGBColor
@@ -237,68 +442,73 @@ def build_docx(spec: dict[str, Any], out_path: Path, *, palette_name: str | None
     accent_rgb = RGBColor(*_rgb_tuple(theme["accent"]))
     muted_rgb = RGBColor(*_rgb_tuple(theme["semantic"]["text_secondary"]))
 
-    doc = Document()
-    sec = doc.sections[0]
-    page_size = str(spec.get("page_size", "a4")).lower()
-    if page_size == "letter":
-        sec.page_width = Inches(8.5)
-        sec.page_height = Inches(11.0)
+    using_template = template_docx is not None and template_docx.is_file()
+    doc = Document(str(template_docx)) if using_template else Document()
+    if using_template:
+        # 复用母版页面设置、页眉页脚与样式，但清空示例正文段落
+        for p in list(doc.paragraphs):
+            p._element.getparent().remove(p._element)
+        for t in list(doc.tables):
+            t._element.getparent().remove(t._element)
     else:
-        sec.page_width = Cm(21.0)
-        sec.page_height = Cm(29.7)
-    sec.top_margin = Cm(2.54)
-    sec.bottom_margin = Cm(2.54)
-    sec.left_margin = Cm(2.8)
-    sec.right_margin = Cm(2.8)
+        sec = doc.sections[0]
+        page_size = str(spec.get("page_size", "a4")).lower()
+        if page_size == "letter":
+            sec.page_width = Inches(8.5)
+            sec.page_height = Inches(11.0)
+        else:
+            sec.page_width = Cm(21.0)
+            sec.page_height = Cm(29.7)
+        sec.top_margin = Cm(2.54)
+        sec.bottom_margin = Cm(2.54)
+        sec.left_margin = Cm(2.8)
+        sec.right_margin = Cm(2.8)
 
-    # 基础正文样式
-    normal = doc.styles["Normal"]
-    normal.font.name = body_en
-    normal.font.size = Pt(10.5 if style_mode == "cn-paper" else 11)
-    normal.font.color.rgb = ink_rgb
-    normal.paragraph_format.line_spacing = 1.5
-    normal.paragraph_format.space_after = Pt(4)
-    _bind_east_asia_font(normal, body_en, body_cn)
+        normal = doc.styles["Normal"]
+        normal.font.name = body_en
+        normal.font.size = Pt(10.5 if style_mode == "cn-paper" else 11)
+        normal.font.color.rgb = ink_rgb
+        normal.paragraph_format.line_spacing = 1.5
+        normal.paragraph_format.space_after = Pt(4)
+        _bind_east_asia_font(normal, body_en, body_cn)
 
-    # 配置 1–3 级标题样式
-    heading_sizes = {1: 15, 2: 13, 3: 11.5}
-    for lvl, pt_size in heading_sizes.items():
-        st = doc.styles[f"Heading {lvl}"]
-        st.font.name = body_en
-        st.font.size = Pt(pt_size)
-        st.font.bold = True
-        st.font.color.rgb = accent_rgb if lvl == 1 else ink_rgb
-        st.paragraph_format.space_before = Pt(14 if lvl == 1 else 10)
-        st.paragraph_format.space_after = Pt(6 if lvl == 1 else 4)
-        st.paragraph_format.keep_with_next = True
-        _bind_east_asia_font(st, body_en, heading_cn)
+        heading_sizes = {1: 15, 2: 13, 3: 11.5}
+        for lvl, pt_size in heading_sizes.items():
+            st = doc.styles[f"Heading {lvl}"]
+            st.font.name = body_en
+            st.font.size = Pt(pt_size)
+            st.font.bold = True
+            st.font.color.rgb = accent_rgb if lvl == 1 else ink_rgb
+            st.paragraph_format.space_before = Pt(14 if lvl == 1 else 10)
+            st.paragraph_format.space_after = Pt(6 if lvl == 1 else 4)
+            st.paragraph_format.keep_with_next = True
+            _bind_east_asia_font(st, body_en, heading_cn)
 
-    # 页眉与页脚页码
-    sec.different_first_page_header_footer = bool(spec.get("different_first_page", True))
-    header_text = spec.get("running_header") or spec.get("title", "")
-    if header_text:
-        hp = sec.header.paragraphs[0]
-        hp.alignment = WD_ALIGN_PARAGRAPH.RIGHT
-        hr = hp.add_run(header_text[:48])
-        hr.font.size = Pt(9)
-        hr.font.color.rgb = muted_rgb
-        _bind_east_asia_font(hr, body_en, body_cn)
-    fp = sec.footer.paragraphs[0]
-    fp.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    fr1 = fp.add_run("第 ")
-    fr1.font.size = Pt(9)
-    fr1.font.color.rgb = muted_rgb
-    _bind_east_asia_font(fr1, body_en, body_cn)
-    _add_field(fp, "PAGE", font_size_pt=9)
-    fr2 = fp.add_run(" 页 / 共 ")
-    fr2.font.size = Pt(9)
-    fr2.font.color.rgb = muted_rgb
-    _bind_east_asia_font(fr2, body_en, body_cn)
-    _add_field(fp, "NUMPAGES", font_size_pt=9)
-    fr3 = fp.add_run(" 页")
-    fr3.font.size = Pt(9)
-    fr3.font.color.rgb = muted_rgb
-    _bind_east_asia_font(fr3, body_en, body_cn)
+        sec.different_first_page_header_footer = bool(spec.get("different_first_page", True))
+        header_text = spec.get("running_header") or spec.get("title", "")
+        if header_text:
+            hp = sec.header.paragraphs[0]
+            hp.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+            hr = hp.add_run(header_text[:48])
+            hr.font.size = Pt(9)
+            hr.font.color.rgb = muted_rgb
+            _bind_east_asia_font(hr, body_en, body_cn)
+        fp = sec.footer.paragraphs[0]
+        fp.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        fr1 = fp.add_run("第 ")
+        fr1.font.size = Pt(9)
+        fr1.font.color.rgb = muted_rgb
+        _bind_east_asia_font(fr1, body_en, body_cn)
+        _add_field(fp, "PAGE", font_size_pt=9)
+        fr2 = fp.add_run(" 页 / 共 ")
+        fr2.font.size = Pt(9)
+        fr2.font.color.rgb = muted_rgb
+        _bind_east_asia_font(fr2, body_en, body_cn)
+        _add_field(fp, "NUMPAGES", font_size_pt=9)
+        fr3 = fp.add_run(" 页")
+        fr3.font.size = Pt(9)
+        fr3.font.color.rgb = muted_rgb
+        _bind_east_asia_font(fr3, body_en, body_cn)
 
     # 标题、作者、单位、日期
     title_p = doc.add_paragraph()
@@ -366,7 +576,6 @@ def build_docx(spec: dict[str, Any], out_path: Path, *, palette_name: str | None
         kt = kp.add_run(kw_str)
         _bind_east_asia_font(kt, body_en, body_cn)
 
-    # 可选自动目录域
     if spec.get("toc"):
         toc_h = doc.add_heading("目录", level=1)
         toc_h.alignment = WD_ALIGN_PARAGRAPH.CENTER
@@ -374,7 +583,6 @@ def build_docx(spec: dict[str, Any], out_path: Path, *, palette_name: str | None
         _add_field(toc_p, 'TOC \\o "1-3" \\h \\z \\u', font_size_pt=10.5)
         doc.add_page_break()
 
-    # 正文章节（支持段落、子章节、三线表、公式、插图、要点列表）
     fig_count = 0
     tbl_count = 0
     eq_count = 0
@@ -387,7 +595,7 @@ def build_docx(spec: dict[str, Any], out_path: Path, *, palette_name: str | None
         for para_text in sec_obj.get("paragraphs", []):
             p = doc.add_paragraph()
             if style_mode == "cn-paper":
-                p.paragraph_format.first_line_indent = Pt(21)  # 首行缩进 2 字符
+                p.paragraph_format.first_line_indent = Pt(21)
             r = p.add_run(para_text)
             _bind_east_asia_font(r, body_en, body_cn)
         for bullet in sec_obj.get("bullets", []):
@@ -439,7 +647,6 @@ def build_docx(spec: dict[str, Any], out_path: Path, *, palette_name: str | None
     for section in spec.get("sections", []):
         _render_section(section, level=1)
 
-    # 参考文献（GB/T 7714 悬挂缩进）
     refs = spec.get("references", [])
     if refs:
         doc.add_heading("参考文献", level=1)
@@ -449,46 +656,54 @@ def build_docx(spec: dict[str, Any], out_path: Path, *, palette_name: str | None
             rp.paragraph_format.first_line_indent = Cm(-0.75)
             rp.paragraph_format.line_spacing = 1.25
             rp.paragraph_format.space_after = Pt(3)
-            prefix = "" if re.match(r"^\[\d+\]", str(ref_text).strip()) else f"[{idx}] "
-            rr = rp.add_run(f"{prefix}{ref_text}")
+            if isinstance(ref_text, dict):
+                formatted = f"{ref_text.get('author', '')}. {ref_text.get('title', '')}. {ref_text.get('booktitle') or ref_text.get('journal') or ''}, {ref_text.get('year', '')}."
+            else:
+                formatted = str(ref_text).strip()
+            prefix = "" if re.match(r"^\[\d+\]", formatted) else f"[{idx}] "
+            rr = rp.add_run(f"{prefix}{formatted}")
             rr.font.size = Pt(9.5)
             _bind_east_asia_font(rr, body_en, body_cn)
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     doc.save(out_path)
     audit = inspect_docx(out_path)
-    return {
+    result: dict[str, Any] = {
         "ok": audit["ok"],
         "output": str(out_path),
         "palette": pal_name,
         "template": style_mode,
+        "used_template_docx": str(template_docx) if using_template else None,
         "tables": tbl_count,
         "figures": fig_count,
         "equations": eq_count,
         "references": len(refs),
         "audit": audit,
     }
+    if visual_audit:
+        va = visual_audit_docx(out_path)
+        result["visual_audit"] = va
+        result["ok"] = result["ok"] and va["ok"]
+    return result
 
 
 def inspect_docx(path: Path) -> dict[str, Any]:
-    """核查 .docx 文件的段落完整性、中文字体绑定、图片介质、占位符残留与 XML 可读性。"""
-    import zipfile
+    """核查 .docx 文件的段落完整性、中文字体绑定、原生 OMML 公式数、修订数、图片介质与占位符残留。"""
     from docx import Document
 
     issues: list[dict[str, Any]] = []
     doc = Document(path)
     non_empty_paras = [p.text.strip() for p in doc.paragraphs if p.text.strip()]
     full_text = "\n".join(non_empty_paras)
-    if not non_empty_paras:
-        issues.append({"code": "empty-document", "detail": "文档无有效段落文本"})
-
-    for token in ("TODO", "TBD", "Lorem ipsum", "Sarah Chen", "Acme Corp"):
-        if re.search(rf"\b{re.escape(token)}\b", full_text, re.IGNORECASE):
-            issues.append({"code": "placeholder-leak", "detail": f"检测到占位符或假名残留：{token}"})
 
     with zipfile.ZipFile(path, "r") as zf:
         names = set(zf.namelist())
         doc_xml = zf.read("word/document.xml").decode("utf-8", errors="replace")
+        if not non_empty_paras and "<w:t" not in doc_xml:
+            issues.append({"code": "empty-document", "detail": "文档无有效段落文本"})
+        for token in ("TODO", "TBD", "Lorem ipsum", "Sarah Chen", "Acme Corp"):
+            if re.search(rf"\b{re.escape(token)}\b", full_text, re.IGNORECASE):
+                issues.append({"code": "placeholder-leak", "detail": f"检测到占位符或假名残留：{token}"})
         has_cjk = bool(re.search(r"[\u4e00-\u9fff]", full_text))
         has_ea_font = "w:eastAsia" in doc_xml or (
             "word/styles.xml" in names and "w:eastAsia" in zf.read("word/styles.xml").decode("utf-8", errors="replace")
@@ -496,36 +711,74 @@ def inspect_docx(path: Path) -> dict[str, Any]:
         if has_cjk and not has_ea_font:
             issues.append({"code": "missing-eastasia-font", "detail": "包含中文内容但未显式绑定 w:eastAsia 字体"})
         media_files = sorted(n for n in names if n.startswith("word/media/"))
+        omml_count = doc_xml.count(":oMath>") + doc_xml.count("<m:oMath")
+        # 避免开始与闭合标签重复计数，统计 <m:oMath 起始标签
+        omml_count = len(re.findall(r"<(?:[a-zA-Z0-9_]+:)?oMath\b", doc_xml))
+        ins_count = len(re.findall(r"<w:ins\b", doc_xml))
+        del_count = len(re.findall(r"<w:del\b", doc_xml))
 
     return {
         "ok": len(issues) == 0,
         "paragraphs": len(non_empty_paras),
         "tables": len(doc.tables),
         "media_count": len(media_files),
+        "omml_equations": omml_count,
+        "tracked_changes": {"ins": ins_count, "del": del_count},
         "issues": issues,
     }
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="yf-design 学术论文与专业报告 DOCX 构建与审计工具")
+    parser = argparse.ArgumentParser(description="yf-design 学术论文与专业报告 DOCX 构建、修订与视觉审计工具")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     p_build = sub.add_parser("build", help="由结构化 JSON 生成出版级 .docx")
     p_build.add_argument("spec", type=Path, help="论文或报告 JSON 规范文件")
     p_build.add_argument("--out", type=Path, required=True, help="输出 .docx 路径")
     p_build.add_argument("--palette", choices=sorted(ALL_PALETTES.keys()))
+    p_build.add_argument("--template-docx", type=Path, help="可选：套用已有高校/期刊 .docx 模板")
+    p_build.add_argument("--visual-audit", action="store_true", help="经 LibreOffice 转 PDF 逐页转图并跑灰度审计")
 
-    p_ins = sub.add_parser("inspect", help="审计已有 .docx 的结构、中文字体绑定与占位符残留")
+    p_ins = sub.add_parser("inspect", help="审计已有 .docx 的结构、中文字体、OMML 公式与占位符残留")
     p_ins.add_argument("target", type=Path, help="要审计的 .docx 路径")
+
+    p_va = sub.add_parser("visual-audit", help="经 LibreOffice 将已有 .docx 渲染转图并跑灰度层次审计")
+    p_va.add_argument("target", type=Path)
+
+    p_rev = sub.add_parser("revise", help="在副本上以原生 Word 修订模式（w:del/w:ins）定向替换文本")
+    p_rev.add_argument("source", type=Path)
+    p_rev.add_argument("--out", type=Path, required=True)
+    p_rev.add_argument("--replace", action="append", required=True, help="格式：原文本=>新文本（可重复多次）")
+    p_rev.add_argument("--author", default="yf-design")
 
     args = parser.parse_args(argv)
     if args.cmd == "build":
         spec = json.loads(args.spec.read_text(encoding="utf-8-sig"))
-        res = build_docx(spec, args.out, palette_name=args.palette, base_dir=args.spec.parent)
+        res = build_docx(
+            spec, args.out,
+            palette_name=args.palette,
+            base_dir=args.spec.parent,
+            template_docx=args.template_docx,
+            visual_audit=args.visual_audit,
+        )
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return 0 if res["ok"] else 1
     if args.cmd == "inspect":
         res = inspect_docx(args.target)
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0 if res["ok"] else 1
+    if args.cmd == "visual-audit":
+        res = visual_audit_docx(args.target)
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0 if res["ok"] else 1
+    if args.cmd == "revise":
+        repls: dict[str, str] = {}
+        for item in args.replace:
+            if "=>" not in item:
+                parser.error("--replace 须采用 '原文本=>新文本' 格式")
+            k, v = item.split("=>", 1)
+            repls[k] = v
+        res = patch_docx_with_revision(args.source, args.out, repls, author=args.author)
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return 0 if res["ok"] else 1
     return 0

@@ -1,4 +1,4 @@
-"""专业 Excel 工作簿（XLSX 动态公式/自动列宽/OKLCH 配色/公式审计）与学术三线表（Markdown / LaTeX booktabs / HTML）生成工具。"""
+"""专业 Excel 工作簿（XLSX 动态/跨Sheet公式、条件格式、数据验证、LibreOffice 打印视觉审计）与学术三线表（MD/LaTeX/HTML）生成工具。"""
 from __future__ import annotations
 
 import argparse
@@ -24,7 +24,7 @@ def _display_width(text: Any) -> float:
     """估算中英文混排单元格显示宽度（中文/全角按 2.0 字符计）。"""
     s = str(text if text is not None else "")
     if s.startswith("="):
-        return 12.0
+        return 12.5
     width = 0.0
     for ch in s:
         width += 2.0 if unicodedata.east_asian_width(ch) in ("W", "F") else 1.05
@@ -36,21 +36,27 @@ def _hex_no_hash(h: str) -> str:
     return f"{r:02X}{g:02X}{b:02X}"
 
 
-def build_xlsx(spec: dict[str, Any], out_path: Path, *, palette_name: str | None = None) -> dict[str, Any]:
-    """根据 JSON 规范构建高颜值、带真实 Excel 公式、自动列宽与打印排版的 .xlsx 工作簿。"""
+def build_xlsx(
+    spec: dict[str, Any],
+    out_path: Path,
+    *,
+    palette_name: str | None = None,
+    visual_audit: bool = False,
+) -> dict[str, Any]:
+    """根据 JSON 规范构建带真实公式、条件格式、下拉验证、原生图表与可选 LibreOffice 打印视觉审计的 .xlsx 工作簿。"""
     from openpyxl import Workbook
     from openpyxl.chart import BarChart, LineChart, Reference
+    from openpyxl.formatting.rule import ColorScaleRule
     from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
     from openpyxl.utils import get_column_letter
+    from openpyxl.worksheet.datavalidation import DataValidation
 
     pal_name = palette_name or spec.get("palette") or "academic-paper"
     theme = resolve_theme(palette_name=pal_name)
     assert theme is not None
 
     wb = Workbook()
-    # 移除默认空白页，按 spec["sheets"] 顺序创建
-    default_ws = wb.active
-    wb.remove(default_ws)
+    wb.remove(wb.active)
 
     sheets = spec.get("sheets") or [{
         "name": spec.get("sheet_name", "数据汇总"),
@@ -59,6 +65,8 @@ def build_xlsx(spec: dict[str, Any], out_path: Path, *, palette_name: str | None
         "rows": spec.get("rows", []),
         "summary_row": spec.get("summary_row"),
         "number_formats": spec.get("number_formats", {}),
+        "color_scale_cols": spec.get("color_scale_cols", []),
+        "validations": spec.get("validations", {}),
         "chart": spec.get("chart"),
     }]
 
@@ -133,11 +141,11 @@ def build_xlsx(spec: dict[str, Any], out_path: Path, *, palette_name: str | None
             cur_row += 1
         data_end = cur_row - 1
 
-        # 可选汇总行（默认用真实公式 SUM / AVERAGE，不硬编码）
+        # 汇总行（原生公式 SUM / AVERAGE / STDEV.S 等）
         summary_spec = sh.get("summary_row")
         if summary_spec and data_end >= data_start:
             label = summary_spec.get("label", "合计 / 均值")
-            ops = summary_spec.get("columns", {})  # {"B": "SUM", "C": "AVERAGE"} 或按列名
+            ops = summary_spec.get("columns", {})
             for c_idx, col_name in enumerate(headers, start=1):
                 col_letter = get_column_letter(c_idx)
                 cell = ws.cell(row=cur_row, column=c_idx)
@@ -159,17 +167,40 @@ def build_xlsx(spec: dict[str, Any], out_path: Path, *, palette_name: str | None
             ws.row_dimensions[cur_row].height = 22
             cur_row += 1
 
+        # 可选 OKLCH 策展色阶条件格式
+        for col_spec in sh.get("color_scale_cols", []):
+            col_letter = col_spec if re.fullmatch(r"[A-Z]+", str(col_spec)) else (
+                get_column_letter(headers.index(col_spec) + 1) if col_spec in headers else None
+            )
+            if col_letter and data_end >= data_start:
+                rule = ColorScaleRule(
+                    start_type="min", start_color=_hex_no_hash(theme["neutral_scale"]["50"]),
+                    mid_type="percentile", mid_value=50, mid_color=_hex_no_hash(theme["accent_scale"]["100"]),
+                    end_type="max", end_color=_hex_no_hash(theme["accent_scale"]["300"]),
+                )
+                ws.conditional_formatting.add(f"{col_letter}{data_start}:{col_letter}{data_end}", rule)
+
+        # 可选下拉数据验证
+        for col_spec, options in (sh.get("validations") or {}).items():
+            col_letter = col_spec if re.fullmatch(r"[A-Z]+", str(col_spec)) else (
+                get_column_letter(headers.index(col_spec) + 1) if col_spec in headers else None
+            )
+            if col_letter and options and data_end >= data_start:
+                dv = DataValidation(type="list", formula1='"' + ",".join(str(o) for o in options) + '"', allow_blank=True)
+                ws.add_data_validation(dv)
+                dv.add(f"{col_letter}{data_start}:{col_letter}{data_end}")
+
         # 冻结表头与自动列宽（兼顾中文双宽）
         ws.freeze_panes = f"A{header_row + 1}"
         for c_idx in range(1, max(1, len(headers)) + 1):
             col_letter = get_column_letter(c_idx)
-            max_w = 8.0
+            max_w = 9.0
             for r_i in range(header_row, cur_row):
                 val = ws.cell(row=r_i, column=c_idx).value
                 max_w = max(max_w, _display_width(val))
-            ws.column_dimensions[col_letter].width = min(46.0, max_w + 4.5)
+            ws.column_dimensions[col_letter].width = min(48.0, max_w + 5.0)
 
-        # 打印页面设置（横向/纵向自适应一页宽）
+        # 打印页面设置（自适应一页宽）
         ws.page_setup.orientation = ws.ORIENTATION_LANDSCAPE if len(headers) >= 6 else ws.ORIENTATION_PORTRAIT
         ws.page_setup.paperSize = ws.PAPERSIZE_A4
         ws.sheet_properties.pageSetUpPr.fitToPage = True
@@ -199,7 +230,7 @@ def build_xlsx(spec: dict[str, Any], out_path: Path, *, palette_name: str | None
     out_path.parent.mkdir(parents=True, exist_ok=True)
     wb.save(out_path)
     audit = audit_xlsx(out_path)
-    return {
+    res: dict[str, Any] = {
         "ok": audit["ok"],
         "output": str(out_path),
         "palette": pal_name,
@@ -207,15 +238,50 @@ def build_xlsx(spec: dict[str, Any], out_path: Path, *, palette_name: str | None
         "formula_count": formula_count,
         "audit": audit,
     }
+    if visual_audit:
+        va = visual_audit_xlsx(out_path)
+        res["visual_audit"] = va
+        res["ok"] = res["ok"] and va["ok"]
+    return res
+
+
+def visual_audit_xlsx(xlsx_path: Path) -> dict[str, Any]:
+    """经 LibreOffice 将 XLSX 渲染为 PDF 与逐页 PNG，核查是否存在 ### 列宽截断或公式求值错误。"""
+    import docx_builder
+    import pdf_builder
+    import pymupdf
+
+    preview_dir = xlsx_path.parent / f"{xlsx_path.stem}_visual_audit"
+    pdf_path = docx_builder.convert_office_to_pdf(xlsx_path, preview_dir)
+    pdf_info = pdf_builder.inspect_pdf(pdf_path)
+    pngs = pdf_builder.pdf_to_images(pdf_path, preview_dir, dpi=140)
+    render_issues: list[dict[str, Any]] = []
+    with pymupdf.open(pdf_path) as doc:
+        for idx, page in enumerate(doc, start=1):
+            txt = page.get_text("text")
+            if "###" in txt:
+                render_issues.append({"page": idx, "code": "cell-width-overflow", "detail": f"第 {idx} 页检测到 ### 列宽截断"})
+            for tok in FORMULA_ERROR_TOKENS:
+                if tok in txt:
+                    render_issues.append({"page": idx, "code": "rendered-formula-error", "detail": f"第 {idx} 页公式求值报错 {tok}"})
+    return {
+        "ok": pdf_info["ok"] and len(render_issues) == 0,
+        "pdf": str(pdf_path),
+        "pages": pdf_info["pages"],
+        "preview_pages": [str(p) for p in pngs],
+        "issues": pdf_info["issues"] + render_issues,
+    }
 
 
 def audit_xlsx(path: Path) -> dict[str, Any]:
-    """检查生成的 .xlsx 是否存在公式错误标记、空工作表或潜在列宽截断。"""
+    """检查生成的 .xlsx 是否存在公式错误标记、空工作表或无效跨 Sheet 引用。"""
     from openpyxl import load_workbook
 
     wb = load_workbook(path, data_only=False)
+    sheet_names = set(wb.sheetnames)
     issues: list[dict[str, Any]] = []
     formulas = 0
+    cross_sheet_refs = 0
     for ws in wb.worksheets:
         if ws.max_row == 0 or ws.max_column == 0:
             issues.append({"sheet": ws.title, "code": "empty-sheet", "detail": "工作表无内容"})
@@ -226,6 +292,16 @@ def audit_xlsx(path: Path) -> dict[str, Any]:
                 if isinstance(v, str):
                     if v.startswith("="):
                         formulas += 1
+                        for m in re.finditer(r"(?:'([^']+)'|([A-Za-z0-9_\u4e00-\u9fff]+))!", v):
+                            ref_sheet = m.group(1) or m.group(2)
+                            cross_sheet_refs += 1
+                            if ref_sheet not in sheet_names:
+                                issues.append({
+                                    "sheet": ws.title,
+                                    "cell": cell.coordinate,
+                                    "code": "broken-sheet-ref",
+                                    "detail": f"公式引用了不存在的工作表 {ref_sheet!r}",
+                                })
                     for err in FORMULA_ERROR_TOKENS:
                         if err in v:
                             issues.append({
@@ -234,7 +310,13 @@ def audit_xlsx(path: Path) -> dict[str, Any]:
                                 "code": "formula-error",
                                 "detail": f"检测到错误标记 {err}",
                             })
-    return {"ok": len(issues) == 0, "sheets": len(wb.worksheets), "formulas": formulas, "issues": issues}
+    return {
+        "ok": len(issues) == 0,
+        "sheets": len(wb.worksheets),
+        "formulas": formulas,
+        "cross_sheet_refs": cross_sheet_refs,
+        "issues": issues,
+    }
 
 
 def export_academic_table(
@@ -248,7 +330,7 @@ def export_academic_table(
 ) -> str:
     """将数据导出为符合出版规范的学术三线表（LaTeX booktabs / Markdown / HTML）。"""
     fmt = fmt.lower()
-    if fmt == "markdown" or fmt == "md":
+    if fmt in ("markdown", "md"):
         lines = []
         if caption:
             lines.append(f"**{caption}**\n")
@@ -265,7 +347,7 @@ def export_academic_table(
             lines.append(f"\n*注：{note}*")
         return "\n".join(lines) + "\n"
 
-    if fmt == "latex" or fmt == "tex":
+    if fmt in ("latex", "tex"):
         def esc(s: Any) -> str:
             t = str(s)
             for k, v in (("\\", r"\textbackslash{}"), ("&", r"\&"), ("%", r"\%"), ("$", r"\$"),
@@ -343,9 +425,11 @@ def main(argv: list[str] | None = None) -> int:
     p_xlsx.add_argument("source", type=Path, help="输入 JSON 或 CSV")
     p_xlsx.add_argument("--out", type=Path, required=True, help="输出 .xlsx 路径")
     p_xlsx.add_argument("--palette", choices=sorted(ALL_PALETTES.keys()))
+    p_xlsx.add_argument("--visual-audit", action="store_true", help="经 LibreOffice 渲染核查 ### 截断与公式求值报错")
 
-    p_audit = sub.add_parser("audit", help="审计已有 .xlsx 文件的公式错误与结构")
+    p_audit = sub.add_parser("audit", help="审计已有 .xlsx 文件的公式错误、跨 Sheet 引用与结构")
     p_audit.add_argument("target", type=Path, help="要审计的 .xlsx 路径")
+    p_audit.add_argument("--visual", action="store_true", help="附加 LibreOffice 打印视觉与求值审计")
 
     p_tab = sub.add_parser("booktabs", help="导出学术三线表（latex / markdown / html）")
     p_tab.add_argument("source", type=Path, help="输入 JSON 或 CSV")
@@ -358,11 +442,15 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.cmd == "xlsx":
         spec = _load_table_input(args.source)
-        res = build_xlsx(spec, args.out, palette_name=args.palette)
+        res = build_xlsx(spec, args.out, palette_name=args.palette, visual_audit=args.visual_audit)
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return 0 if res["ok"] else 1
     if args.cmd == "audit":
         res = audit_xlsx(args.target)
+        if args.visual:
+            va = visual_audit_xlsx(args.target)
+            res["visual_audit"] = va
+            res["ok"] = res["ok"] and va["ok"]
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return 0 if res["ok"] else 1
     if args.cmd == "booktabs":

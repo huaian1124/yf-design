@@ -93,6 +93,7 @@ def main(argv: list[str] | None = None) -> int:
         "test_brand_and_figures.py": {"matplotlib"},
         "test_docx_and_tables.py": {"docx", "openpyxl"},
         "test_pdf_and_latex.py": {"playwright", "pymupdf"},
+        "test_v330_full_suite.py": {"playwright", "docx", "openpyxl", "pymupdf", "matplotlib"},
     }
     split_targets = {
         "test_poster.py": [
