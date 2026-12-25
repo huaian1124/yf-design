@@ -51,6 +51,9 @@ _LATEX_SYMBOLS: dict[str, str] = {
     "times": "×", "div": "÷", "pm": "±", "mp": "∓",
     "forall": "∀", "exists": "∃", "emptyset": "∅",
     "angle": "∠", "perp": "⊥", "parallel": "∥",
+    "top": "⊤", "bot": "⊥", "odot": "⊙", "otimes": "⊗", "oplus": "⊕",
+    "circ": "∘", "star": "⋆", "ell": "ℓ", "dagger": "†", "ddagger": "‡",
+    "setminus": "∖", "mid": "∣", "Vert": "‖", "vert": "|",
     "|": "‖", "{": "{", "}": "}", "%": "%", "_": "_",
     ",": "&#x2009;", ";": "&#x2002;", "!": "",
     "quad": "&#x2003;", "qquad": "&#x2003;&#x2003;", " ": " ",
@@ -204,6 +207,25 @@ def _render_math_tokens(s: str) -> str:
                     cur += 1
                 if cur < n and s[cur] == ".":
                     i = cur + 1
+                elif cur < n and s[cur] == "\\":
+                    m_delim = re.match(r"\\([a-zA-Z]+|[{}\|])", s[cur:])
+                    if m_delim:
+                        d_cmd = m_delim.group(1)
+                        d_map = {
+                            "{": "{", "}": "}", "|": "‖",
+                            "vert": "|", "Vert": "‖",
+                            "langle": "⟨", "rangle": "⟩",
+                            "lfloor": "⌊", "rfloor": "⌋",
+                            "lceil": "⌈", "rceil": "⌉",
+                        }
+                        delim_ch = d_map.get(d_cmd, _LATEX_SYMBOLS.get(d_cmd, d_cmd))
+                        out.append(f'<span class="math-delim">{delim_ch}</span>')
+                        i = cur + len(m_delim.group(0))
+                    else:
+                        i = next_i
+                elif cur < n and s[cur] in "()[]|/":
+                    out.append(f'<span class="math-delim">{s[cur]}</span>')
+                    i = cur + 1
                 else:
                     i = next_i
                 continue
@@ -230,7 +252,8 @@ def _render_math_tokens(s: str) -> str:
                             else:
                                 break
                         elif tmp_cur + 1 < n and s[tmp_cur + 1].isascii() and s[tmp_cur + 1].isalnum():
-                            lim_html = s[tmp_cur + 1]
+                            lim_ch = s[tmp_cur + 1]
+                            lim_html = f'<span class="m-num">{lim_ch}</span>' if lim_ch.isdigit() else lim_ch
                             cur = tmp_cur + 2
                         else:
                             break
@@ -273,7 +296,9 @@ def _render_math_tokens(s: str) -> str:
                         i = i + 1 + len(tok)
                         continue
                 if s[i + 1].isascii() and s[i + 1].isalnum():
-                    out.append(f"<{tag}>{s[i + 1]}</{tag}>")
+                    sub_ch = s[i + 1]
+                    sub_html = f'<span class="m-num">{sub_ch}</span>' if sub_ch.isdigit() else sub_ch
+                    out.append(f"<{tag}>{sub_html}</{tag}>")
                     i += 2
                 else:
                     out.append(ch)
@@ -289,6 +314,21 @@ def _render_math_tokens(s: str) -> str:
             else:
                 out.append(ch)
                 i += 1
+        elif ch == "&":
+            # 完整保留已转义的 HTML 实体（避免实体内的数字被误拆为正体常量）
+            m_ent = re.match(r"&(?:#x[0-9a-fA-F]+|#[0-9]+|[a-zA-Z]+);", s[i:])
+            if m_ent:
+                out.append(m_ent.group(0))
+                i += len(m_ent.group(0))
+            else:
+                out.append(ch)
+                i += 1
+        elif ch.isdigit():
+            # 学术排版规范：数学公式中的纯数字常量采用正体
+            m_num = re.match(r"\d+(?:\.\d+)?", s[i:])
+            num_tok = m_num.group(0) if m_num else ch
+            out.append(f'<span class="m-num">{num_tok}</span>')
+            i += len(num_tok)
         else:
             out.append(ch)
             i += 1
@@ -1352,6 +1392,8 @@ li {{ margin-bottom: 3pt; }}
 .math-inline {{ font-style: italic; font-family: 'Cambria Math', 'Times New Roman', serif; padding-right: 0.08em; }}
 .math-inline sub, .math-inline sup {{ line-height: 0; font-size: 0.72em; }}
 .math-rm {{ font-style: normal; }}
+.m-num {{ font-style: normal; }}
+.math-delim {{ display: inline-flex; align-items: center; font-style: normal; font-size: 1.55em; line-height: 1; vertical-align: middle; margin: 0 0.03em; }}
 .math-bf {{ font-style: normal; font-weight: 700; }}
 .math-cal {{ font-style: italic; font-family: 'Cambria Math', 'STIX Two Math', 'Segoe UI Symbol', 'Times New Roman', serif; }}
 .math-frac {{ display: inline-flex; flex-direction: column; align-items: stretch; vertical-align: middle; margin: 0 0.16em; font-size: 0.88em; line-height: 1.15; text-align: center; }}

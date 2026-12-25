@@ -1,14 +1,14 @@
 ---
 name: yf-design
-description: 统一视觉设计与学术文档出版技能（融合 yf-image v2.1.0、yf-aesthetic v1.4.0 与品牌设计体系）。支持网页与应用 UI 静态+浅/深色真浏览器渲染审美审查、海报 5 模板/参考图一键套色/离线可视化调参器及 2K PNG/JPG/PDF/分层 PSD、位图抠图分层、品牌 Logo/CIP/零 API 几何 SVG/ISO V1–V10 矢量 QR 码/Banner、单文件离线双模式交付审阅看板、存量 Word/PDF 反向导入与国内 6 所高校学位论文（清华/北大/浙大/复旦/上交/中科大）+ GB/T 7714-2015 双体制参考文献 DOCX/PDF/LaTeX 11 模板真编译、DOCX/PDF 形式审查与存量 Word 一键无损自动修复、XLSX 动态公式与反向抽三线表，以及 AI 生图、科研统计自动检验显著性标注、顶刊 17 类配图/Sugiyama 自动分层架构图与期刊复合图组图器。
+description: 统一视觉设计与学术文档出版技能（融合 yf-image v2.1.0、yf-aesthetic v1.4.0 与品牌设计体系）。支持网页与应用 UI 静态+浅/深色真浏览器渲染审美审查、海报 5 模板/参考图一键套色/离线调参器及 2K PNG/JPG/PDF/分层 PSD、顶会 A0/A1 学术会议展板与 Elsevier/Cell/Nature 精准尺寸 Graphical Abstract、位图抠图分层、品牌 Logo/CIP/零 API 几何 SVG/ISO V1–V10 矢量 QR 码/Banner、单文件离线双模式审阅看板、存量 Word/PDF 反向导入与国内 6 校学位论文 + GB/T 7714-2015 DOCX/PDF/LaTeX 11 模板真编译、形式审查与存量 Word 自动修复、XLSX 动态公式与三线表，以及 AI 生图、科研统计自动检验、顶刊 17 类配图/Sugiyama 自动分层架构图与期刊复合图组图器。
 license: MIT
 metadata:
-  version: "4.4.0"
+  version: "4.5.0"
 ---
 
-# yf-design v4.4.0
+# yf-design v4.5.0
 
-> **统一总入口**：所有能力均可通过 `scripts/yf_design.py <子命令>` 统一调用（25 项：`paper`/`docx`/`pdf`/`latex`/`bib`/`paper-audit`/`paper-fix`/`table`/`figure`/`stats`/`compose`/`poster`/`factory`/`studio`/`cutout`/`brand`/`qr`/`image-gen`/`palette`/`extract-palette`/`audit-image`/`ui-audit`/`review`/`doctor`/`showcase`），亦 100% 兼容各子脚本直调。
+> **统一总入口**：所有能力均可通过 `scripts/yf_design.py <子命令>` 统一调用（27 项：`paper`/`docx`/`pdf`/`latex`/`bib`/`paper-audit`/`paper-fix`/`conference-poster`/`graphical-abstract`/`table`/`figure`/`stats`/`compose`/`poster`/`factory`/`studio`/`cutout`/`brand`/`qr`/`image-gen`/`palette`/`extract-palette`/`audit-image`/`ui-audit`/`review`/`doctor`/`showcase`），亦 100% 兼容各子脚本直调。
 
 ## 全局铁律（所有媒介通用）
 
@@ -21,7 +21,7 @@ metadata:
 | 任务类型 | 先读手册 | 核心执行脚本 |
 | --- | --- | --- |
 | 网页/应用 UI 设计、改版、配色、深色模式与静态+深浅真浏览器审查 | [UI 审美与 16 条门禁](references/ui-aesthetic.md) | `scripts/ui_audit.py`、`scripts/palette.py` |
-| 活动/产品/招募/社媒/学术海报，5 模板参考图一键套色、离线可视化调参、2K 图与分层 PSD | [视觉与文案](references/poster-design.md)、[构建与导出](references/poster-build.md) | `scripts/poster_factory.py`、`scripts/poster_studio.py`、`scripts/poster.py`、`scripts/extract_palette.py`、`scripts/aesthetic_audit.py` |
+| 活动/产品/社媒海报（5 模板套色/调参/PSD）与顶会 A0 学术展板 / 图形摘要 | [视觉与文案](references/poster-design.md)、[构建与导出](references/poster-build.md) | `scripts/poster_factory.py`、`scripts/poster_studio.py`、`scripts/academic_poster.py`、`scripts/poster.py`、`scripts/extract_palette.py`、`scripts/aesthetic_audit.py` |
 | 已有 PNG/JPG 抠主体、语义分层与 16 位可编辑蒙版转 PSD | [位图转 PSD](references/image-to-psd.md) | `scripts/image_to_psd.py` |
 | 品牌视觉简报、Logo、零 API 几何 SVG、ISO V1–V10 矢量 QR 码、CIP 样机、Banner | [品牌视觉与多端物料](references/brand-identity.md) | `scripts/brand_kit.py`、`scripts/qr_svg.py`、`scripts/image_gen.py` |
 | 单文件离线交互式交付审阅看板（浅/深双模式、分类筛选、灰度预览与灯箱） | [品牌视觉与多端物料](references/brand-identity.md) | `scripts/review_board.py`、`scripts/ui_audit.py` |

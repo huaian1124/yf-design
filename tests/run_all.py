@@ -1,4 +1,4 @@
-"""yf-design v4.4.0 全量并发与按依赖路由测试调度器。"""
+"""yf-design v4.5.0 全量并发与按依赖路由测试调度器。"""
 from __future__ import annotations
 
 import argparse
@@ -116,6 +116,7 @@ def main(argv: list[str] | None = None) -> int:
         "test_v430_diagram_composer.py": {"matplotlib", "pymupdf", "scipy"},
         "test_v440_university_presets.py": {"playwright", "docx", "pymupdf", "matplotlib"},
         "test_v440_thesis_fixer.py": {"playwright", "docx", "pymupdf"},
+        "test_v450_academic_poster.py": {"playwright", "pymupdf", "matplotlib", "scipy"},
     }
     split_targets = {
         "test_poster.py": [
@@ -140,8 +141,8 @@ def main(argv: list[str] | None = None) -> int:
             jobs.append((path.stem, [chosen, "-X", "utf8", "-B", "-m", "unittest", f"tests.{path.stem}"]))
 
     heavy_priority = {
-        "test_v440_university_presets": 0, "test_v440_thesis_fixer": 1, "test_v420_longtable_showcase": 2,
-        "test_v430_diagram_composer": 3, "test_v430_advanced_figures": 4,
+        "test_v450_academic_poster": 0, "test_v440_university_presets": 1, "test_v440_thesis_fixer": 2,
+        "test_v420_longtable_showcase": 3, "test_v430_diagram_composer": 4, "test_v430_advanced_figures": 5,
         "test_v420_thesis_audit": 5, "test_v420_figure_composer": 6,
         "test_v410_thesis_gbt7714": 3, "test_v410_poster_studio": 4, "test_v400_cli_showcase_hardening": 5,
         "test_v400_audit_fixes_docs": 6, "test_v410_stats_figures": 7,

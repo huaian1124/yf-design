@@ -12,7 +12,7 @@ NODE_VISUAL_PAD = 0.05
 
 
 def _visual_text_width(text: str) -> float:
-    """估算单行文本的视觉宽度（CJK 及全角字符计 1.0，ASCII 计 0.56）。"""
+    """估算单行文本的视觉宽度（CJK 及全角字符计 1.08，ASCII 计 0.62，为节点预留充足呼吸白边）。"""
     total = 0.0
     for ch in text:
         code = ord(ch)
@@ -23,9 +23,9 @@ def _visual_text_width(text: str) -> float:
             or 0xFF00 <= code <= 0xFFEF
             or code > 0x2E80
         ):
-            total += 1.0
+            total += 1.08
         else:
-            total += 0.56
+            total += 0.62
     return total
 
 
@@ -443,7 +443,7 @@ def _estimate_node_raw_size(node: dict[str, Any]) -> tuple[float, float]:
     max_sub_w = max((_visual_text_width(line) * 0.78 for line in sub_lines), default=0.0)
     max_w_units = max(max_label_w, max_sub_w, 3.0)
 
-    raw_w = max(1.12, min(2.22, 0.126 * max_w_units + 0.40))
+    raw_w = max(1.24, min(2.42, 0.128 * max_w_units + 0.56))
     raw_h = 0.35 * len(label_lines) + (0.25 * len(sub_lines) + 0.10 if sub_lines else 0.0) + 0.30
     raw_h = max(0.68, min(1.48, raw_h))
 
@@ -1874,7 +1874,7 @@ def draw_layered_diagram(
                 g_label,
                 ha="left",
                 va="top",
-                fontsize=7.8,
+                fontsize=8.6,
                 fontweight="bold",
                 color=g_color,
                 bbox={
@@ -1997,10 +1997,10 @@ def draw_layered_diagram(
         label_text = str(node.get("label", nid))
         subtitle_text = str(node.get("subtitle") or "").strip()
         max_lbl_units = max((_visual_text_width(ln) for ln in (label_text.splitlines() or [label_text])), default=2.0)
-        usable_w = w * width_scale * (0.72 if shape == "diamond" else 0.90)
+        usable_w = w * width_scale * (0.72 if shape == "diamond" else 0.85)
         fit_fs_w = (usable_w / max(max_lbl_units, 1.0)) * 62.0
         fit_fs_h = h * height_scale * (11.2 if subtitle_text else 14.5)
-        main_fs = max(6.2, min(9.2, fit_fs_w, fit_fs_h))
+        main_fs = max(6.4, min(9.2, fit_fs_w, fit_fs_h))
 
         if subtitle_text:
             max_sub_units = max((_visual_text_width(ln) for ln in subtitle_text.splitlines()), default=2.0)
@@ -2040,8 +2040,9 @@ def draw_layered_diagram(
                 zorder=4.0,
             )
 
-    # 4. 绘制强锚定边标签（微弱半透明白底紧贴文字，支持含独立 p 的清爽渲染）
-    lbl_fs = max(6.4, min(7.6, 7.6 * min(1.0, width_scale * 1.08)))
+    # 4. 绘制强锚定边标签（微弱半透明白底紧贴文字，展板嵌入保持 >= 8.0pt 高对比度）
+    lbl_fs = max(8.0, min(8.8, 8.4 * min(1.0, width_scale * 1.08)))
+    lbl_default_c = theme.get("neutral_scale", {}).get("800") or theme["ink"]
     for e in routed_edges:
         lbl = str(e.get("label") or "").strip()
         lpos = e.get("label_pos")
@@ -2049,7 +2050,7 @@ def draw_layered_diagram(
             continue
         lx, ly = float(lpos[0]), float(lpos[1])
         is_fb = bool(e.get("feedback", False))
-        lbl_c = e.get("color") or (fb_default_color if is_fb else sec_color)
+        lbl_c = e.get("color") or (fb_default_color if is_fb else lbl_default_c)
         ax.text(
             lx,
             ly,

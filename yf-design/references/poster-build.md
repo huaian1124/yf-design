@@ -1,4 +1,4 @@
-# 构建、参考图套色、离线调参与导出（v4.1.0）
+# 构建、参考图套色、离线调参、学术展板与图形摘要导出（v4.5.0）
 
 ## 5 模板工厂、参考图一键套色与离线调参闭环
 
@@ -6,6 +6,11 @@
 - **参考图一键套色与外部主题**：传 `--reference-image <参考图>` 自动调用 `extract_palette.py` 提取 OKLCH 主题并做 WCAG 对比度校正，落盘 `extracted_theme.json` 并透传全链路（HTML/PNG/JPG/PDF/PSD）；或直接传 `--theme <theme.json>` 套用外部主题。
 - **单文件离线调参工作台（`scripts/poster_studio.py`）**：`poster_factory.py studio` 或 `build --with-studio` 生成零外链 `poster_studio.html`，支持 5 模板与 6 画幅实时预览、浏览器端拖入参考图 Canvas OKLCH 即时抽色与 WCAG 读数、10 套策展色板、浅/深模式与灰度审阅，以及一键导出 `poster_spec.json` + `theme.json` 回灌 `poster_factory.py build`。
 - **手写源稿与样式持久化**：手写项目可从 [starter.html](../assets/starter.html) 起步，唯一根元素标 `data-yf-poster`，可改字字段标 `data-yf-edit="字段名"`；离线 `href`/`xlink:href` 仅允许页内片段，`theme.json` 含 `bg`/`ink`/`accent`（3/6 位 hex）与 `polarity`（`light`/`dark`）。浏览器点「保存改稿 HTML」可下载独立源稿并保留配色与字体；重建时 `--theme` / `--palette` / `--font-style` 按优先级覆盖保存设置。
+
+## 顶会 A0/A1 学术展板与 Graphical Abstract 引擎（`scripts/academic_poster.py`）
+
+- **顶会学术会议展板（`conference-poster`）**：内置 6 套物理毫米预设（`a0-landscape` `1189×841mm`、`a0-portrait` `841×1189mm`、`a1-landscape`、`neurips`/`cvpr` `1219×914mm`、`iclr`），支持 2–3 栏网格、离线 LaTeX 公式、两级分组三线表、内联 `chart_spec` 300 DPI 科研图、双 ISO 矢量 QR 码与 `--from-md` 单源论文一键转展板；渲染期自动执行 DOM 溢出/裁切自检并在轻微溢出时自适应紧缩重排，精准输出单页物理尺寸矢量 PDF + 高清 PNG。
+- **期刊图形摘要（`graphical-abstract`）**：精确匹配 `elsevier`（`1328×531 px`, 5:2）、`cell`（`1200×1200 px`, 1:1）、`nature`（`1920×1080 px`, 16:9）、`acs`（`1650×825 px`, 2:1）投稿硬性像素规格，写入 300 DPI PNG 元数据并同比例导出单页矢量 PDF，支持左→中→右三段叙事流（Cell 方形自动上下双层流）与内联科研图/公式/KPI 徽章。
 
 ## 命令示例
 
@@ -22,6 +27,11 @@ python -X utf8 "<技能目录>/scripts/extract_palette.py" "参考图.jpg" --out
 python -X utf8 "<技能目录>/scripts/poster.py" "poster.html" --size 1080x1350 --scale 2 --formats html,png,psd --strict-aesthetic --json
 python -X utf8 "<技能目录>/scripts/poster.py" "poster.html" --size 2k-portrait --theme "theme.json" --formats html,png,jpg,pdf --audit-aesthetic --json
 python -X utf8 "<技能目录>/scripts/aesthetic_audit.py" "dist" --compact
+
+# 3. 顶会 A0/A1 学术展板（JSON 或 --from-md 论文直出）与精准像素 Graphical Abstract
+python -X utf8 "<技能目录>/scripts/academic_poster.py" poster poster_spec.json --preset neurips --out dist/neurips_poster --visual-audit
+python -X utf8 "<技能目录>/scripts/academic_poster.py" poster --from-md manuscript.md --preset a0-portrait --out dist/a0_poster
+python -X utf8 "<技能目录>/scripts/academic_poster.py" ga ga_spec.json --preset elsevier --out dist/ga_elsevier --visual-audit
 ```
 
 尺寸别名：`2k-portrait`（`1620x2160`）、`2k-square`（`2048x2048`）、`2k-landscape`（`2560x1440`）、`a4`（`210x297mm`）、`a3`（`297x420mm`）。多尺寸 `--sizes` 复用单次 Chromium 进程；PNG/JPG/PSD 用像素，PDF 可用毫米。

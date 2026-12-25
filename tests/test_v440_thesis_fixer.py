@@ -246,7 +246,8 @@ class V440ThesisFixerTests(unittest.TestCase):
 
     def test_cli_yf_design_paper_fix_passthrough(self) -> None:
         """总入口 v4.4.0 版本、paper-fix 路由注册与子进程 CLI 端到端透传测试。"""
-        self.assertEqual(yf_design.VERSION, "4.4.0")
+        ver_tuple = tuple(int(p) for p in yf_design.VERSION.split(".")[:3])
+        self.assertGreaterEqual(ver_tuple, (4, 4, 0))
         self.assertEqual(yf_design.ROUTES.get("paper-fix"), "thesis_fixer.py")
 
         cli_script = SCRIPTS / "yf_design.py"

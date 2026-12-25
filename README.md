@@ -1,8 +1,8 @@
-# yf-design v4.4.0
+# yf-design v4.5.0
 
-统一视觉设计与学术文档出版 Agent Skill —— 通过零重依赖统一总入口 **`scripts/yf_design.py <子命令>`**（25 项子命令 + 一键全链路演练 **`showcase`**），将 **`yf-image v2.1.0`**、**`yf-aesthetic v1.4.0`**、**海报 5 模板工厂 + 参考图一键套色 + 离线可视化调参闭环（`poster_factory.py` / `poster_studio.py`）**、品牌设计体系（Logo / 零 API 几何 SVG / ISO V1–V10 矢量 QR 码 / 单文件离线双模式交付审阅看板 `review_board.py` / CIP / Banner）与完整 **国内 6 所高校学位论文模板（通用国标 / 清华 / 北大 / 浙大 / 复旦 / 上海交大 / 中科大）+ GB/T 7714-2015 双体制参考文献引擎（`gbt7714.py` / `thesis_presets.py`）+ DOCX/PDF 论文形式审查与存量 Word 一键无损自动修复闭环（`thesis_audit.py` / `thesis_fixer.py`）/ 长表跨页续表头加固 / 存量 Word & PDF 反向导入翻新 / DOCX / XLSX / 出版级 PDF / LaTeX 11 模板离线 Tectonic 真编译 / 科研统计检验与顶刊 17 类科研配图 + Sugiyama 自动分层防碰撞架构图 + 期刊复合图统计附表联动（`stats_engine.py` / `figure_chart.py` / `figure_advanced.py` / `diagram_layout.py` / `figure_composer.py`）/ UI 浅深双模式真渲染审计 / `release.py --hygiene-only` 技能卫生硬门禁** 整合于同一套零 Tailwind OKLCH 审美内核之下。
+统一视觉设计与学术文档出版 Agent Skill —— 通过零重依赖统一总入口 **`scripts/yf_design.py <子命令>`**（27 项子命令 + 一键全链路演练 **`showcase`**），将 **`yf-image v2.1.0`**、**`yf-aesthetic v1.4.0`**、**海报 5 模板工厂 + 参考图一键套色 + 离线可视化调参闭环（`poster_factory.py` / `poster_studio.py`）**、**顶会 A0/A1 学术会议展板与 Elsevier/Cell/Nature/ACS 精准尺寸 Graphical Abstract 出版引擎（`academic_poster.py`）**、品牌设计体系（Logo / 零 API 几何 SVG / ISO V1–V10 矢量 QR 码 / 单文件离线双模式交付审阅看板 `review_board.py` / CIP / Banner）与完整 **国内 6 所高校学位论文模板（国标 / 清华 / 北大 / 浙大 / 复旦 / 上海交大 / 中科大）+ GB/T 7714-2015 双体制参考文献引擎（`gbt7714.py` / `thesis_presets.py`）+ DOCX/PDF 论文形式审查与存量 Word 一键无损自动修复闭环（`thesis_audit.py` / `thesis_fixer.py`）/ 长表跨页续表头加固 / 存量 Word & PDF 反向导入翻新 / DOCX / XLSX / 出版级 PDF / LaTeX 11 模板离线 Tectonic 真编译 / 科研统计检验与顶刊 17 类科研配图 + Sugiyama 自动分层防碰撞架构图 + 期刊复合图统计附表联动（`stats_engine.py` / `figure_chart.py` / `figure_advanced.py` / `diagram_layout.py` / `figure_composer.py`）/ UI 浅深双模式真渲染审计 / `release.py --hygiene-only` 技能卫生硬门禁** 整合于同一套零 Tailwind OKLCH 审美内核之下。
 
-## v4.4.0 统一总入口 `yf_design.py`（25 项子命令）
+## v4.5.0 统一总入口 `yf_design.py`（27 项子命令）
 
 ```powershell
 # 查看分组子命令目录（毫秒级启动，透明透传各脚本 -h/--help 与参数）
@@ -17,7 +17,7 @@
 
 | 分组 | 子命令（`yf_design.py <cmd>`） | 对应底层脚本（仍可独立直调） |
 | --- | --- | --- |
-| **学术出版** | `paper` / `docx` / `pdf` / `latex` / `bib` / `paper-audit` / `paper-fix` | `paper_ingest.py` / `docx_builder.py` / `pdf_builder.py` / `latex_builder.py` / `gbt7714.py` / `thesis_audit.py` / `thesis_fixer.py` |
+| **学术出版** | `paper` / `docx` / `pdf` / `latex` / `bib` / `paper-audit` / `paper-fix` / `conference-poster` / `graphical-abstract` | `paper_ingest.py` / `docx_builder.py` / `pdf_builder.py` / `latex_builder.py` / `gbt7714.py` / `thesis_audit.py` / `thesis_fixer.py` / `academic_poster.py` |
 | **表格与图表** | `table` / `figure` / `stats` / `compose` | `table_builder.py` / `figure_chart.py` / `stats_engine.py` / `figure_composer.py` |
 | **海报与抠图** | `poster` / `factory` / `studio` / `cutout` | `poster.py` / `poster_factory.py` / `poster_studio.py` / `image_to_psd.py` |
 | **品牌与生图** | `brand` / `qr` / `image-gen` | `brand_kit.py` / `qr_svg.py` / `image_gen.py` |
@@ -30,7 +30,7 @@
 | --- | --- | --- |
 | **共享审美内核** | `scripts/palette.py`、`extract_palette.py`、`aesthetic_audit.py` | 7 套策展 + 3 套学术零 Tailwind OKLCH 色板、50–900 十阶色阶、深浅语义令牌、WCAG 不舍入对比度、参考图抽色、灰度对照图 |
 | **UI 静态 + 深浅双模式渲染审计** | `scripts/ui_audit.py` + `references/ui-aesthetic.md` | 完整保留 `yf-aesthetic v1.4.0` 16 条门禁；`--render` 同进程实测浅/深色 1440px/320px 重排、200% 缩放、合成背景 WCAG 对比度（`dark-mode-low-contrast`）、24×24 触控区、Tab 焦点与灰度图 |
-| **海报 5 模板 / 参考图套色 / 离线调参 / 2K PSD** | `scripts/poster_factory.py`、`poster_studio.py`、`poster.py`、`psd_export.py`、`image_to_psd.py` | 5 套零 Tailwind 响应式模板、`--reference-image` / `--theme` 全链路套色、**单文件离线交互调参工作台（Canvas OKLCH 即时抽色 + 实时 WCAG 读数 + `poster_spec.json`/`theme.json` 回灌闭环）**、`--platforms` 批量渲染、`--scale 2` 真 2K PNG/PSD、位图抠图 16 位蒙版 |
+| **海报 5 模板 / 顶会 A0 展板 / 图形摘要 / 2K PSD** | `scripts/poster_factory.py`、`poster_studio.py`、`academic_poster.py`、`poster.py`、`psd_export.py`、`image_to_psd.py` | 5 套零 Tailwind 模板、`--reference-image` 套色、离线调参工作台、`--scale 2` 真 2K PSD、位图抠图 16 位蒙版；**顶会 A0/A1/NeurIPS/CVPR/ICLR 学术展板（离线公式/三线表/内联 300 DPI 图/矢量 QR/`--from-md` 直出/DOM 溢出自检）与 Elsevier/Cell/Nature/ACS 精确像素 300 DPI Graphical Abstract** |
 | **品牌 / 几何 SVG / QR V1–V10 / 审阅看板** | `scripts/brand_kit.py`、`qr_svg.py`、`review_board.py`、`image_gen.py` | BM25 检索、零 API 5 种 OKLCH 几何品牌 SVG、纯标准库 ISO 矢量 QR Code SVG（Version 1–10）、单文件离线双模式交互审阅看板（分类筛选/灰度预览/灯箱/JSON 审计徽章） |
 | **科研统计检验、顶刊配图与复合组图器** | `scripts/stats_engine.py`、`figure_chart.py`、`figure_advanced.py`、`diagram_layout.py`、`figure_composer.py` | Welch/Student/Paired t、Mann-Whitney/Wilcoxon、ANOVA/Kruskal + ROC/PR Bootstrap + 混淆矩阵 + 配对检验；Nature/Economist 17 类科研图（含 ROC/PR、混淆矩阵、森林图、火山图、配对斜率/哑铃图）与 Sugiyama 分层防碰撞架构图；11 套顶刊栏宽复合组图器与 Markdown/LaTeX 统计附表联动 |
 | **国内 6 校学位论文 + GB/T 7714 + 形式审查与自动修复** | `scripts/paper_ingest.py`、`docx_builder.py`、`gbt7714.py`、`thesis_presets.py`、`thesis_audit.py`、`thesis_fixer.py` | GB/T 7714-2015 双体制 + 7 套学位论文预设（国标/清华/北大/浙大/复旦/上交/中科大）+ 长表跨页两级重复表头；DOCX/PDF 12 条形式审查门禁；**存量 `.docx` 一键无损修复（页边距/东亚双字体/跨页表头/标题防孤行/双写清理 + 原位 Word 审阅批注）与双模式前后对比审计报告 HTML** |
@@ -52,5 +52,5 @@
 .yf-design-runtime\Scripts\python.exe -X utf8 tools\release.py --hygiene-only
 
 # 一键验收、打包、同步本机多端并发布 GitHub Release
-.yf-design-runtime\Scripts\python.exe -X utf8 tools\release.py --version 4.4.0 --sync --publish
+.yf-design-runtime\Scripts\python.exe -X utf8 tools\release.py --version 4.5.0 --sync --publish
 ```

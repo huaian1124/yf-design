@@ -1,4 +1,4 @@
-"""yf-design v4.4.0 统一薄总入口（零重依赖、毫秒级启动、25 项子命令透明透传 + 全链路 showcase 演练）。"""
+"""yf-design v4.5.0 统一薄总入口（零重依赖、毫秒级启动、27 项子命令透明透传 + 全链路 showcase 演练）。"""
 from __future__ import annotations
 
 import argparse
@@ -8,7 +8,7 @@ import subprocess
 import sys
 from typing import Any
 
-VERSION = "4.4.0"
+VERSION = "4.5.0"
 SCRIPT_DIR = Path(__file__).resolve().parent
 
 COMMAND_GROUPS: tuple[tuple[str, tuple[tuple[str, str, str], ...]], ...] = (
@@ -22,6 +22,8 @@ COMMAND_GROUPS: tuple[tuple[str, tuple[tuple[str, str, str], ...]], ...] = (
             ("bib", "gbt7714.py", "GB/T 7714-2015 参考文献解析、双体制格式化与字段审计"),
             ("paper-audit", "thesis_audit.py", "学位论文与学术稿件 DOCX/PDF 形式审查器与离线审计报告"),
             ("paper-fix", "thesis_fixer.py", "存量 Word 论文无损自动修复、原位审阅批注与双模式前后对比报告"),
+            ("conference-poster", "academic_poster.py", "顶会 A0/A1 学术会议展板（NeurIPS/CVPR/ICLR 含离线公式、三线表、科研图与矢量 QR）"),
+            ("graphical-abstract", "academic_poster.py", "顶刊图形摘要引擎（Elsevier/Cell/Nature/ACS 精准像素 300 DPI PNG + 矢量 PDF）"),
         ),
     ),
     (
@@ -461,6 +463,12 @@ def main(argv: list[str] | None = None) -> int:
             rest = ["--doctor"]
         elif "-h" not in rest and "--help" not in rest and "--doctor" not in rest:
             rest = ["--doctor", *rest]
+    elif cmd == "conference-poster":
+        if not rest or rest[0] not in ("poster", "ga", "-h", "--help", "--list-presets"):
+            rest = ["poster", *rest]
+    elif cmd == "graphical-abstract":
+        if not rest or rest[0] not in ("poster", "ga", "-h", "--help", "--list-presets"):
+            rest = ["ga", *rest]
 
     proc = subprocess.run([sys.executable, "-X", "utf8", str(SCRIPT_DIR / target_script), *rest])
     return int(proc.returncode)
