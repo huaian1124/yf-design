@@ -1,6 +1,6 @@
-# LaTeX 论文（含国内高校学位论文）与 GB/T 7714 双引擎编译规范（v4.1.0）
+# LaTeX 论文（含国内 6 校学位论文）与 GB/T 7714 双引擎编译规范（v4.4.0）
 
-## 8 套内置零 Tailwind OKLCH 模板（100% 离线兼容 Tectonic）
+## 11 套内置零 Tailwind OKLCH 模板（100% 离线兼容 Tectonic）
 
 | 模板名 | 适用场景 | 特性说明 |
 | --- | --- | --- |
@@ -9,6 +9,9 @@
 | `cn-thesis-tsinghua` | 清华学位论文预设 | `第 1 章` 黑体居中、按章短横编号（`\numberwithin` `1-1`）、封面信息表、独创性声明、致谢与 GB/T 7714 |
 | `cn-thesis-pku` | 北大学位论文预设 | `第一章` 汉字章号、按章点分编号（`1.1`）、2.8cm 装订边、高校眉题与 GB/T 7714 |
 | `cn-thesis-zju` | 浙大学位论文预设 | `第 1 章`、按章点分编号（`1.1`）、中英双题名封面、独创性声明与 GB/T 7714 |
+| `cn-thesis-fudan` | 复旦学位论文预设 | `第一章` 汉字章号、按章点分编号（`1.1`）、左 3.0cm 装订边、双语封面与 GB/T 7714 |
+| `cn-thesis-sjtu` | 上交学位论文预设 | `第一章` 汉字章号、按章短横编号（`1-1`）、左右 3.0cm 边距、双语封面与 GB/T 7714 |
+| `cn-thesis-ustc` | 中科大学生学位论文预设 | `第 1 章`、按章点分编号（`1.1`）、左右 2.8cm 边距、双语封面与 GB/T 7714 |
 | `ieee` | IEEE 双栏会议/期刊 | `IEEEtran` 双栏 + 兼容 `subcaption` 保护 + `IEEEtran` 参考文献样式，含中文自动注入 `ctex` |
 | `acm` | ACM 风格双栏会议 | Letter 紧凑双栏几何、`booktabs`、含中文自动注入 `ctex` |
 | `arxiv` | 英文/中英预印本与技术报告 | `article` 单栏、`geometry`、`booktabs`、`yf-colors.tex` |

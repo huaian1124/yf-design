@@ -29,7 +29,7 @@ from thesis_presets import (
     strip_chapter_prefix,
 )
 
-TEMPLATES = ("cn-article", "cn-thesis", "cn-thesis-tsinghua", "cn-thesis-pku", "cn-thesis-zju", "ieee", "acm", "arxiv")
+TEMPLATES = ("cn-article", *THESIS_TEMPLATE_NAMES, "ieee", "acm", "arxiv")
 CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 
 _LISTINGS_LANG_MAP: dict[str, str] = {
@@ -885,6 +885,13 @@ def generate_latex_project(
                 f"    \\textbf{{{lbl}：}} & \\underline{{\\makebox[6.8cm][c]{{{val}}}}}"
                 for lbl, val in info_rows
             )
+            title_plain_len = len(str(spec.get("title") or "").strip())
+            if title_plain_len <= 14:
+                cover_title_size = "\\Huge"
+            elif title_plain_len <= 20:
+                cover_title_size = "\\fontsize{20pt}{28pt}\\selectfont"
+            else:
+                cover_title_size = "\\LARGE"
             doc_lines.extend([
                 "\\begin{document}",
                 "\\begin{titlepage}",
@@ -894,11 +901,11 @@ def generate_latex_project(
                 f"  {{\\LARGE\\heiti\\bfseries\\color{{yfAccent}} {univ_tex} \\par}}" if univ_tex else "",
                 f"  \\vspace{{0.4cm}}{{\\Large\\heiti {deg_tex} \\par}}",
                 "  \\vspace{1.8cm}",
-                f"  {{\\Huge\\heiti\\bfseries\\color{{yfInk}} {title} \\par}}",
-                f"  \\vspace{{0.5cm}}{{\\Large\\color{{yfMuted}} {title_en_tex} \\par}}" if title_en_tex else "",
+                f"  {{{cover_title_size}\\heiti\\bfseries\\color{{yfInk}} {title} \\par}}",
+                f"  \\vspace{{0.5cm}}{{\\large\\bfseries\\color{{yfMuted}} {title_en_tex} \\par}}" if title_en_tex else "",
                 f"  \\vspace{{0.4cm}}{{\\large\\color{{yfMuted}} {subtitle} \\par}}" if subtitle else "",
                 "  \\vspace{2.2cm}",
-                "  \\begin{tabular}{rl}",
+                "  \\begin{tabular}{r@{\\hspace{0.4em}}l}",
                 table_rows,
                 "  \\end{tabular}",
                 "  \\vfill",

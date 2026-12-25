@@ -1163,15 +1163,43 @@ def render_paper_html(
   size: {page_size};
   margin: {page_margin_css};
   @top-right {{ content: none; }}
-  @top-center {{ content: none; }}
-  @bottom-center {{ content: counter(page, upper-roman); font-size: 8.5pt; color: {theme['semantic']['text_secondary']}; }}
+  @top-center {{
+    content: "{running_header}";
+    font-family: "SimSun", "Songti SC", "Noto Serif CJK SC", serif;
+    font-size: 8.5pt;
+    color: {theme['semantic']['text_secondary']};
+    border-bottom: 0.5pt solid {theme['semantic']['border_subtle']};
+    padding-bottom: 3pt;
+    margin-bottom: 6pt;
+    width: 100%;
+  }}
+  @bottom-center {{
+    content: counter(page, upper-roman);
+    font-family: "Times New Roman", "SimSun", Georgia, serif;
+    font-size: 9.5pt;
+    color: {theme['semantic']['text_secondary']};
+  }}
 }}
 @page body_page {{
   size: {page_size};
   margin: {page_margin_css};
   @top-right {{ content: none; }}
-  @top-center {{ content: "{running_header}"; font-size: 8.5pt; color: {theme['semantic']['text_secondary']}; }}
-  @bottom-center {{ content: counter(page); font-size: 8.5pt; color: {theme['semantic']['text_secondary']}; }}
+  @top-center {{
+    content: "{running_header}";
+    font-family: "SimSun", "Songti SC", "Noto Serif CJK SC", serif;
+    font-size: 8.5pt;
+    color: {theme['semantic']['text_secondary']};
+    border-bottom: 0.5pt solid {theme['semantic']['border_subtle']};
+    padding-bottom: 3pt;
+    margin-bottom: 6pt;
+    width: 100%;
+  }}
+  @bottom-center {{
+    content: counter(page);
+    font-family: "Times New Roman", "SimSun", Georgia, serif;
+    font-size: 9.5pt;
+    color: {theme['semantic']['text_secondary']};
+  }}
 }}
 """
     return f"""<!doctype html>
@@ -1546,7 +1574,7 @@ header.thesis-cover {{
 }}
 .thesis-meta-grid .tm-k {{
   width: 6.5em;
-  font-weight: 600;
+  font-weight: 700;
   flex-shrink: 0;
   text-align: right;
   white-space: nowrap;
@@ -1559,7 +1587,8 @@ header.thesis-cover {{
   font-variant-numeric: tabular-nums;
 }}
 .thesis-declaration {{
-  page: thesis_cover;
+  page: front_roman;
+  counter-reset: page 1;
   break-after: page;
   page-break-after: always;
 }}

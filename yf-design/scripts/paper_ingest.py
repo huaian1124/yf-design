@@ -1480,7 +1480,7 @@ def import_pdf_to_markdown(
 def init_paper_project(out_dir: Path, *, template: str = "cn-article") -> dict[str, Any]:
     """在 out_dir 一键生成开箱即可 compile 的单源 Markdown 论文脚手架（manuscript.md + refs.bib + fig1.chart.json）。"""
     tpl = template.strip().lower()
-    valid_init_tpls = ("cn-article", "cn-thesis", "cn-thesis-tsinghua", "cn-thesis-pku", "cn-thesis-zju", "ieee", "arxiv")
+    valid_init_tpls = ("cn-article", *thesis_presets.THESIS_TEMPLATE_NAMES, "ieee", "arxiv")
     if tpl not in valid_init_tpls:
         raise ValueError(f"未知论文脚手架模板 {template!r}，可选：{', '.join(valid_init_tpls)}")
 
@@ -1490,8 +1490,10 @@ def init_paper_project(out_dir: Path, *, template: str = "cn-article") -> dict[s
     docx_tpl = tpl if thesis_presets.is_thesis_template(tpl) else "cn-paper"
     columns = 2 if tpl == "ieee" else 1
     extra_frontmatter = ""
+    chapter_numbering = False
     if thesis_presets.is_thesis_template(tpl):
         preset = thesis_presets.get_thesis_preset(tpl)
+        chapter_numbering = bool(preset.get("chapter_numbering", False))
         extra_frontmatter = (
             "toc: true\n"
             "bib_style: gbt7714-numerical\n"
@@ -1515,6 +1517,9 @@ def init_paper_project(out_dir: Path, *, template: str = "cn-article") -> dict[s
                 "declaration: true\n"
                 "acknowledgements: 感谢导师在课题研究与论文撰写过程中的悉心指导。\n"
             )
+
+    fig_caption = "训练与验证损失收敛曲线" if chapter_numbering else "图 1 训练与验证损失收敛曲线"
+    tab_caption = "不同优化配置下的实验指标对比" if chapter_numbering else "表 1 不同优化配置下的实验指标对比"
 
     manuscript_text = f"""---
 title: 单源学术论文自动化编排与三端一致性研究
@@ -1556,11 +1561,11 @@ def train_step(loss_val: float, lr: float = 0.01) -> float:
 
 ## 3 实验结果
 
-如图@fig:conv 所示，验证集损失在五个训练周期内稳定收敛；具体指标对比见@tab:metrics。
+如@fig:conv 所示，验证集损失在五个训练周期内稳定收敛；具体指标对比见@tab:metrics。
 
-![训练与验证损失收敛曲线](fig1.chart.json){{#fig:conv}}
+![{fig_caption}](fig1.chart.json){{#fig:conv}}
 
-<!-- caption: 不同优化配置下的实验指标对比 {{#tab:metrics}} -->
+<!-- caption: {tab_caption} {{#tab:metrics}} -->
 | 配置方案 | 准确率(%) | 宏平均F1(%) | 推理延迟(ms) |
 | :--- | ---: | ---: | ---: |
 | 基线模型 | 88.4 | 87.9 | 14.2 |
@@ -1569,7 +1574,7 @@ def train_step(loss_val: float, lr: float = 0.01) -> float:
 - 相较基线方案，本文方案在@tab:metrics 中实现了 5.2 个百分点的准确率提升。
 - 收敛曲线@fig:conv 与目标函数@eq:loss 保持一致的下降趋势。
 
-[^1]: 本脚手架由 `paper_ingest.py init` 自动生成，可直接执行 `compile` 输出三端成品[@vaswani2017]。
+[^1]: 本脚手架由 `paper_ingest.py init` 自动生成，可直接执行 `compile` 输出三端成品。
 """
 
     bib_text = """@inproceedings{vaswani2017,
@@ -1592,6 +1597,7 @@ def train_step(loss_val: float, lr: float = 0.01) -> float:
         "title": "训练与验证损失收敛曲线",
         "xlabel": "Epoch",
         "ylabel": "Loss",
+        "figsize": [6.8, 4.2],
         "series": [
             {"label": "Train", "x": [1, 2, 3, 4, 5], "y": [1.38, 0.89, 0.58, 0.41, 0.29]},
             {"label": "Val", "x": [1, 2, 3, 4, 5], "y": [1.46, 0.97, 0.67, 0.51, 0.42]},
@@ -1626,7 +1632,7 @@ def main(argv: list[str] | None = None) -> int:
     p_init.add_argument(
         "--template",
         default="cn-article",
-        choices=("cn-article", "cn-thesis", "cn-thesis-tsinghua", "cn-thesis-pku", "cn-thesis-zju", "ieee", "arxiv"),
+        choices=("cn-article", *thesis_presets.THESIS_TEMPLATE_NAMES, "ieee", "arxiv"),
     )
 
     p_parse = sub.add_parser("parse", help="将 Markdown 论文解析为统一 JSON 规范")
@@ -1639,7 +1645,7 @@ def main(argv: list[str] | None = None) -> int:
     p_cmp.add_argument("--targets", default="docx,latex,pdf", help="逗号分隔：docx,latex,pdf")
     p_cmp.add_argument(
         "--latex-template",
-        choices=("cn-article", "cn-thesis", "cn-thesis-tsinghua", "cn-thesis-pku", "cn-thesis-zju", "ieee", "acm", "arxiv"),
+        choices=("cn-article", *thesis_presets.THESIS_TEMPLATE_NAMES, "ieee", "acm", "arxiv"),
     )
     p_cmp.add_argument("--palette", choices=sorted(ALL_PALETTES.keys()))
     p_cmp.add_argument("--template-docx", type=Path, help="可选：复用已有高校/期刊 .docx 样式模板")

@@ -243,13 +243,14 @@ def test_gbt7714_types_authors_compression_and_author_year() -> None:
 
 
 def test_thesis_presets_api() -> None:
-    """测试 4 套学位论文预设参数、中文数字转换与元数据覆盖。"""
-    assert thesis_presets.THESIS_TEMPLATE_NAMES == (
+    """测试学位论文预设参数、中文数字转换与元数据覆盖（兼容后续新增高校预设）。"""
+    for expected_tpl in (
         "cn-thesis",
         "cn-thesis-tsinghua",
         "cn-thesis-pku",
         "cn-thesis-zju",
-    )
+    ):
+        assert expected_tpl in thesis_presets.THESIS_TEMPLATE_NAMES
     assert thesis_presets.int_to_chinese(1) == "一"
     assert thesis_presets.int_to_chinese(10) == "十"
     assert thesis_presets.int_to_chinese(12) == "十二"

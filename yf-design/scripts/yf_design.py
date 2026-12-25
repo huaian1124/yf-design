@@ -1,4 +1,4 @@
-"""yf-design v4.3.0 统一薄总入口（零重依赖、毫秒级启动、24 项子命令透明透传 + 全链路 showcase 演练）。"""
+"""yf-design v4.4.0 统一薄总入口（零重依赖、毫秒级启动、25 项子命令透明透传 + 全链路 showcase 演练）。"""
 from __future__ import annotations
 
 import argparse
@@ -8,7 +8,7 @@ import subprocess
 import sys
 from typing import Any
 
-VERSION = "4.3.0"
+VERSION = "4.4.0"
 SCRIPT_DIR = Path(__file__).resolve().parent
 
 COMMAND_GROUPS: tuple[tuple[str, tuple[tuple[str, str, str], ...]], ...] = (
@@ -18,9 +18,10 @@ COMMAND_GROUPS: tuple[tuple[str, tuple[tuple[str, str, str], ...]], ...] = (
             ("paper", "paper_ingest.py", "Markdown 单源论文脚手架、反向导入与多端编排"),
             ("docx", "docx_builder.py", "出版级 Word (.docx) / 高校学位论文排版、批注修订与母版审计"),
             ("pdf", "pdf_builder.py", "出版级 HTML/CSS Paged Media PDF 与拆合/水印"),
-            ("latex", "latex_builder.py", "LaTeX 8 模板（含清华/北大/浙大）校验与 Tectonic/XeLaTeX 编译"),
+            ("latex", "latex_builder.py", "LaTeX 11 模板（含清华/北大/浙大/复旦/上交/中科大）校验与 Tectonic/XeLaTeX 编译"),
             ("bib", "gbt7714.py", "GB/T 7714-2015 参考文献解析、双体制格式化与字段审计"),
             ("paper-audit", "thesis_audit.py", "学位论文与学术稿件 DOCX/PDF 形式审查器与离线审计报告"),
+            ("paper-fix", "thesis_fixer.py", "存量 Word 论文无损自动修复、原位审阅批注与双模式前后对比报告"),
         ),
     ),
     (
@@ -133,15 +134,6 @@ def run_showcase(
     paper_dist = paper_dir / "dist"
     init_res = paper_ingest.init_paper_project(paper_dir, template="cn-article")
     md_path = Path(init_res["manuscript"])
-    # 清理脚手架中会触发形式审查的冗余前缀、脚注裸引文键并补齐单篇论文图表编号前缀，确保 0 error 通过形式审查
-    md_text = md_path.read_text(encoding="utf-8")
-    md_text = (
-        md_text.replace("如图@fig:conv", "如@fig:conv")
-        .replace("输出三端成品[@vaswani2017]。", "输出三端成品。")
-        .replace("![训练与验证损失收敛曲线](fig1.chart.json){#fig:conv}", "![图 1  训练与验证损失收敛曲线](fig1.chart.json){#fig:conv}")
-        .replace("<!-- caption: 不同优化配置下的实验指标对比 {#tab:metrics} -->", "<!-- caption: 表 1  不同优化配置下的实验指标对比 {#tab:metrics} -->")
-    )
-    md_path.write_text(md_text, encoding="utf-8")
     if skip_latex_compile:
         paper_res = paper_ingest.compile_markdown_paper(
             md_path,

@@ -1,14 +1,14 @@
 ---
 name: yf-design
-description: 统一视觉设计与学术文档出版技能（融合 yf-image v2.1.0、yf-aesthetic v1.4.0 与品牌设计体系）。支持网页与应用 UI 静态+浅/深色真浏览器渲染审美审查、海报 5 模板/参考图一键套色/离线可视化调参器及 2K PNG/JPG/PDF/分层 PSD、位图抠图分层、品牌 Logo/CIP/零 API 几何 SVG/ISO V1–V10 矢量 QR 码/Banner、单文件离线双模式交付审阅看板、存量 Word/PDF 反向导入与国内高校学位论文（清华/北大/浙大）+ GB/T 7714-2015 双体制参考文献 DOCX/PDF/LaTeX 8 模板真编译与 DOCX/PDF 论文形式审查器、XLSX 动态公式与反向抽三线表，以及 AI 生图、科研统计自动检验显著性标注、顶刊 17 类配图/Sugiyama 自动分层架构图与期刊复合图组图器。
+description: 统一视觉设计与学术文档出版技能（融合 yf-image v2.1.0、yf-aesthetic v1.4.0 与品牌设计体系）。支持网页与应用 UI 静态+浅/深色真浏览器渲染审美审查、海报 5 模板/参考图一键套色/离线可视化调参器及 2K PNG/JPG/PDF/分层 PSD、位图抠图分层、品牌 Logo/CIP/零 API 几何 SVG/ISO V1–V10 矢量 QR 码/Banner、单文件离线双模式交付审阅看板、存量 Word/PDF 反向导入与国内 6 所高校学位论文（清华/北大/浙大/复旦/上交/中科大）+ GB/T 7714-2015 双体制参考文献 DOCX/PDF/LaTeX 11 模板真编译、DOCX/PDF 形式审查与存量 Word 一键无损自动修复、XLSX 动态公式与反向抽三线表，以及 AI 生图、科研统计自动检验显著性标注、顶刊 17 类配图/Sugiyama 自动分层架构图与期刊复合图组图器。
 license: MIT
 metadata:
-  version: "4.3.0"
+  version: "4.4.0"
 ---
 
-# yf-design v4.3.0
+# yf-design v4.4.0
 
-> **统一总入口**：所有能力均可通过 `scripts/yf_design.py <子命令>` 统一调用（24 项：`paper`/`docx`/`pdf`/`latex`/`bib`/`paper-audit`/`table`/`figure`/`stats`/`compose`/`poster`/`factory`/`studio`/`cutout`/`brand`/`qr`/`image-gen`/`palette`/`extract-palette`/`audit-image`/`ui-audit`/`review`/`doctor`/`showcase`），亦 100% 兼容各子脚本直调。
+> **统一总入口**：所有能力均可通过 `scripts/yf_design.py <子命令>` 统一调用（25 项：`paper`/`docx`/`pdf`/`latex`/`bib`/`paper-audit`/`paper-fix`/`table`/`figure`/`stats`/`compose`/`poster`/`factory`/`studio`/`cutout`/`brand`/`qr`/`image-gen`/`palette`/`extract-palette`/`audit-image`/`ui-audit`/`review`/`doctor`/`showcase`），亦 100% 兼容各子脚本直调。
 
 ## 全局铁律（所有媒介通用）
 
@@ -25,9 +25,9 @@ metadata:
 | 已有 PNG/JPG 抠主体、语义分层与 16 位可编辑蒙版转 PSD | [位图转 PSD](references/image-to-psd.md) | `scripts/image_to_psd.py` |
 | 品牌视觉简报、Logo、零 API 几何 SVG、ISO V1–V10 矢量 QR 码、CIP 样机、Banner | [品牌视觉与多端物料](references/brand-identity.md) | `scripts/brand_kit.py`、`scripts/qr_svg.py`、`scripts/image_gen.py` |
 | 单文件离线交互式交付审阅看板（浅/深双模式、分类筛选、灰度预览与灯箱） | [品牌视觉与多端物料](references/brand-identity.md) | `scripts/review_board.py`、`scripts/ui_audit.py` |
-| 存量 Word/PDF 反向导入、高校学位论文（清华/北大/浙大）+ GB/T 7714 编排与形式审查 | [论文与 DOCX 排版](references/docx-paper.md) | `scripts/paper_ingest.py`、`scripts/docx_builder.py`、`scripts/gbt7714.py`、`scripts/thesis_presets.py`、`scripts/thesis_audit.py` |
+| 存量 Word/PDF 反向导入、6 校学位论文 + GB/T 7714 编排、形式审查与一键无损修复 | [论文与 DOCX 排版](references/docx-paper.md) | `scripts/paper_ingest.py`、`scripts/docx_builder.py`、`scripts/gbt7714.py`、`scripts/thesis_presets.py`、`scripts/thesis_audit.py`、`scripts/thesis_fixer.py` |
 | 专业 Excel（`.xlsx`）公式/两级表头、条件格式与 `.xlsx` 反向抽三线表 | [表格与三线表](references/tables-xlsx.md) | `scripts/table_builder.py` |
 | 出版级 PDF 排版（离线公式/代码块）、拆合转图、抽取、中文水印与视觉审计 | [出版级 PDF](references/pdf-publish.md) | `scripts/pdf_builder.py`、`scripts/aesthetic_audit.py` |
-| LaTeX 论文（8 模板含高校预设/GB7714/代码块/子图）静态校验、真编译日志诊断与视觉审计 | [LaTeX 论文双引擎](references/latex-paper.md) | `scripts/latex_builder.py`、`scripts/gbt7714.py`、`scripts/thesis_presets.py` |
+| LaTeX 论文（11 模板含 6 校预设/GB7714/代码块/子图）静态校验、真编译日志诊断与视觉审计 | [LaTeX 论文双引擎](references/latex-paper.md) | `scripts/latex_builder.py`、`scripts/gbt7714.py`、`scripts/thesis_presets.py` |
 | AI 生图、科研统计检验、顶刊 17 类配图/分层架构图与期刊复合图组图器 | [生图与科研配图](references/image-and-figures.md) | `scripts/stats_engine.py`、`scripts/figure_chart.py`、`scripts/figure_advanced.py`、`scripts/diagram_layout.py`、`scripts/figure_composer.py`、`scripts/image_gen.py` |
 | 首次初始化、分能力依赖安装与 `--doctor` 只读环境自检 | [安装与运行环境](references/install.md) | `scripts/setup_runtime.py` |
