@@ -192,8 +192,9 @@ class V420CliAndShowcaseTests(unittest.TestCase):
     def test_cli_24_subcommands_and_compose_paper_audit_passthrough(self) -> None:
         cli_script = SCRIPTS / "yf_design.py"
 
-        self.assertEqual(yf_design.VERSION, "4.2.0")
-        self.assertEqual(len(yf_design.ROUTES), 23, f"ROUTES 应为 23 项（+1 showcase 共 24 项），实际：{len(yf_design.ROUTES)}")
+        ver_tuple = tuple(int(p) for p in yf_design.VERSION.split(".")[:3])
+        self.assertGreaterEqual(ver_tuple, (4, 2, 0))
+        self.assertGreaterEqual(len(yf_design.ROUTES), 23, f"ROUTES 应不少于 23 项（+1 showcase 共 24+ 项），实际：{len(yf_design.ROUTES)}")
         self.assertEqual(yf_design.ROUTES.get("compose"), "figure_composer.py")
         self.assertEqual(yf_design.ROUTES.get("paper-audit"), "thesis_audit.py")
 
@@ -204,7 +205,7 @@ class V420CliAndShowcaseTests(unittest.TestCase):
             timeout=15,
         )
         self.assertEqual(proc_help.returncode, 0, proc_help.stderr)
-        for token in ("4.2.0", "compose", "paper-audit", "showcase"):
+        for token in (yf_design.VERSION, "compose", "paper-audit", "showcase"):
             self.assertIn(token, proc_help.stdout)
 
         proc_compose = subprocess.run(

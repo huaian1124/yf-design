@@ -689,6 +689,411 @@ def compare_multiple_groups(
     }
 
 
+def _trapezoid(y: np.ndarray, x: np.ndarray) -> float:
+    """梯形数值积分，兼容 NumPy 2.x 的 np.trapezoid 与旧版 np.trapz。"""
+    trapz_fn = getattr(np, "trapezoid", None)
+    if trapz_fn is not None:
+        return float(trapz_fn(y, x))
+    return float(np.trapz(y, x))
+
+
+def _roc_pr_core(y_bin: np.ndarray, scores: np.ndarray) -> dict[str, Any]:
+    """在已校验的二分类标签与有限预测分数上精确计算 ROC/PR 曲线与积分指标（正确处理并列分数 tie）。"""
+    order = np.argsort(-scores, kind="mergesort")
+    y_sorted = y_bin[order]
+    s_sorted = scores[order]
+
+    pos = int(np.sum(y_sorted == 1))
+    neg = int(y_sorted.size - pos)
+
+    distinct_idxs = np.where(np.diff(s_sorted) != 0.0)[0]
+    thresh_idxs = np.r_[distinct_idxs, y_sorted.size - 1]
+
+    tps = np.cumsum(y_sorted)[thresh_idxs].astype(float)
+    fps = (thresh_idxs + 1).astype(float) - tps
+    thresh_vals = s_sorted[thresh_idxs]
+
+    fpr = np.r_[0.0, fps / float(neg)]
+    tpr = np.r_[0.0, tps / float(pos)]
+    roc_thresholds = np.r_[float(s_sorted[0]) + 1.0, thresh_vals]
+    auc = _trapezoid(tpr, fpr)
+
+    j_vals = tpr - fpr
+    best_j_idx = int(np.argmax(j_vals))
+    best_youden = {
+        "fpr": float(fpr[best_j_idx]),
+        "tpr": float(tpr[best_j_idx]),
+        "threshold": float(roc_thresholds[best_j_idx]),
+        "youden_j": float(j_vals[best_j_idx]),
+    }
+
+    prec_raw = tps / (tps + fps)
+    rec_raw = tps / float(pos)
+    recall = np.r_[0.0, rec_raw]
+    precision = np.r_[1.0, prec_raw]
+    ap = float(np.sum(np.diff(recall) * precision[1:]))
+
+    denom = prec_raw + rec_raw
+    f1_vals = np.where(denom > 0.0, 2.0 * prec_raw * rec_raw / denom, 0.0)
+    best_f1_idx = int(np.argmax(f1_vals))
+    best_f1 = {
+        "recall": float(rec_raw[best_f1_idx]),
+        "precision": float(prec_raw[best_f1_idx]),
+        "threshold": float(thresh_vals[best_f1_idx]),
+        "f1": float(f1_vals[best_f1_idx]),
+    }
+
+    return {
+        "fpr": fpr,
+        "tpr": tpr,
+        "roc_thresholds": roc_thresholds,
+        "auc": float(auc),
+        "best_youden": best_youden,
+        "recall": recall,
+        "precision": precision,
+        "pr_thresholds": thresh_vals,
+        "ap": float(ap),
+        "best_f1": best_f1,
+    }
+
+
+def compute_roc_pr(
+    y_true: Any,
+    y_score: Any,
+    *,
+    n_bootstrap: int = 400,
+    ci: float = 0.95,
+    seed: int = 42,
+    n_grid: int = 101,
+) -> dict[str, Any]:
+    """纯 NumPy 计算二分类 ROC/PR 曲线、AUC/AP、最优阈值与确定性分层 Bootstrap 置信区间。"""
+    if y_true is None or y_score is None:
+        raise ValueError("y_true 与 y_score 均不能为空")
+    seq_y = list(y_true)
+    seq_s = list(y_score)
+    if len(seq_y) != len(seq_s):
+        raise ValueError(f"y_true 与 y_score 长度不一致（{len(seq_y)} vs {len(seq_s)}）")
+    if not (0.0 < float(ci) < 1.0):
+        raise ValueError(f"ci 须位于 (0, 1) 之间，实际为 {ci}")
+    if int(n_grid) < 2:
+        raise ValueError(f"n_grid 须 >= 2，实际为 {n_grid}")
+
+    clean_y: list[int] = []
+    clean_s: list[float] = []
+    for vy, vs in zip(seq_y, seq_s):
+        if vy is None or vs is None:
+            continue
+        try:
+            fy = float(vy)
+            fs = float(vs)
+        except (TypeError, ValueError):
+            continue
+        if not (math.isfinite(fy) and math.isfinite(fs)):
+            continue
+        if fy not in (0.0, 1.0):
+            raise ValueError(f"y_true 仅支持二分类 0/1 标签，发现非法值：{vy}")
+        clean_y.append(int(fy))
+        clean_s.append(fs)
+
+    y_arr = np.asarray(clean_y, dtype=int)
+    s_arr = np.asarray(clean_s, dtype=float)
+    n = int(y_arr.size)
+    pos = int(np.sum(y_arr == 1))
+    neg = int(n - pos)
+    if pos < 1 or neg < 1:
+        raise ValueError(f"ROC/PR 计算要求正负样本各至少 1 例（当前 pos={pos}, neg={neg}）")
+
+    core = _roc_pr_core(y_arr, s_arr)
+    prevalence = float(pos / n)
+
+    auc_ci: list[float] | None = None
+    ap_ci: list[float] | None = None
+    roc_band: dict[str, list[float]] | None = None
+    pr_band: dict[str, list[float]] | None = None
+    used_bootstrap = 0
+
+    n_boot = int(n_bootstrap)
+    if n_boot > 0 and pos >= 2 and neg >= 2:
+        used_bootstrap = n_boot
+        rng = np.random.default_rng(int(seed))
+        pos_scores = s_arr[y_arr == 1]
+        neg_scores = s_arr[y_arr == 0]
+        grid = np.linspace(0.0, 1.0, int(n_grid))
+        boot_y = np.r_[np.ones(pos, dtype=int), np.zeros(neg, dtype=int)]
+        boot_aucs = np.empty(n_boot, dtype=float)
+        boot_aps = np.empty(n_boot, dtype=float)
+        boot_tprs = np.empty((n_boot, grid.size), dtype=float)
+        boot_precs = np.empty((n_boot, grid.size), dtype=float)
+
+        for b in range(n_boot):
+            p_idx = rng.integers(0, pos, size=pos)
+            n_idx = rng.integers(0, neg, size=neg)
+            b_scores = np.r_[pos_scores[p_idx], neg_scores[n_idx]]
+            b_core = _roc_pr_core(boot_y, b_scores)
+            boot_aucs[b] = b_core["auc"]
+            boot_aps[b] = b_core["ap"]
+            boot_tprs[b] = np.interp(grid, b_core["fpr"], b_core["tpr"])
+            boot_precs[b] = np.interp(grid, b_core["recall"], b_core["precision"])
+
+        alpha = 1.0 - float(ci)
+        q_lo = 100.0 * (alpha / 2.0)
+        q_hi = 100.0 * (1.0 - alpha / 2.0)
+        auc_ci = [float(np.percentile(boot_aucs, q_lo)), float(np.percentile(boot_aucs, q_hi))]
+        ap_ci = [float(np.percentile(boot_aps, q_lo)), float(np.percentile(boot_aps, q_hi))]
+        roc_band = {
+            "x": grid.tolist(),
+            "y_mean": np.mean(boot_tprs, axis=0).tolist(),
+            "y_low": np.percentile(boot_tprs, q_lo, axis=0).tolist(),
+            "y_high": np.percentile(boot_tprs, q_hi, axis=0).tolist(),
+        }
+        pr_band = {
+            "x": grid.tolist(),
+            "y_mean": np.mean(boot_precs, axis=0).tolist(),
+            "y_low": np.percentile(boot_precs, q_lo, axis=0).tolist(),
+            "y_high": np.percentile(boot_precs, q_hi, axis=0).tolist(),
+        }
+
+    return {
+        "n": n,
+        "n_pos": pos,
+        "n_neg": neg,
+        "prevalence": prevalence,
+        "fpr": core["fpr"].tolist(),
+        "tpr": core["tpr"].tolist(),
+        "roc_thresholds": core["roc_thresholds"].tolist(),
+        "auc": core["auc"],
+        "auc_ci": auc_ci,
+        "best_youden": core["best_youden"],
+        "recall": core["recall"].tolist(),
+        "precision": core["precision"].tolist(),
+        "pr_thresholds": core["pr_thresholds"].tolist(),
+        "ap": core["ap"],
+        "ap_ci": ap_ci,
+        "best_f1": core["best_f1"],
+        "roc_band": roc_band,
+        "pr_band": pr_band,
+        "ci": float(ci),
+        "n_bootstrap": used_bootstrap,
+    }
+
+
+def compute_confusion_metrics(
+    matrix_or_y_true: Any,
+    y_pred: Any = None,
+    *,
+    labels: list[str] | None = None,
+) -> dict[str, Any]:
+    """计算多分类混淆矩阵与 Accuracy、Macro/Weighted F1、Cohen's κ 及逐类指标（除零安全）。"""
+    if y_pred is None:
+        raw_mat = np.asarray(matrix_or_y_true, dtype=float)
+        if raw_mat.ndim != 2 or raw_mat.shape[0] == 0 or raw_mat.shape[0] != raw_mat.shape[1]:
+            raise ValueError("混淆矩阵须为非空二维方阵")
+        if not np.all(np.isfinite(raw_mat)) or np.any(raw_mat < 0):
+            raise ValueError("混淆矩阵元素须为有限非负整数")
+        if not np.all(np.abs(raw_mat - np.round(raw_mat)) < 1e-9):
+            raise ValueError("混淆矩阵元素须为非负整数")
+        mat = np.round(raw_mat).astype(int)
+        k = int(mat.shape[0])
+        if labels is None:
+            resolved_labels = [str(i) for i in range(k)]
+        else:
+            if len(labels) != k:
+                raise ValueError(f"labels 长度（{len(labels)}）须与混淆矩阵阶数（{k}）一致")
+            resolved_labels = [str(lb) for lb in labels]
+    else:
+        yt_list = list(matrix_or_y_true)
+        yp_list = list(y_pred)
+        if len(yt_list) != len(yp_list) or len(yt_list) == 0:
+            raise ValueError("y_true 与 y_pred 须非空且长度一致")
+        if labels is None:
+            seen: list[Any] = []
+            for v in yt_list + yp_list:
+                if v not in seen:
+                    seen.append(v)
+            try:
+                ordered = sorted(seen)
+            except TypeError:
+                ordered = seen
+            resolved_labels = [str(v) for v in ordered]
+            label_to_idx = {str(v): i for i, v in enumerate(ordered)}
+        else:
+            if len(labels) == 0:
+                raise ValueError("labels 不能为空")
+            resolved_labels = [str(lb) for lb in labels]
+            label_to_idx = {lb: i for i, lb in enumerate(resolved_labels)}
+        k = len(resolved_labels)
+        mat = np.zeros((k, k), dtype=int)
+        for vt, vp in zip(yt_list, yp_list):
+            st, sp = str(vt), str(vp)
+            if st not in label_to_idx or sp not in label_to_idx:
+                raise ValueError(f"样本标签 ({vt!r}, {vp!r}) 不在指定 labels 集合中")
+            mat[label_to_idx[st], label_to_idx[sp]] += 1
+
+    total = int(np.sum(mat))
+    support = np.sum(mat, axis=1)
+    predicted = np.sum(mat, axis=0)
+    tp = np.diag(mat)
+
+    norm_mat = np.zeros_like(mat, dtype=float)
+    for i in range(k):
+        if support[i] > 0:
+            norm_mat[i, :] = mat[i, :] / float(support[i])
+
+    accuracy = float(np.sum(tp) / total) if total > 0 else 0.0
+    per_class: list[dict[str, Any]] = []
+    for i in range(k):
+        sup_i = int(support[i])
+        pred_i = int(predicted[i])
+        tp_i = int(tp[i])
+        prec_i = float(tp_i / pred_i) if pred_i > 0 else 0.0
+        rec_i = float(tp_i / sup_i) if sup_i > 0 else 0.0
+        f1_i = float(2.0 * prec_i * rec_i / (prec_i + rec_i)) if (prec_i + rec_i) > 0.0 else 0.0
+        per_class.append({
+            "label": resolved_labels[i],
+            "support": sup_i,
+            "predicted": pred_i,
+            "precision": prec_i,
+            "recall": rec_i,
+            "f1": f1_i,
+        })
+
+    macro_precision = float(np.mean([c["precision"] for c in per_class])) if per_class else 0.0
+    macro_recall = float(np.mean([c["recall"] for c in per_class])) if per_class else 0.0
+    macro_f1 = float(np.mean([c["f1"] for c in per_class])) if per_class else 0.0
+    weighted_f1 = (
+        float(sum(c["f1"] * c["support"] for c in per_class) / total)
+        if total > 0
+        else 0.0
+    )
+
+    if total > 0:
+        pe = float(np.sum(support.astype(float) * predicted.astype(float)) / float(total * total))
+        if abs(1.0 - pe) < 1e-12:
+            cohen_kappa = 1.0 if abs(1.0 - accuracy) < 1e-12 else 0.0
+        else:
+            cohen_kappa = float((accuracy - pe) / (1.0 - pe))
+    else:
+        cohen_kappa = 0.0
+
+    return {
+        "matrix": [[int(v) for v in row] for row in mat.tolist()],
+        "normalized": [[float(v) for v in row] for row in norm_mat.tolist()],
+        "labels": resolved_labels,
+        "total": total,
+        "accuracy": accuracy,
+        "macro_precision": macro_precision,
+        "macro_recall": macro_recall,
+        "macro_f1": macro_f1,
+        "weighted_f1": weighted_f1,
+        "cohen_kappa": cohen_kappa,
+        "per_class": per_class,
+    }
+
+
+def compare_paired_groups(
+    before: Any,
+    after: Any,
+    *,
+    method: str = "auto",
+    ci: float = 0.95,
+    names: tuple[str, str] = ("Before", "After"),
+) -> dict[str, Any]:
+    """配对样本前后对比检验（Shapiro-Wilk 差值正态性诊断 + 自动/显式配对 t 或 Wilcoxon + 效应量与均值差 CI）。"""
+    if not (0.0 < float(ci) < 1.0):
+        raise ValueError(f"ci 须位于 (0, 1) 之间，实际为 {ci}")
+    arr_before, arr_after = _clean_paired(before, after)
+    n = int(arr_before.size)
+    if n < 2:
+        raise ValueError(f"配对检验至少需要 2 对有效样本（当前 n={n}）")
+
+    diffs = arr_after - arr_before
+    mean_diff = float(np.mean(diffs))
+    median_diff = float(np.median(diffs))
+    sd_diff = float(np.std(diffs, ddof=1))
+    sem_diff = sd_diff / math.sqrt(n)
+    t_crit = float(stats.t.ppf(0.5 + float(ci) / 2.0, df=n - 1))
+    ci_low = float(mean_diff - t_crit * sem_diff)
+    ci_high = float(mean_diff + t_crit * sem_diff)
+
+    normality_p: float | None = None
+    if n >= 3 and sd_diff > 0.0:
+        with py_warnings.catch_warnings():
+            py_warnings.simplefilter("ignore")
+            sw = stats.shapiro(diffs)
+        if math.isfinite(float(sw.pvalue)):
+            normality_p = float(sw.pvalue)
+
+    meth = str(method or "auto").lower().strip()
+    if meth == "auto":
+        chosen = "paired_ttest" if (n >= 3 and normality_p is not None and normality_p >= 0.05) else "wilcoxon"
+    elif meth in ("paired_ttest", "paired_t"):
+        chosen = "paired_ttest"
+    elif meth == "wilcoxon":
+        chosen = "wilcoxon"
+    else:
+        raise ValueError(f"不支持的配对检验方法：{method}（可选 auto / paired_ttest / wilcoxon）")
+
+    if chosen == "paired_ttest":
+        with py_warnings.catch_warnings():
+            py_warnings.simplefilter("ignore")
+            res = stats.ttest_rel(arr_after, arr_before)
+        stat_v = float(res.statistic)
+        pval = float(res.pvalue)
+        if not math.isfinite(stat_v) or not math.isfinite(pval):
+            if abs(mean_diff) == 0.0:
+                stat_v, pval = 0.0, 1.0
+            else:
+                stat_v = float("inf") if mean_diff > 0.0 else float("-inf")
+                pval = 0.0
+        pval = min(1.0, max(0.0, pval))
+        effect_size = float(mean_diff / sd_diff) if sd_diff > 0.0 else 0.0
+        effect_name = "cohens_dz"
+    else:
+        nz = diffs[diffs != 0.0]
+        if nz.size == 0:
+            stat_v, pval, effect_size = 0.0, 1.0, 0.0
+        else:
+            with py_warnings.catch_warnings():
+                py_warnings.simplefilter("ignore")
+                res = stats.wilcoxon(arr_after, arr_before, alternative="two-sided")
+            stat_v = float(res.statistic)
+            pval = float(res.pvalue)
+            if not math.isfinite(pval):
+                pval = 1.0
+            pval = min(1.0, max(0.0, pval))
+            ranks = stats.rankdata(np.abs(nz))
+            w_pos = float(np.sum(ranks[nz > 0.0]))
+            w_neg = float(np.sum(ranks[nz < 0.0]))
+            denom = w_pos + w_neg
+            effect_size = float((w_pos - w_neg) / denom) if denom > 0.0 else 0.0
+        effect_name = "rank_biserial_r"
+
+    name_a = str(names[0]) if len(names) >= 1 else "Before"
+    name_b = str(names[1]) if len(names) >= 2 else "After"
+    stars = p_to_stars(pval)
+    label = format_p_label(pval, label_format="stars+p")
+
+    return {
+        "method_used": chosen,
+        "n_pairs": n,
+        "names": [name_a, name_b],
+        "before_summary": summarize_group(arr_before, name=name_a),
+        "after_summary": summarize_group(arr_after, name=name_b),
+        "mean_diff": mean_diff,
+        "median_diff": median_diff,
+        "sd_diff": sd_diff,
+        "ci_low": ci_low,
+        "ci_high": ci_high,
+        "statistic": stat_v,
+        "p_value": pval,
+        "stars": stars,
+        "label": label,
+        "effect_size": effect_size,
+        "effect_name": effect_name,
+        "normality_p": normality_p,
+    }
+
+
 def load_groups_from_csv(
     csv_path: Path | str,
     *,

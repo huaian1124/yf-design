@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -13,7 +14,19 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from palette import ALL_PALETTES, colorblind_safe_series, resolve_theme
+import diagram_layout
+import figure_advanced
 import stats_engine
+
+
+_PANEL_PREFIX_RE = re.compile(r"^\s*(?:\([a-zA-Z]\)\s*|[a-zA-Z]\.\s+|[a-z]\s+(?=[^\s]))")
+
+
+def _strip_panel_prefix(title: str) -> str:
+    """剥离多面板子图标题自带的 (a)/a./a 前缀，避免与自动注入的子图角标发生双重编号。"""
+    if not title:
+        return ""
+    return _PANEL_PREFIX_RE.sub("", str(title), count=1).strip()
 
 
 def _format_bar_value(val: float) -> str:
@@ -218,12 +231,25 @@ def _draw_diagram(
 
     nodes = panel.get("nodes", [])
     edges = panel.get("edges", [])
+    groups = panel.get("groups") or []
+    layout_mode = str(panel.get("layout", "")).strip().lower()
+    has_explicit_coords = any(("x" in n or "y" in n) for n in nodes)
+    use_layered = layout_mode == "layered" or (
+        bool(nodes) and not has_explicit_coords and (bool(edges) or bool(groups))
+    )
+    if use_layered:
+        summary = diagram_layout.draw_layered_diagram(ax, panel, colors, theme)
+        panel["_diagram_layout_meta"] = summary
+        return {
+            nid: (float(p["x"]), float(p["y"]), float(p["w"]), float(p["h"]))
+            for nid, p in summary["positions"].items()
+        }
+
     ax.set_xlim(0, 10)
     ax.set_ylim(0, 6)
     ax.axis("off")
 
     # 检测是否为归一化 [0, 1] 坐标系：存在显式坐标且全部节点 x+w <= 1.05 且 y+h <= 1.05
-    has_explicit_coords = any(("x" in n or "y" in n) for n in nodes)
     is_normalized = False
     if has_explicit_coords and nodes:
         is_normalized = all(
@@ -405,14 +431,20 @@ def _draw_panel(ax, panel: dict[str, Any], colors: list[str], theme: dict[str, A
     direct_labels_active = False
     panel_data_vals: list[float] = []
 
+    if kind in figure_advanced.ADVANCED_PANEL_TYPES:
+        return figure_advanced.draw_advanced_panel(ax, panel, colors, theme)
+
     if kind == "diagram":
+        panel.pop("_diagram_layout_meta", None)
         positions = _draw_diagram(ax, panel, colors, theme)
         panel_meta["diagram_nodes"] = {
             nid: {"x": p[0], "y": p[1], "w": p[2], "h": p[3], "cx": p[0] + p[2] / 2.0, "cy": p[1] + p[3] / 2.0}
             for nid, p in positions.items()
         }
+        if "_diagram_layout_meta" in panel:
+            panel_meta["diagram_layout"] = panel.pop("_diagram_layout_meta")
         if title:
-            ax.set_title(title, fontsize=11.2, fontweight="bold", pad=8, loc="left")
+            ax.set_title(figure_advanced.sanitize_mpl_text(title), fontsize=11.2, fontweight="bold", pad=8, loc="left")
         return panel_meta
 
     if kind != "radar":
@@ -653,7 +685,7 @@ def _draw_panel(ax, panel: dict[str, Any], colors: list[str], theme: dict[str, A
                          linewidth=1.8, markersize=4.8, markeredgecolor=bg, markeredgewidth=0.9,
                          label=_series_label(s2, f"Y2-{j + 1}"))
             if panel.get("y2label"):
-                ax2.set_ylabel(panel["y2label"], fontsize=9.8, color=colors[len(series) % len(colors)])
+                ax2.set_ylabel(figure_advanced.sanitize_mpl_text(panel["y2label"]), fontsize=9.8, color=colors[len(series) % len(colors)])
             h1, l1 = ax.get_legend_handles_labels()
             h2, l2 = ax2.get_legend_handles_labels()
             ax.legend(h1 + h2, l1 + l2, fontsize=8.6, frameon=False, loc=panel.get("legend_loc", "best"))
@@ -1128,7 +1160,7 @@ def _draw_panel(ax, panel: dict[str, Any], colors: list[str], theme: dict[str, A
         if panel.get("ylim"):
             ax.set_ylim(*panel["ylim"])
         if title:
-            ax.set_title(title, fontsize=11.2, fontweight="bold", pad=16, loc="left")
+            ax.set_title(figure_advanced.sanitize_mpl_text(title), fontsize=11.2, fontweight="bold", pad=16, loc="left")
         if len(series) > 1:
             ax.legend(fontsize=8.6, frameon=False, loc=panel.get("legend_loc", "upper right"), bbox_to_anchor=(1.22, 1.12))
         return panel_meta
@@ -1230,11 +1262,11 @@ def _draw_panel(ax, panel: dict[str, Any], colors: list[str], theme: dict[str, A
         )
 
     if title:
-        ax.set_title(title, fontsize=11.2, fontweight="bold", pad=18 if omnibus_label else 10, loc="left")
+        ax.set_title(figure_advanced.sanitize_mpl_text(title), fontsize=11.2, fontweight="bold", pad=18 if omnibus_label else 10, loc="left")
     if xlabel:
-        ax.set_xlabel(xlabel, fontsize=9.8, labelpad=6)
+        ax.set_xlabel(figure_advanced.sanitize_mpl_text(xlabel), fontsize=9.8, labelpad=6)
     if ylabel:
-        ax.set_ylabel(ylabel, fontsize=9.8, labelpad=6)
+        ax.set_ylabel(figure_advanced.sanitize_mpl_text(ylabel), fontsize=9.8, labelpad=6)
     if (
         kind not in ("heatmap", "box", "violin", "raincloud")
         and not panel.get("y2_series")
@@ -1281,24 +1313,33 @@ def render_figure(
     stats_results: list[dict[str, Any]] = []
     all_brackets: list[dict[str, Any]] = []
     panel_ylims: list[list[float]] = []
+    panel_titles: list[str] = []
     diagram_nodes: list[dict[str, Any]] = []
+    diagram_layouts: list[dict[str, Any]] = []
 
     try:
         for idx, panel in enumerate(panels):
             is_polar = str(panel.get("type", "line")).lower() == "radar"
             ax = fig.add_subplot(nrows, ncols, idx + 1, polar=is_polar)
-            meta = _draw_panel(ax, panel, colors, theme)
+            panel_draw = dict(panel)
+            if n_panels > 1 and panel_draw.get("title"):
+                panel_draw["title"] = _strip_panel_prefix(str(panel_draw["title"]))
+            meta = _draw_panel(ax, panel_draw, colors, theme)
+            panel_titles.append(ax.get_title(loc="left") or ax.get_title())
             if meta.get("stats") is not None:
                 stats_results.append(meta["stats"])
             if meta.get("brackets"):
                 all_brackets.extend(meta["brackets"])
             if meta.get("diagram_nodes") is not None:
                 diagram_nodes.append(meta["diagram_nodes"])
+            if meta.get("diagram_layout") is not None:
+                diagram_layouts.append(meta["diagram_layout"])
             if not is_polar:
                 y0, y1 = ax.get_ylim()
                 panel_ylims.append([float(y0), float(y1)])
             if n_panels > 1:
-                tag = panel.get("panel_tag") or f"({chr(ord('a') + idx)})"
+                raw_tag = panel.get("panel_tag")
+                tag = str(raw_tag) if raw_tag else chr(ord("a") + idx)
                 tag_x = -0.14 if is_polar else -0.09
                 tag_y = 1.12 if is_polar else 1.08
                 ax.text(
@@ -1314,7 +1355,7 @@ def render_figure(
                 )
 
         if spec.get("suptitle"):
-            fig.suptitle(spec["suptitle"], fontsize=13, fontweight="bold", y=0.99)
+            fig.suptitle(figure_advanced.sanitize_mpl_text(spec["suptitle"]), fontsize=13, fontweight="bold", y=0.99)
         fig.tight_layout(rect=(0, 0, 1, 0.93 if spec.get("suptitle") else 0.98))
 
         out_base.parent.mkdir(parents=True, exist_ok=True)
@@ -1338,7 +1379,9 @@ def render_figure(
         "stats_results": stats_results,
         "brackets": all_brackets,
         "panel_ylims": panel_ylims,
+        "panel_titles": panel_titles,
         "diagram_nodes": diagram_nodes,
+        "diagram_layouts": diagram_layouts,
     }
 
 

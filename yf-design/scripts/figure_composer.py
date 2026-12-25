@@ -190,8 +190,8 @@ def _load_panel_image(
     base_dir: Path | None,
     tmp_dir: Path,
     panel_idx: int,
-) -> tuple[np.ndarray, int, int, str, str]:
-    """加载异源子图（光栅图 / PDF·SVG 矢量 / .chart.json 或内联 chart_spec），返回 (rgba_or_rgb_array, w, h, source_str, source_kind)。"""
+) -> tuple[np.ndarray, int, int, str, str, dict[str, Any] | None]:
+    """加载异源子图（光栅图 / PDF·SVG 矢量 / .chart.json 或内联 chart_spec），返回 (rgba_or_rgb_array, w, h, source_str, source_kind, chart_meta)。"""
     raw_path = panel.get("path")
     inline_chart = panel.get("chart_spec")
     render_dpi = max(int(dpi), 300)
@@ -212,7 +212,12 @@ def _load_panel_image(
             img = im.convert("RGBA") if im.mode in ("RGBA", "LA", "PA") else im.convert("RGB")
             img = _apply_crop(img, panel.get("crop"))
             arr = np.asarray(img)
-        return arr, int(arr.shape[1]), int(arr.shape[0]), "inline:chart_spec", "chart"
+        chart_meta = {
+            "chart_type": str(inline_chart.get("type", "multipanel" if "panels" in inline_chart else "line")).lower(),
+            "stats_results": res.get("stats_results", []),
+            "diagram_layouts": res.get("diagram_layouts", []),
+        }
+        return arr, int(arr.shape[1]), int(arr.shape[0]), "inline:chart_spec", "chart", chart_meta
 
     if not raw_path:
         raise ValueError(f"面板 {panel_idx} 缺少 path 或 chart_spec。")
@@ -241,7 +246,12 @@ def _load_panel_image(
             img = im.convert("RGBA") if im.mode in ("RGBA", "LA", "PA") else im.convert("RGB")
             img = _apply_crop(img, panel.get("crop"))
             arr = np.asarray(img)
-        return arr, int(arr.shape[1]), int(arr.shape[0]), str(resolved), "chart"
+        chart_meta = {
+            "chart_type": str(chart_spec.get("type", "multipanel" if "panels" in chart_spec else "line")).lower(),
+            "stats_results": res.get("stats_results", []),
+            "diagram_layouts": res.get("diagram_layouts", []),
+        }
+        return arr, int(arr.shape[1]), int(arr.shape[0]), str(resolved), "chart", chart_meta
 
     if ext in VECTOR_EXTS:
         page_idx = int(panel.get("page", 0))
@@ -256,7 +266,7 @@ def _load_panel_image(
             arr = np.asarray(img)
         finally:
             doc.close()
-        return arr, int(arr.shape[1]), int(arr.shape[0]), str(resolved), "vector"
+        return arr, int(arr.shape[1]), int(arr.shape[0]), str(resolved), "vector", None
 
     if ext in RASTER_EXTS:
         with Image.open(resolved) as raw_im:
@@ -265,7 +275,7 @@ def _load_panel_image(
             img = im.convert("RGBA" if has_alpha else "RGB")
             img = _apply_crop(img, panel.get("crop"))
             arr = np.asarray(img)
-        return arr, int(arr.shape[1]), int(arr.shape[0]), str(resolved), "raster"
+        return arr, int(arr.shape[1]), int(arr.shape[0]), str(resolved), "raster", None
 
     raise ValueError(f"面板 {panel_idx} 不支持的文件扩展名 {ext!r}: {resolved}")
 
@@ -558,6 +568,265 @@ def _draw_scale_bar(
     ])
 
 
+def _escape_latex(text: str) -> str:
+    """将普通文本安全转义为 LaTeX 表格单元格内容。"""
+    s = str(text)
+    replacements = [
+        ("\\", r"\textbackslash{}"),
+        ("&", r"\&"),
+        ("%", r"\%"),
+        ("$", r"\$"),
+        ("#", r"\#"),
+        ("_", r"\_"),
+        ("{", r"\{"),
+        ("}", r"\}"),
+        ("~", r"\textasciitilde{}"),
+        ("^", r"\textasciicircum{}"),
+        ("κ", r"$\kappa$"),
+        ("Δ", r"$\Delta$"),
+        ("≥", r"$\ge$"),
+        ("≤", r"$\le$"),
+        ("–", "--"),
+    ]
+    for old, new in replacements:
+        s = s.replace(old, new)
+    return s
+
+
+def _escape_md_cell(text: str) -> str:
+    """转义 Markdown 表格单元格中的管道符与换行。"""
+    return str(text).replace("|", r"\|").replace("\n", " ")
+
+
+def _format_p_text(p_val: Any, stars: str = "") -> str:
+    """将 p 值与星标格式化为顶刊常用表达。"""
+    if p_val is None:
+        return stars or "—"
+    try:
+        pv = float(p_val)
+    except (TypeError, ValueError):
+        return str(p_val)
+    if not math.isfinite(pv):
+        return "—"
+    if pv < 0.0001:
+        base = "P < 0.0001"
+    elif pv < 0.001:
+        base = "P < 0.001"
+    else:
+        base = f"P = {pv:.4f}".rstrip("0").rstrip(".")
+    return f"{base} ({stars})" if stars and stars != "ns" else base
+
+
+def export_stats_summary_table(
+    panel_results: list[dict[str, Any]],
+    *,
+    out_md: Path | str | None = None,
+    out_tex: Path | str | None = None,
+    caption: str = "复合图各面板核心统计指标汇总",
+) -> dict[str, Any]:
+    """遍历复合图各面板捕获的统计元数据，提炼结构化汇总表并导出 Markdown 与 LaTeX booktabs 三线表。"""
+    columns = ["面板", "指标项", "检验/评估方法", "统计量/估值 (95% CI)", "显著性/P值"]
+    rows: list[dict[str, str]] = []
+
+    def _add_row(panel_tag: str, metric: str, method: str, estimate_ci: str, p_text: str) -> None:
+        rows.append({
+            "panel": panel_tag,
+            "metric": metric,
+            "method": method,
+            "estimate_ci": estimate_ci,
+            "p_value": p_text,
+        })
+
+    for idx, p_res in enumerate(panel_results or []):
+        panel_tag = str(p_res.get("label") or f"Panel {idx + 1}").strip()
+        raw_stats = p_res.get("stats_results")
+        if raw_stats is None and p_res.get("stats") is not None:
+            raw_stats = [p_res["stats"]]
+        if not raw_stats:
+            continue
+        stats_list = raw_stats if isinstance(raw_stats, list) else [raw_stats]
+
+        for st in stats_list:
+            if not isinstance(st, dict):
+                continue
+
+            # 1) ROC / PR 曲线
+            if st.get("type") in ("roc", "pr") and isinstance(st.get("models"), list):
+                kind = str(st["type"]).lower()
+                for m in st["models"]:
+                    m_label = str(m.get("label") or "Model")
+                    if kind == "roc":
+                        val = float(m.get("auc", 0.0))
+                        ci = m.get("auc_ci")
+                        est_s = (
+                            f"AUC = {val:.3f} ({float(ci[0]):.3f}–{float(ci[1]):.3f})"
+                            if isinstance(ci, (list, tuple)) and len(ci) == 2
+                            else f"AUC = {val:.3f}"
+                        )
+                        opt = m.get("optimal") or {}
+                        p_s = f"Youden J = {float(opt['youden_j']):.3f}" if "youden_j" in opt else "—"
+                        _add_row(panel_tag, f"{m_label} (ROC-AUC)", "ROC 曲线 / 分层 Bootstrap", est_s, p_s)
+                    else:
+                        val = float(m.get("ap", 0.0))
+                        ci = m.get("ap_ci")
+                        est_s = (
+                            f"AP = {val:.3f} ({float(ci[0]):.3f}–{float(ci[1]):.3f})"
+                            if isinstance(ci, (list, tuple)) and len(ci) == 2
+                            else f"AP = {val:.3f}"
+                        )
+                        opt = m.get("optimal") or {}
+                        p_s = f"Best F1 = {float(opt['f1']):.3f}" if "f1" in opt else "—"
+                        _add_row(panel_tag, f"{m_label} (PR-AP)", "PR 曲线 / 分层 Bootstrap", est_s, p_s)
+                continue
+
+            # 2) 混淆矩阵
+            if "accuracy" in st and "cohen_kappa" in st:
+                acc = float(st["accuracy"])
+                mf1 = float(st.get("macro_f1", 0.0))
+                wf1 = float(st.get("weighted_f1", 0.0))
+                kappa = float(st["cohen_kappa"])
+                total_n = st.get("total")
+                metric_lbl = f"混淆矩阵总体评估 (n={total_n})" if total_n is not None else "混淆矩阵总体评估"
+                est_s = f"Acc = {acc:.3f}, Macro-F1 = {mf1:.3f}, Weighted-F1 = {wf1:.3f}, κ = {kappa:.3f}"
+                _add_row(panel_tag, metric_lbl, "多分类混淆矩阵评估", est_s, "—")
+                continue
+
+            # 3) 森林图
+            if "measure" in st and "n_items" in st:
+                measure = str(st["measure"])
+                n_items = int(st["n_items"])
+                summary = st.get("summary")
+                if isinstance(summary, dict) and summary.get("estimate") is not None:
+                    s_lbl = str(summary.get("label") or "Overall")
+                    est = float(summary["estimate"])
+                    lo = summary.get("ci_low")
+                    hi = summary.get("ci_high")
+                    est_s = (
+                        f"{measure} = {est:.2f} ({float(lo):.2f}–{float(hi):.2f})"
+                        if lo is not None and hi is not None
+                        else f"{measure} = {est:.2f}"
+                    )
+                    p_s = _format_p_text(summary.get("p_value"))
+                    _add_row(panel_tag, f"{s_lbl} (k={n_items})", f"Meta 分析 / 森林图 ({measure})", est_s, p_s)
+                else:
+                    _add_row(panel_tag, f"研究集合 (k={n_items})", f"森林图 ({measure})", f"k = {n_items}", "—")
+                continue
+
+            # 4) 火山图
+            if "up_count" in st and "down_count" in st:
+                up_c = int(st["up_count"])
+                dn_c = int(st["down_count"])
+                ns_c = int(st.get("ns_count", 0))
+                tot_c = int(st.get("total", up_c + dn_c + ns_c))
+                fc_th = float(st.get("fc_thresh", 1.0))
+                p_th = float(st.get("p_thresh", 0.05))
+                _add_row(
+                    panel_tag,
+                    f"差异表达筛选 (n={tot_c})",
+                    f"火山图阈值 (|log2FC| ≥ {fc_th:g}, P < {p_th:g})",
+                    f"上调 {up_c}, 下调 {dn_c}, 不显著 {ns_c}",
+                    f"P < {p_th:g}",
+                )
+                continue
+
+            # 5) 配对前后对比检验
+            if "n_pairs" in st and "mean_diff" in st:
+                names = st.get("names") or ["Before", "After"]
+                n_pairs = int(st["n_pairs"])
+                md = float(st["mean_diff"])
+                ci_l = float(st.get("ci_low", md))
+                ci_h = float(st.get("ci_high", md))
+                es = float(st.get("effect_size", 0.0))
+                es_name = str(st.get("effect_name") or "ES")
+                method_used = str(st.get("method_used") or "paired")
+                est_s = f"ΔMean = {md:+.3f} ({ci_l:+.3f}–{ci_h:+.3f}); {es_name} = {es:.3f}"
+                p_s = _format_p_text(st.get("p_value"), str(st.get("stars") or ""))
+                _add_row(panel_tag, f"{names[0]} vs {names[1]} (n={n_pairs})", method_used, est_s, p_s)
+                continue
+
+            # 6) 既有 stats_engine 多组检验（omnibus + pairwise 显著项）
+            if isinstance(st.get("comparisons"), list) and "method_used" in st:
+                omnibus = st.get("omnibus")
+                if isinstance(omnibus, dict) and omnibus.get("p_value") is not None:
+                    o_method = str(omnibus.get("method") or st.get("method_used"))
+                    o_stat = omnibus.get("statistic")
+                    est_s = f"stat = {float(o_stat):.3f}" if o_stat is not None else "—"
+                    _add_row(panel_tag, "多组总体检验 (Omnibus)", o_method, est_s, _format_p_text(omnibus.get("p_value")))
+                comps = st["comparisons"]
+                sig_comps = [c for c in comps if c.get("significant")]
+                chosen_comps = sig_comps if sig_comps else comps[:3]
+                for c in chosen_comps:
+                    ga = str(c.get("group_a") or "A")
+                    gb = str(c.get("group_b") or "B")
+                    es_n = str(c.get("effect_name") or "ES")
+                    es_v = float(c.get("effect_size", 0.0))
+                    c_method = str(c.get("method") or st.get("method_used"))
+                    p_s = _format_p_text(c.get("p_adj", c.get("p_raw")), str(c.get("stars") or ""))
+                    _add_row(panel_tag, f"{ga} vs {gb}", c_method, f"{es_n} = {es_v:.3f}", p_s)
+
+    # 组装 Markdown 表格
+    md_lines = [
+        f"| {' | '.join(columns)} |",
+        "| " + " | ".join(["---"] * len(columns)) + " |",
+    ]
+    for r in rows:
+        vals = [
+            _escape_md_cell(r["panel"]),
+            _escape_md_cell(r["metric"]),
+            _escape_md_cell(r["method"]),
+            _escape_md_cell(r["estimate_ci"]),
+            _escape_md_cell(r["p_value"]),
+        ]
+        md_lines.append(f"| {' | '.join(vals)} |")
+    md_text = "\n".join(md_lines) + "\n"
+
+    # 组装 LaTeX booktabs 三线表
+    tex_lines = [
+        r"\begin{table}[htbp]",
+        r"\centering",
+        rf"\caption{{{_escape_latex(caption)}}}",
+        r"\begin{tabular}{lllll}",
+        r"\toprule",
+        " & ".join(_escape_latex(c) for c in columns) + r" \\",
+        r"\midrule",
+    ]
+    for r in rows:
+        vals = [
+            _escape_latex(r["panel"]),
+            _escape_latex(r["metric"]),
+            _escape_latex(r["method"]),
+            _escape_latex(r["estimate_ci"]),
+            _escape_latex(r["p_value"]),
+        ]
+        tex_lines.append(" & ".join(vals) + r" \\")
+    tex_lines.extend([
+        r"\bottomrule",
+        r"\end{tabular}",
+        r"\end{table}",
+    ])
+    tex_text = "\n".join(tex_lines) + "\n"
+
+    outputs: dict[str, str] = {}
+    if out_md is not None:
+        md_path = Path(out_md)
+        md_path.parent.mkdir(parents=True, exist_ok=True)
+        md_path.write_text(md_text, encoding="utf-8")
+        outputs["md"] = str(md_path)
+    if out_tex is not None:
+        tex_path = Path(out_tex)
+        tex_path.parent.mkdir(parents=True, exist_ok=True)
+        tex_path.write_text(tex_text, encoding="utf-8")
+        outputs["tex"] = str(tex_path)
+
+    return {
+        "columns": columns,
+        "rows": rows,
+        "markdown": md_text,
+        "latex": tex_text,
+        "outputs": outputs,
+    }
+
+
 def compose_figure(
     spec: dict[str, Any],
     out_base: Path,
@@ -567,6 +836,8 @@ def compose_figure(
     dpi: int | None = None,
     formats: tuple[str, ...] = ("png", "pdf"),
     base_dir: Path | None = None,
+    stats_table_md: Path | str | None = None,
+    stats_table_tex: Path | str | None = None,
 ) -> dict[str, Any]:
     """按顶级期刊物理栏宽规范合成异源多面板科研复合图，导出高分辨率位图与矢量文件并执行印刷 DPI 预检。"""
     if not isinstance(spec, dict):
@@ -630,7 +901,7 @@ def compose_figure(
     col_x_mm = [margin_mm + sum(col_widths_mm[:c]) + c * gap_mm for c in range(cols)]
 
     # 统一加载全部异源子图（在临时目录内完成内联 chart_spec 渲染）
-    loaded_panels: list[tuple[np.ndarray, int, int, str, str]] = []
+    loaded_panels: list[tuple[np.ndarray, int, int, str, str, dict[str, Any] | None]] = []
     with tempfile.TemporaryDirectory(prefix="yf_composer_") as td:
         tmp_dir = Path(td)
         for idx, p in enumerate(panels):
@@ -645,7 +916,7 @@ def compose_figure(
                 )
             )
 
-    src_sizes = [(w, h) for (_arr, w, h, _src, _kind) in loaded_panels]
+    src_sizes = [(w, h) for (_arr, w, h, _src, _kind, _meta) in loaded_panels]
 
     # 判定是否需要单元格外部顶部标题栏（同行角标 Y 坐标绝对一致）
     has_outside_header = label_pos == "outside" and (
@@ -706,7 +977,7 @@ def compose_figure(
                 color=theme["ink"],
             )
 
-        for idx, (panel, (r, c, rs, cs), (arr, src_w, src_h, src_str, src_kind)) in enumerate(
+        for idx, (panel, (r, c, rs, cs), (arr, src_w, src_h, src_str, src_kind, chart_meta)) in enumerate(
             zip(panels, placements, loaded_panels)
         ):
             cell_x_mm = col_x_mm[c]
@@ -850,7 +1121,7 @@ def compose_figure(
                         "message": f"面板 {label_text or f'#{idx + 1}'} 有效印刷分辨率为 {effective_dpi:.1f} DPI（低于建议印刷阈值 {min_dpi:.0f} DPI）。",
                     })
 
-            panel_reports.append({
+            report_entry: dict[str, Any] = {
                 "label": label_text,
                 "source": src_str,
                 "source_kind": src_kind,
@@ -863,7 +1134,12 @@ def compose_figure(
                 "effective_dpi": effective_dpi,
                 "low_res": low_res,
                 "has_scale_bar": has_scale_bar,
-            })
+            }
+            if chart_meta is not None:
+                report_entry["chart_type"] = chart_meta.get("chart_type")
+                report_entry["stats_results"] = chart_meta.get("stats_results", [])
+                report_entry["diagram_layouts"] = chart_meta.get("diagram_layouts", [])
+            panel_reports.append(report_entry)
 
         out_base = Path(out_base)
         out_base.parent.mkdir(parents=True, exist_ok=True)
@@ -888,6 +1164,15 @@ def compose_figure(
         with Image.open(outputs["png"]) as out_im:
             pixel_w, pixel_h = out_im.size
 
+    resolved_md = stats_table_md if stats_table_md is not None else spec.get("stats_table_md")
+    resolved_tex = stats_table_tex if stats_table_tex is not None else spec.get("stats_table_tex")
+    stats_export = export_stats_summary_table(
+        panel_reports,
+        out_md=resolved_md,
+        out_tex=resolved_tex,
+        caption=suptitle or "复合图各面板核心统计指标汇总",
+    )
+
     return {
         "ok": True,
         "journal": journal_key,
@@ -898,6 +1183,8 @@ def compose_figure(
         "outputs": outputs,
         "panels": panel_reports,
         "warnings": warnings,
+        "stats_summary": stats_export["rows"],
+        "stats_tables": stats_export["outputs"],
     }
 
 
@@ -950,6 +1237,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--suptitle", type=str, help="可选整图总标题")
     parser.add_argument("--out", type=Path, help="输出文件基路径（不含或含扩展名均可）")
     parser.add_argument("--formats", default="png,pdf", help="逗号分隔输出格式：png,pdf,svg")
+    parser.add_argument("--stats-table-md", type=Path, help="可选：导出复合图统计汇总 Markdown 附表路径")
+    parser.add_argument("--stats-table-tex", type=Path, help="可选：导出复合图统计汇总 LaTeX 三线表路径")
     parser.add_argument("--list-journals", action="store_true", help="列出全部内置期刊物理栏宽预设")
     parser.add_argument("--json", action="store_true", help="以 JSON 格式输出结果")
     args = parser.parse_args(argv)
@@ -1008,6 +1297,8 @@ def main(argv: list[str] | None = None) -> int:
         dpi=args.dpi,
         formats=formats,
         base_dir=base_dir,
+        stats_table_md=args.stats_table_md,
+        stats_table_tex=args.stats_table_tex,
     )
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0
