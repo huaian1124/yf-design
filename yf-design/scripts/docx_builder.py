@@ -657,6 +657,7 @@ def _add_booktabs_table(
     from docx.enum.table import WD_TABLE_ALIGNMENT
     from docx.enum.text import WD_ALIGN_PARAGRAPH
     from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
     from docx.shared import Pt, RGBColor
     from table_builder import _validate_header_groups
 
@@ -684,10 +685,17 @@ def _add_booktabs_table(
     bot_rule = {"val": "single", "sz": 12, "color": _hex6(accent_hex)}
     grp_rule = {"val": "single", "sz": 4, "color": _hex6(accent_hex)}
 
-    # 表头行跨页重复
+    # 表头行跨页重复（单级/两级分组表头均写入 w:tblHeader）+ 全表所有行禁止单行跨页劈裂（w:cantSplit）
     for h_r in range(header_row_count):
         trPr = table.rows[h_r]._tr.get_or_add_trPr()
-        trPr.append(OxmlElement("w:tblHeader"))
+        if trPr.find(qn("w:tblHeader")) is None:
+            trPr.append(OxmlElement("w:tblHeader"))
+        if trPr.find(qn("w:cantSplit")) is None:
+            trPr.append(OxmlElement("w:cantSplit"))
+    for row_obj in table.rows[header_row_count:]:
+        trPr = row_obj._tr.get_or_add_trPr()
+        if trPr.find(qn("w:cantSplit")) is None:
+            trPr.append(OxmlElement("w:cantSplit"))
 
     if groups:
         col_cursor = 0
@@ -1543,16 +1551,23 @@ def build_docx(
 
     def _add_body_paragraph(text: str = "") -> Any:
         if using_template and tpl_profile and tpl_profile.get("normal_style"):
-            return doc.add_paragraph(text, style=tpl_profile["normal_style"])
-        return doc.add_paragraph(text)
+            p = doc.add_paragraph(text, style=tpl_profile["normal_style"])
+        else:
+            p = doc.add_paragraph(text)
+        p.paragraph_format.widow_control = True
+        return p
 
     def _add_styled_heading(text: str, level: int = 1) -> Any:
         lvl = max(1, min(3, level))
         if using_template and tpl_profile:
             mapped = tpl_profile.get("heading_styles", {}).get(lvl)
             if mapped:
-                return doc.add_paragraph(text, style=mapped)
-        return doc.add_heading(text, level=lvl)
+                hp = doc.add_paragraph(text, style=mapped)
+                hp.paragraph_format.keep_with_next = True
+                return hp
+        hp = doc.add_heading(text, level=lvl)
+        hp.paragraph_format.keep_with_next = True
+        return hp
 
     # 标题、作者、单位、日期（formal_thesis 正式高校封面页 / 通用 cn-thesis / 期刊论文标题区）
     if formal_thesis:

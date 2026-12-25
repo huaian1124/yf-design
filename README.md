@@ -1,8 +1,8 @@
-# yf-design v4.1.1
+# yf-design v4.2.0
 
-统一视觉设计与学术文档出版 Agent Skill —— 通过零重依赖统一总入口 **`scripts/yf_design.py <子命令>`**（22 项子命令 + 一键全链路演练 **`showcase`**），将 **`yf-image v2.1.0`**、**`yf-aesthetic v1.4.0`**、**海报 5 模板工厂 + 参考图一键套色 + 离线可视化调参闭环（`poster_factory.py` / `poster_studio.py`）**、品牌设计体系（Logo / 零 API 几何 SVG / ISO V1–V10 矢量 QR 码 / 单文件离线双模式交付审阅看板 `review_board.py` / CIP / Banner）与完整 **国内高校学位论文模板（通用国标 / 清华 / 北大 / 浙大）+ GB/T 7714-2015 双体制参考文献引擎（`gbt7714.py` / `thesis_presets.py`）/ 存量 Word & PDF 反向导入翻新 / DOCX / XLSX / 出版级 PDF / LaTeX 8 模板离线 Tectonic 真编译 / 科研统计自动检验与防重叠显著性标注（`stats_engine.py` / `figure_chart.py`）/ UI 浅深双模式真渲染审计 / `release.py --hygiene-only` 技能卫生硬门禁** 整合于同一套零 Tailwind OKLCH 审美内核之下。
+统一视觉设计与学术文档出版 Agent Skill —— 通过零重依赖统一总入口 **`scripts/yf_design.py <子命令>`**（24 项子命令 + 一键全链路演练 **`showcase`**），将 **`yf-image v2.1.0`**、**`yf-aesthetic v1.4.0`**、**海报 5 模板工厂 + 参考图一键套色 + 离线可视化调参闭环（`poster_factory.py` / `poster_studio.py`）**、品牌设计体系（Logo / 零 API 几何 SVG / ISO V1–V10 矢量 QR 码 / 单文件离线双模式交付审阅看板 `review_board.py` / CIP / Banner）与完整 **国内高校学位论文模板（通用国标 / 清华 / 北大 / 浙大）+ GB/T 7714-2015 双体制参考文献引擎（`gbt7714.py` / `thesis_presets.py`）+ DOCX/PDF 论文形式审查器（`thesis_audit.py`）/ 长表跨页续表头加固 / 存量 Word & PDF 反向导入翻新 / DOCX / XLSX / 出版级 PDF / LaTeX 8 模板离线 Tectonic 真编译 / 科研统计自动检验显著性标注 + 顶刊折线/云雨图 + 期刊复合图组图器（`stats_engine.py` / `figure_chart.py` / `figure_composer.py`）/ UI 浅深双模式真渲染审计 / `release.py --hygiene-only` 技能卫生硬门禁** 整合于同一套零 Tailwind OKLCH 审美内核之下。
 
-## v4.1.1 统一总入口 `yf_design.py`（22 项子命令）
+## v4.2.0 统一总入口 `yf_design.py`（24 项子命令）
 
 ```powershell
 # 查看分组子命令目录（毫秒级启动，透明透传各脚本 -h/--help 与参数）
@@ -17,8 +17,8 @@
 
 | 分组 | 子命令（`yf_design.py <cmd>`） | 对应底层脚本（仍可独立直调） |
 | --- | --- | --- |
-| **学术出版** | `paper` / `docx` / `pdf` / `latex` / `bib` | `paper_ingest.py` / `docx_builder.py` / `pdf_builder.py` / `latex_builder.py` / `gbt7714.py` |
-| **表格与图表** | `table` / `figure` / `stats` | `table_builder.py` / `figure_chart.py` / `stats_engine.py` |
+| **学术出版** | `paper` / `docx` / `pdf` / `latex` / `bib` / `paper-audit` | `paper_ingest.py` / `docx_builder.py` / `pdf_builder.py` / `latex_builder.py` / `gbt7714.py` / `thesis_audit.py` |
+| **表格与图表** | `table` / `figure` / `stats` / `compose` | `table_builder.py` / `figure_chart.py` / `stats_engine.py` / `figure_composer.py` |
 | **海报与抠图** | `poster` / `factory` / `studio` / `cutout` | `poster.py` / `poster_factory.py` / `poster_studio.py` / `image_to_psd.py` |
 | **品牌与生图** | `brand` / `qr` / `image-gen` | `brand_kit.py` / `qr_svg.py` / `image_gen.py` |
 | **审美与审阅** | `palette` / `extract-palette` / `audit-image` / `ui-audit` / `review` | `palette.py` / `extract_palette.py` / `aesthetic_audit.py` / `ui_audit.py` / `review_board.py` |
@@ -32,8 +32,8 @@
 | **UI 静态 + 深浅双模式渲染审计** | `scripts/ui_audit.py` + `references/ui-aesthetic.md` | 完整保留 `yf-aesthetic v1.4.0` 16 条门禁；`--render` 同进程实测浅/深色 1440px/320px 重排、200% 缩放、合成背景 WCAG 对比度（`dark-mode-low-contrast`）、24×24 触控区、Tab 焦点与灰度图 |
 | **海报 5 模板 / 参考图套色 / 离线调参 / 2K PSD** | `scripts/poster_factory.py`、`poster_studio.py`、`poster.py`、`psd_export.py`、`image_to_psd.py` | 5 套零 Tailwind 响应式模板、`--reference-image` / `--theme` 全链路套色、**单文件离线交互调参工作台（Canvas OKLCH 即时抽色 + 实时 WCAG 读数 + `poster_spec.json`/`theme.json` 回灌闭环）**、`--platforms` 批量渲染、`--scale 2` 真 2K PNG/PSD、位图抠图 16 位蒙版 |
 | **品牌 / 几何 SVG / QR V1–V10 / 审阅看板** | `scripts/brand_kit.py`、`qr_svg.py`、`review_board.py`、`image_gen.py` | BM25 检索、零 API 5 种 OKLCH 几何品牌 SVG、纯标准库 ISO 矢量 QR Code SVG（Version 1–10）、单文件离线双模式交互审阅看板（分类筛选/灰度预览/灯箱/JSON 审计徽章） |
-| **科研统计自动检验与配图** | `scripts/stats_engine.py`、`figure_chart.py` | **Welch/Student/Paired t、Mann-Whitney/Wilcoxon、ANOVA/Kruskal + Holm/Bonferroni/FDR-BH + Shapiro-Wilk/Levene `auto` 假设诊断与效应量**；Nature/Economist 出版级矢量图（`line` 双层光晕 + PCHIP 平滑 + 末端直标、`raincloud` 云雨图、`bar`/`box`/`violin`/`diagram` 智能避让显著性括号与 `--csv` 直出） |
-| **国内高校学位论文 + GB/T 7714 + DOCX** | `scripts/paper_ingest.py`、`docx_builder.py`、`gbt7714.py`、`thesis_presets.py` | **GB/T 7714-2015 双体制（顺序编码压缩 `[1-3]` + 著者-出版年同年 `a/b` 消歧、12+ 文献类型与字段审计）** + **通用国标/清华/北大/浙大 4 套学位论文预设（封面/独创性声明/章前分页/按章编号/致谢）**；反向导入翻新、原生 `<m:oMath>`、跨 Run 批注修订与母版映射 |
+| **科研统计检验、顶刊配图与复合组图器** | `scripts/stats_engine.py`、`figure_chart.py`、`figure_composer.py` | Welch/Student/Paired t、Mann-Whitney/Wilcoxon、ANOVA/Kruskal + Holm/Bonferroni/FDR-BH + `auto` 假设诊断；Nature/Economist 折线/云雨/架构图；**11 套顶刊物理毫米栏宽复合组图器（PNG/PDF/SVG/`.chart.json` 跨行跨列拼图、防遮挡统一角标、自动反色物理比例尺与有效印刷 DPI 预检）** |
+| **国内高校学位论文 + GB/T 7714 + 形式审查器** | `scripts/paper_ingest.py`、`docx_builder.py`、`gbt7714.py`、`thesis_presets.py`、`thesis_audit.py` | GB/T 7714-2015 双体制 + 4 套高校预设 + 长表跨页两级重复表头（`w:tblHeader`/`w:cantSplit`）与标题防孤行；**DOCX/PDF 12 条学术形式审查门禁（页边距、空白页、字体绑定、断号与孤立图表、源码/双写泄露、插图有效印刷 DPI 与双向引文核对）+ 零 CDN 双模式离线审查报告 HTML** |
 | **XLSX 动态表格与三线表** | `scripts/table_builder.py` | 原生/跨 Sheet 公式、两级分组表头 `header_groups`、OKLCH 条件格式、数据验证、原生图表、LibreOffice 渲染核查 + `.xlsx` 反向抽取导出 LaTeX `booktabs`/MD/HTML |
 | **出版级 PDF** | `scripts/pdf_builder.py` | 单/双栏与学位论文 HTML/CSS Paged Media → Playwright 印刷 PDF（GB/T 7714 双体制 + 按章编号 + 离线公式 + 学术框 + 代码块）、PyMuPDF 合并/拆分/逐页转图/中文水印 + 灰度审计 |
 | **LaTeX 8 模板与离线编译闭环** | `scripts/latex_builder.py`、`gbt7714.py`、`thesis_presets.py` | `cn-article` / `cn-thesis` / **`cn-thesis-tsinghua` / `cn-thesis-pku` / `cn-thesis-zju`** / `ieee` / `acm` / `arxiv`；离线 Tectonic 零缺失宏包 `\numberwithin` 按章编号 + 精准 GB/T 7714 `thebibliography` + XeLaTeX 多遍编译 + `--visual-audit` |
@@ -52,5 +52,5 @@
 .yf-design-runtime\Scripts\python.exe -X utf8 tools\release.py --hygiene-only
 
 # 一键验收、打包、同步本机多端并发布 GitHub Release
-.yf-design-runtime\Scripts\python.exe -X utf8 tools\release.py --version 4.1.1 --sync --publish
+.yf-design-runtime\Scripts\python.exe -X utf8 tools\release.py --version 4.2.0 --sync --publish
 ```

@@ -1,4 +1,4 @@
-# AI 生图、科研统计自动检验与 300/600 DPI 科研配图规范（v4.1.1）
+# AI 生图、科研统计检验、顶刊配图与期刊复合组图规范（v4.2.0）
 
 ## 一、AI 概念图、海报主视觉、Logo、CIP 与 SVG 图标
 
@@ -15,11 +15,14 @@
   - 支持 `--csv <data.csv> --group-col <g> --value-col <v> --chart-type box|violin|bar --stats-method auto --stats-out stats.json` 一步直出图与统计报告；亦支持独立调用 `stats_engine.py` 输出 JSON/Markdown 统计表、多面板 `(a)(b)`、色盲友好序列与中文字体绑定。
 - **矢量架构/流程图（`type: "diagram"`）**：自动适配 `[0, 1]` 归一化与 `(0..10, 0..6)` 绝对坐标，圆角轻投影节点 + 防遮断外侧边标签，导出无损 SVG/PDF 嵌入 LaTeX 或 300 DPI PNG 嵌入 DOCX。
 
+- **期刊复合图组图器（`scripts/figure_composer.py` / `yf_design.py compose`）**：内置 11 套顶刊物理毫米栏宽预设（Nature `89/120/183mm`、Science `55/120/175mm`、Cell `85/174mm`、IEEE `88.9/181.9mm`、`cn-thesis 150mm`），支持 PNG/JPG/PDF/SVG/`.chart.json` 跨行跨列拼图、外置防遮挡统一角标（`a`/`A`/`(a)`）、自动反色物理比例尺（`scale_bar`）与嵌入式有效印刷 DPI 预检（`<250 DPI` 预警），精确物理栏宽导出 PNG + Type 42 矢量 PDF。
+
 ## 常用命令
 
 ```powershell
 python -X utf8 "<技能目录>/scripts/image_gen.py" --mode visual --style editorial --aspect 4:5 --palette botanical-night --prompt "夜间玻璃温室中的白色茶花特写" --brief-only
 python -X utf8 "<技能目录>/scripts/figure_chart.py" exp_data.json --out dist/fig1_results --formats png,svg,pdf --dpi 300 --palette academic-paper
-python -X utf8 "<技能目录>/scripts/figure_chart.py" --csv trial.csv --group-col group --value-col score --chart-type box --stats-method auto --show-points --out dist/fig2_stats --stats-out dist/fig2_stats.json
+python -X utf8 "<技能目录>/scripts/figure_chart.py" --csv trial.csv --group-col group --value-col score --chart-type raincloud --stats-method auto --out dist/fig2_stats --stats-out dist/fig2_stats.json
+python -X utf8 "<技能目录>/scripts/figure_composer.py" --images fig1.png fig2.pdf --cols 2 --journal nature-double --out dist/fig_nature_panel --dpi 300
 python -X utf8 "<技能目录>/scripts/stats_engine.py" --csv trial.csv --group-col group --value-col score --method auto --format markdown
 ```

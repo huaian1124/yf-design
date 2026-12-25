@@ -1240,6 +1240,10 @@ header.paper-head h1 {{
 .abstract p {{ margin: 0 0 4pt; text-indent: 0; }}
 .abstract p:last-child {{ margin-bottom: 0; }}
 main.paper-body {{ {col_css} }}
+h1, h2, h3 {{
+  break-after: avoid;
+  page-break-after: avoid;
+}}
 h2 {{
   font-family: 'Noto Sans SC', 'SimHei', 'Microsoft YaHei', sans-serif;
   font-size: 12.5pt;
@@ -1254,13 +1258,14 @@ h3 {{
   color: var(--ink);
   margin: 10pt 0 4pt;
   break-after: avoid;
+  page-break-after: avoid;
 }}
 p {{
   margin: 0 0 6pt;
   text-indent: 2em;
   text-align: justify;
-  orphans: 3;
-  widows: 3;
+  orphans: 2;
+  widows: 2;
 }}
 ul, ol {{ margin: 4pt 0 8pt; padding-left: 1.5em; }}
 li {{ margin-bottom: 3pt; }}
@@ -1335,10 +1340,19 @@ li {{ margin-bottom: 3pt; }}
 .code-head {{ font-family: 'Consolas', 'Noto Sans SC', monospace; font-size: 8pt; font-weight: 600; color: var(--muted); padding: 3.5pt 8pt; border-bottom: 0.5pt solid var(--border); background: #F1F1EE; }}
 pre.code-block {{ margin: 0; padding: 7pt 9pt; font-family: 'Consolas', 'Courier New', monospace; font-size: 8.5pt; line-height: 1.45; white-space: pre-wrap; word-break: break-word; text-indent: 0; }}
 pre.code-block code {{ font-family: inherit; }}
-figure.tbl-block, figure.fig-block {{
+figure.tbl-block {{
+  margin: 10pt 0;
+  break-inside: auto;
+  page-break-inside: auto;
+}}
+figure.fig-block {{
   margin: 10pt 0;
   break-inside: avoid;
   page-break-inside: avoid;
+}}
+figure.tbl-block figcaption {{
+  break-after: avoid;
+  page-break-after: avoid;
 }}
 figure.tbl-block figcaption, figure.fig-block figcaption {{
   text-align: center;
@@ -1413,6 +1427,16 @@ table {{
   border-bottom: 1.4pt solid var(--accent);
   font-size: 9pt;
 }}
+thead {{
+  display: table-header-group;
+}}
+tfoot {{
+  display: table-footer-group;
+}}
+tbody tr, thead tr {{
+  break-inside: avoid;
+  page-break-inside: avoid;
+}}
 thead th {{
   border-bottom: 0.8pt solid var(--accent);
   padding: 4.5pt 6pt;
@@ -1420,20 +1444,34 @@ thead th {{
   font-family: 'Noto Sans SC', 'Microsoft YaHei', sans-serif;
   font-weight: 700;
 }}
+thead tr:not(.hdr-group) th:first-child {{
+  text-align: left;
+}}
 thead tr.hdr-group th.grp-head {{
   border-bottom: none;
-  padding: 3.5pt 6pt 2pt;
+  padding: 3.5pt 6pt 2.5pt;
+  position: relative;
 }}
-thead tr.hdr-group th.grp-head.grp-named {{
-  border-bottom: 0.6pt solid var(--accent);
+thead tr.hdr-group th.grp-head.grp-named::after {{
+  content: "";
+  position: absolute;
+  left: 6pt;
+  right: 6pt;
+  bottom: 0;
+  height: 0.65pt;
+  background: var(--accent);
 }}
 tbody td {{
   padding: 4pt 6pt;
-  text-align: left;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
   border: none;
 }}
+tbody td:first-child {{
+  text-align: left;
+}}
 tbody td.num {{
-  text-align: right;
+  text-align: center;
   font-variant-numeric: tabular-nums;
 }}
 .ref-list {{
