@@ -1,4 +1,4 @@
-# AI 生图、科研统计自动检验与 300/600 DPI 科研配图规范（v4.1.0）
+# AI 生图、科研统计自动检验与 300/600 DPI 科研配图规范（v4.1.1）
 
 ## 一、AI 概念图、海报主视觉、Logo、CIP 与 SVG 图标
 
@@ -8,12 +8,12 @@
 ## 二、出版级科研配图与矢量架构图（`scripts/figure_chart.py`）
 
 严禁用 AI 生图模型画含真实数据的统计图，统一用 `figure_chart.py` 精确绘制并同步输出 **300/600 DPI PNG + 矢量 SVG/PDF**：
-- **统计图型**：`line`（误差棒 + `ci_low`/`ci_high` 置信区间阴影带 + `y2_series` 双 Y 轴）、`bar`（分组柱状 + 误差棒 + 顶标）、**`stacked_bar`**（多序列堆叠柱状 + `normalize: true` 100% 归一化 + 分段/顶标数值）、`box`（箱线图）、`violin`（小提琴分布图）、**`scatter`**（`regression: true` 自动绘制线性回归虚线与 `y = ax + b (R² = 0.xxx)` 标注并保护除零/常数值）、**`radar`**（极坐标雷达图，12 点钟顺时针排布，可与直角图在同一多面板图中混排）、`heatmap`（自适应高对比数值热力图）。
+- **统计图型（Nature / SciencePlots / Economist 顶刊样式，可编辑矢量 `fonttype=42`）**：`line`（双层白边光晕、`smooth: true` 保单调 PCHIP 平滑、`ci_low`/`ci_high` 置信带、`direct_labels: true` 末端直标 + 底轴截断、`hlines` 参考线、`y2_series` 双 Y 轴）、`bar`、`stacked_bar`、`box`、`violin`、**`raincloud`（半小提琴云 + 迷你箱线 + 抖动散点雨 + 均值菱形）**、`scatter`（线性回归+$R^2$）、`radar`、`heatmap`。
 - **科研增强与自动统计显著性标注（`scripts/stats_engine.py`）**：
   - 支持 `bar` 原始样本 `raw_groups` 自动汇总均值与 `sd`/`sem`/`ci95` 误差棒，及 `bar`/`box`/`violin` 叠加确定性抖动散点 `show_points: true`。
   - 面板 `stats` 配置自动执行假设检验（`welch` 默认 / `ttest` / `paired_t` / `mannwhitney` / `wilcoxon` / `anova` / `kruskal` / `auto` Shapiro-Wilk+Levene 透明择法）、多重比较校正（`holm` 默认 / `bonferroni` / `fdr_bh` / `none`）与效应量计算，按区间碰撞高度堆叠算法自动排布防重叠显著性支架（`****`/`***`/`**`/`*`/`ns` 或 `stars+p`）并动态扩展 `ylim`，多组可标注总体 ANOVA/Kruskal p 值。
   - 支持 `--csv <data.csv> --group-col <g> --value-col <v> --chart-type box|violin|bar --stats-method auto --stats-out stats.json` 一步直出图与统计报告；亦支持独立调用 `stats_engine.py` 输出 JSON/Markdown 统计表、多面板 `(a)(b)`、色盲友好序列与中文字体绑定。
-- **矢量架构/流程图（`type: "diagram"`）**：原生圆角节点与有向箭头绘制科研方法框图，直接导出无损 SVG/PDF 嵌入 LaTeX 或 300 DPI PNG 嵌入 DOCX。
+- **矢量架构/流程图（`type: "diagram"`）**：自动适配 `[0, 1]` 归一化与 `(0..10, 0..6)` 绝对坐标，圆角轻投影节点 + 防遮断外侧边标签，导出无损 SVG/PDF 嵌入 LaTeX 或 300 DPI PNG 嵌入 DOCX。
 
 ## 常用命令
 

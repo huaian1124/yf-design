@@ -215,6 +215,27 @@ def _build_inline_qr_svg(
     return _set_svg_dimensions(raw, px, px)
 
 
+def _pick_accent_button_colors(accent_hex: str, min_ratio: float = 4.6) -> tuple[str, str]:
+    """为强调色 CTA 按钮自动择优深墨/纯白文字，确保对比度 >= min_ratio 且零 Tailwind 裸色。"""
+    cand_bg = palette.nudge_away_from_tailwind(accent_hex)
+    dark_fg = "#141210"
+    light_fg = "#FAF8F4"
+    cr_dark = palette.contrast_ratio(palette._parse_hex(dark_fg), palette._parse_hex(cand_bg))
+    cr_light = palette.contrast_ratio(palette._parse_hex(light_fg), palette._parse_hex(cand_bg))
+    best_fg = dark_fg if cr_dark >= cr_light else light_fg
+    if max(cr_dark, cr_light) >= min_ratio:
+        return cand_bg, best_fg
+
+    L, C, h = palette.hex_to_oklch(cand_bg)
+    step = 0.02 if best_fg == dark_fg else -0.02
+    for _ in range(24):
+        L = max(0.08, min(0.92, L + step))
+        trial = palette.nudge_away_from_tailwind(palette.oklch_to_hex(L, C, h))
+        if palette.contrast_ratio(palette._parse_hex(best_fg), palette._parse_hex(trial)) >= min_ratio:
+            return trial, best_fg
+    return cand_bg, best_fg
+
+
 def _build_inline_brand_svg(
     brand_name: str,
     palette_name: str | None,
@@ -225,6 +246,7 @@ def _build_inline_brand_svg(
     width: int = 210,
     height: int = 60,
     theme: dict[str, Any] | None = None,
+    transparent_bg: bool = True,
 ) -> str:
     safe_pal = (
         palette_name
@@ -240,6 +262,8 @@ def _build_inline_brand_svg(
             palette_name=safe_pal,
             icon_only=icon_only,
             subtitle=subtitle,
+            transparent_bg=transparent_bg,
+            theme=theme,
         )
         raw = _strip_xml_decl(tmp_svg.read_text(encoding="utf-8"))
     return _set_svg_dimensions(raw, width, height)
@@ -330,8 +354,10 @@ def _base_document(
         if palette_name and palette_name in palette.ALL_PALETTES
         else ""
     )
+    cta_bg, cta_fg = _pick_accent_button_colors(theme["accent"], min_ratio=4.6)
     fallback_vars = (
-        f"    :where(:root) {{ --bg: {theme['bg']}; --ink: {theme['ink']}; --accent: {theme['accent']}; }}\n"
+        f"    :where(:root) {{ --bg: {theme['bg']}; --ink: {theme['ink']}; --accent: {theme['accent']};"
+        f" --cta-bg: {cta_bg}; --cta-fg: {cta_fg}; }}\n"
     )
     return f"""<!doctype html>
 <html lang="zh-CN">
@@ -401,10 +427,9 @@ def _base_document(
     .brand-safe-box {{
       display: inline-flex;
       align-items: center;
-      padding: 4px 8px;
-      border-radius: var(--r-inner);
-      background: var(--surface-2);
-      border: 1px solid var(--border-subtle);
+      padding: 2px 0;
+      background: transparent;
+      border: none;
       line-height: 0;
       flex-shrink: 0;
     }}
@@ -505,6 +530,9 @@ def _render_event_poster(
       letter-spacing: 0.03em;
       font-weight: 700;
       color: var(--ink);
+      text-wrap: pretty;
+      word-break: keep-all;
+      overflow-wrap: break-word;
     }
     .ev-hero .accent-bar { width: 15cqw; }
     .ev-sub {
@@ -512,6 +540,9 @@ def _render_event_poster(
       line-height: 1.55;
       color: var(--text-secondary);
       max-width: 92%;
+      text-wrap: pretty;
+      word-break: keep-all;
+      overflow-wrap: break-word;
     }
     .ev-panel {
       background: var(--surface-2);
@@ -522,13 +553,22 @@ def _render_event_poster(
       gap: min(2cqw, 1.6cqh);
     }
     .meta-card {
+      position: relative;
+      overflow: hidden;
       background: var(--bg);
       border: 1px solid var(--border-subtle);
-      border-top: 4px solid var(--accent);
-      padding: min(2.4cqw, 2cqh);
+      padding: calc(min(2.4cqw, 2cqh) + 4px) min(2.4cqw, 2cqh) min(2.4cqw, 2cqh);
       display: flex;
       flex-direction: column;
       gap: 0.65em;
+    }
+    .meta-card::before {
+      content: "";
+      position: absolute;
+      inset: 0 0 auto 0;
+      height: 4px;
+      background: var(--accent);
+      pointer-events: none;
     }
     .meta-label {
       font-size: min(2.05cqw, 1.7cqh);
@@ -541,6 +581,9 @@ def _render_event_poster(
       color: var(--ink);
       line-height: 1.38;
       font-weight: 700;
+      text-wrap: pretty;
+      word-break: keep-all;
+      overflow-wrap: break-word;
     }
     .ev-footer {
       display: flex;
@@ -557,6 +600,8 @@ def _render_event_poster(
       gap: 1.2cqh;
     }
     .ev-footer .cta-pill {
+      background: var(--cta-bg);
+      color: var(--cta-fg);
       font-size: min(2.45cqw, 2cqh);
       padding: 0.7em 1.35em;
     }
@@ -752,14 +797,23 @@ def _render_academic_poster(
       align-content: stretch;
     }
     .ac-card {
+      position: relative;
+      overflow: hidden;
       background: var(--surface-2);
       border: 1.5px solid var(--border-subtle);
-      border-top: 4px solid var(--accent);
       border-radius: var(--r-inner);
-      padding: min(2.5cqw, 2cqh);
+      padding: calc(min(2.5cqw, 2cqh) + 4px) min(2.5cqw, 2cqh) min(2.5cqw, 2cqh);
       display: flex;
       flex-direction: column;
       gap: min(1.5cqw, 1.2cqh);
+    }
+    .ac-card::before {
+      content: "";
+      position: absolute;
+      inset: 0 0 auto 0;
+      height: 4px;
+      background: var(--accent);
+      pointer-events: none;
     }
     .ac-card-wide { grid-column: 1 / -1; }
     .ac-card-title {
@@ -940,13 +994,22 @@ def _render_product_launch(
       gap: min(1.8cqw, 1.5cqh);
     }
     .pl-metric {
+      position: relative;
+      overflow: hidden;
       background: var(--bg);
       border: 1px solid var(--border-subtle);
-      border-top: 4px solid var(--accent);
-      padding: min(2.6cqw, 2.1cqh) min(2cqw, 1.6cqh);
+      padding: calc(min(2.6cqw, 2.1cqh) + 4px) min(2cqw, 1.6cqh) min(2.6cqw, 2.1cqh);
       display: flex;
       flex-direction: column;
       gap: 0.55em;
+    }
+    .pl-metric::before {
+      content: "";
+      position: absolute;
+      inset: 0 0 auto 0;
+      height: 4px;
+      background: var(--accent);
+      pointer-events: none;
     }
     .pl-num {
       font-size: min(5.8cqw, 4.5cqh);
@@ -1040,115 +1103,275 @@ def _render_social_cover(
     )
     metric_val = metric_item["value"] or "7 大平台"
     metric_lbl = metric_item["label"]
+    raw_highlights = spec.get("meta") or spec.get("features")
+    highlights = _normalize_meta(
+        raw_highlights,
+        [
+            {"label": "色彩", "value": "OKLCH 感知色板"},
+            {"label": "版式", "value": "容器查询自适应"},
+            {"label": "规格", "value": "多端高清直出"},
+        ],
+    )[:3]
     brand_name = str(spec.get("brand") or "").strip()
     brand_style = str(spec.get("brand_style") or "minimal-grid").strip()
+    brand_sub = str(spec.get("brand_subtitle") or "").strip()
+    qr_url = str(spec.get("qr_url") or "").strip()
+    qr_label = str(spec.get("qr_label") or "扫码查看").strip()
 
     brand_html = ""
     if brand_name:
         svg = _build_inline_brand_svg(
-            brand_name, palette_name, style=brand_style, icon_only=True, width=48, height=48, theme=theme
+            brand_name,
+            palette_name,
+            style=brand_style,
+            subtitle=brand_sub,
+            icon_only=False,
+            width=168,
+            height=48,
+            theme=theme,
+            transparent_bg=True,
         )
-        brand_html = f'<div class="brand-safe-box">{svg}</div>'
+        brand_html = f'<div class="brand-safe-box sc-brand">{svg}</div>'
+
+    qr_html = ""
+    if qr_url:
+        svg = _build_inline_qr_svg(qr_url, palette_name, px=84, theme=theme)
+        qr_html = (
+            f'<div class="qr-safe-box sc-qr">'
+            f'<div class="qr-frame">{svg}</div>'
+            f'<span class="qr-caption" data-yf-edit="扫码提示">{_esc(qr_label)}</span>'
+            f"</div>"
+        )
+
+    highlights_html = "\n".join(
+        f'      <div class="sc-hl-item">'
+        f'<span class="sc-hl-label" data-yf-edit="要点标签{i}">{_esc(m["label"])}</span>'
+        f'<strong class="sc-hl-val" data-yf-edit="要点内容{i}">{_esc(m["value"])}</strong>'
+        f"</div>"
+        for i, m in enumerate(highlights, start=1)
+    )
 
     title_html = "<br>".join(_esc(line) for line in title.splitlines() if line.strip())
     css = """
-    .sc-top, .sc-main, .sc-side {
-      position: absolute;
+    [data-yf-poster] {
+      display: flex;
+      flex-direction: column;
+      justify-content: flex-start;
+      padding: min(6cqw, 4.8cqh);
+      gap: min(3.2cqw, 2.5cqh);
     }
     .sc-top {
-      top: 6cqh;
-      left: 6.5cqw;
-      right: 6.5cqw;
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 2cqw;
+      gap: 2.4cqw;
+      flex-shrink: 0;
     }
     .sc-top .eyebrow-pill {
-      font-size: min(2.4cqw, 2.2cqh);
-      padding: 0.48em 1.15em;
+      font-size: min(2.4cqw, 2.0cqh);
+      padding: 0.52em 1.25em;
+    }
+    .sc-brand svg {
+      width: clamp(128px, 17cqw, 176px);
+      height: auto;
     }
     .sc-main {
-      top: 17cqh;
-      left: 6.5cqw;
-      right: 6.5cqw;
+      flex: 1 1 auto;
       display: flex;
       flex-direction: column;
-      gap: min(2.4cqw, 2.2cqh);
+      justify-content: center;
+      gap: min(2.8cqw, 2.3cqh);
     }
     .sc-title {
       font-family: var(--font-display);
-      font-size: min(8.8cqw, 7.6cqh);
-      line-height: 1.15;
+      font-size: clamp(52px, 7.2cqw, 86px);
+      line-height: 1.14;
       font-weight: 700;
       color: var(--ink);
+      text-wrap: pretty;
+      word-break: keep-all;
+      overflow-wrap: break-word;
     }
-    .sc-main .accent-bar { width: min(14cqw, 18cqh); }
+    .sc-main .accent-bar { width: min(16cqw, 16cqh); }
     .sc-sub {
-      font-size: min(3cqw, 2.6cqh);
-      line-height: 1.5;
+      font-size: min(3.3cqw, 2.6cqh);
+      line-height: 1.54;
       color: var(--text-secondary);
+      text-wrap: pretty;
+      word-break: keep-all;
+      overflow-wrap: break-word;
     }
-    .sc-side {
-      bottom: 6cqh;
-      left: 6.5cqw;
-      right: 6.5cqw;
+    .sc-highlights {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(0, 1fr));
+      gap: min(2.2cqw, 1.8cqh);
+      flex-shrink: 0;
+    }
+    .sc-hl-item {
       background: var(--surface-2);
-      border: 1.5px solid var(--border-subtle);
-      border-top: 4px solid var(--accent);
+      border: 1px solid var(--border-subtle);
+      border-left: 3.5px solid var(--accent);
+      border-radius: var(--r-inner);
+      padding: min(2.8cqw, 2.2cqh) min(2.5cqw, 2.0cqh);
       display: flex;
       flex-direction: column;
+      gap: 0.4em;
+    }
+    .sc-hl-label {
+      font-size: min(2.05cqw, 1.65cqh);
+      color: var(--text-secondary);
+      letter-spacing: 0.1em;
+      font-weight: 600;
+    }
+    .sc-hl-val {
+      font-size: min(2.55cqw, 2.05cqh);
+      color: var(--ink);
+      line-height: 1.35;
+      font-weight: 700;
+      text-wrap: pretty;
+      word-break: keep-all;
+      overflow-wrap: break-word;
+    }
+    .sc-side {
+      position: relative;
+      overflow: hidden;
+      flex-shrink: 0;
+      background: var(--surface-2);
+      border: 1.5px solid var(--border-subtle);
+      box-shadow: var(--shadow-soft);
+      padding: calc(min(3.4cqw, 2.8cqh) + 4px) min(3.4cqw, 2.8cqh) min(3.4cqw, 2.8cqh);
+      display: flex;
+      flex-direction: row;
+      align-items: center;
       justify-content: space-between;
-      gap: min(2.4cqw, 2.2cqh);
+      gap: min(3cqw, 2.5cqh);
+    }
+    .sc-side::before {
+      content: "";
+      position: absolute;
+      left: 20px;
+      right: 20px;
+      top: 0;
+      height: 4px;
+      border-radius: 0 0 3px 3px;
+      background: var(--accent);
+      pointer-events: none;
     }
     .sc-metric-box {
+      flex: 1 1 auto;
       background: var(--bg);
       border: 1px solid var(--border-subtle);
-      padding: min(2.8cqw, 2.6cqh);
+      padding: min(3cqw, 2.5cqh) min(3.2cqw, 2.7cqh);
       display: flex;
       flex-direction: column;
       gap: 0.45em;
     }
     .sc-metric-val {
-      font-size: min(6cqw, 5.2cqh);
+      font-size: min(6.2cqw, 5.0cqh);
       font-weight: 700;
       color: var(--ink);
       line-height: 1.1;
     }
     .sc-metric-lbl {
-      font-size: min(2.2cqw, 2cqh);
+      font-size: min(2.25cqw, 1.85cqh);
       color: var(--text-secondary);
       font-weight: 600;
     }
+    .sc-side-foot {
+      display: flex;
+      align-items: center;
+      gap: min(2.4cqw, 2.0cqh);
+      flex-shrink: 0;
+    }
     .sc-side .cta-pill {
-      align-self: flex-start;
-      font-size: min(2.4cqw, 2.1cqh);
-      padding: 0.65em 1.3em;
+      background: var(--cta-bg);
+      color: var(--cta-fg);
+      font-size: min(2.55cqw, 2.05cqh);
+      padding: 0.75em 1.4em;
+      white-space: nowrap;
     }
-    @container (min-aspect-ratio: 3 / 2) {
-      .sc-top { top: 8cqh; left: 5.5cqw; width: 57cqw; right: auto; }
-      .sc-main { top: 23cqh; left: 5.5cqw; width: 57cqw; right: auto; gap: 3cqh; }
-      .sc-side { top: 8cqh; bottom: 8cqh; right: 5.5cqw; left: auto; width: 29cqw; padding: 4.5cqh 2.4cqw; gap: 3cqh; }
-      .sc-top .eyebrow-pill { font-size: min(1.85cqw, 4.2cqh); }
-      .sc-title { font-size: min(4.8cqw, 10.5cqh); }
-      .sc-sub { font-size: min(2.05cqw, 4.6cqh); }
-      .sc-metric-box { padding: 3.5cqh 1.8cqw; }
-      .sc-metric-val { font-size: min(3.8cqw, 9.2cqh); }
-      .sc-metric-lbl { font-size: min(1.65cqw, 3.9cqh); }
-      .sc-side .cta-pill { font-size: min(1.85cqw, 4.3cqh); padding: 0.55em 1.15em; }
+    .sc-qr .qr-caption {
+      font-size: min(1.7cqw, 1.4cqh);
+      color: var(--ink);
+      font-weight: 600;
+      white-space: nowrap;
     }
-    @container (min-aspect-ratio: 2 / 1) {
-      .sc-top { top: 7.5cqh; left: 4.5cqw; width: 59cqw; right: auto; }
-      .sc-main { top: 25cqh; left: 4.5cqw; width: 59cqw; right: auto; gap: 2.4cqh; }
-      .sc-side { top: 7.5cqh; bottom: 7.5cqh; right: 4.5cqw; left: auto; width: 29cqw; padding: 4cqh 2.2cqw; gap: 2.4cqh; }
-      .sc-top .eyebrow-pill { font-size: min(1.6cqw, 5.2cqh); padding: 0.38em 1em; }
-      .sc-title { font-size: min(4.5cqw, 14.5cqh); line-height: 1.12; }
-      .sc-main .accent-bar { height: 4px; width: 10cqw; }
-      .sc-sub { font-size: min(1.9cqw, 6.2cqh); line-height: 1.35; }
-      .sc-metric-box { padding: 3.2cqh 1.6cqw; gap: 0.25em; }
-      .sc-metric-val { font-size: min(3.5cqw, 12.2cqh); }
-      .sc-metric-lbl { font-size: min(1.5cqw, 5.1cqh); }
-      .sc-side .cta-pill { font-size: min(1.65cqw, 5.4cqh); padding: 0.45em 1.05em; }
+    @media (min-aspect-ratio: 6 / 5) {
+      [data-yf-poster] {
+        display: grid;
+        grid-template-columns: minmax(0, 1.58fr) minmax(0, 1fr);
+        grid-template-rows: auto 1fr auto;
+        grid-template-areas:
+          "top side"
+          "main side"
+          "highlights side";
+        align-items: center;
+        column-gap: 3.8cqw;
+        row-gap: 2.6cqh;
+        padding: 6.2cqh 4.8cqw;
+      }
+      .sc-top { grid-area: top; }
+      .sc-main { grid-area: main; gap: 2.4cqh; justify-content: center; }
+      .sc-highlights { grid-area: highlights; gap: 1.4cqw; }
+      .sc-side {
+        grid-area: side;
+        align-self: center;
+        flex-direction: column;
+        align-items: stretch;
+        justify-content: center;
+        padding: calc(clamp(16px, 3.6cqh, 24px) + 4px) clamp(16px, 2.2cqw, 24px) clamp(16px, 3.6cqh, 24px);
+        gap: clamp(12px, 3.0cqh, 18px);
+      }
+      .sc-top .eyebrow-pill { font-size: min(1.75cqw, 4cqh); padding: 0.42em 1.05em; }
+      .sc-brand svg { width: clamp(120px, 15.5cqw, 168px); }
+      .sc-title { font-size: min(4.6cqw, 10.2cqh); line-height: 1.13; }
+      .sc-main .accent-bar { width: 11cqw; height: 4px; }
+      .sc-sub { font-size: min(1.95cqw, 4.3cqh); line-height: 1.42; }
+      .sc-hl-item { padding: 1.8cqh 1.2cqw; gap: 0.25em; }
+      .sc-hl-label { font-size: min(1.25cqw, 3cqh); }
+      .sc-hl-val { font-size: min(1.55cqw, 3.6cqh); }
+      .sc-metric-box { padding: clamp(12px, 2.8cqh, 20px) clamp(14px, 1.8cqw, 20px); }
+      .sc-metric-val { font-size: min(3.6cqw, 8.6cqh); }
+      .sc-metric-lbl { font-size: min(1.5cqw, 3.6cqh); }
+      .sc-side-foot { justify-content: space-between; width: 100%; gap: clamp(8px, 1.3cqw, 14px); }
+      .sc-side .cta-pill {
+        flex: 1 1 auto;
+        min-width: 0;
+        text-align: center;
+        font-size: min(1.65cqw, 3.9cqh);
+        padding: 0.56em 0.9em;
+      }
+      .sc-qr { padding: 6px; gap: 4px; }
+      .sc-qr .qr-frame { padding: 4px; }
+      .sc-qr .qr-frame svg { width: clamp(58px, 7.4cqw, 82px); height: auto; display: block; }
+      .sc-qr .qr-caption { font-size: min(1.3cqw, 3.1cqh); line-height: 1.15; white-space: nowrap; }
+    }
+    @media (min-aspect-ratio: 21 / 10) {
+      [data-yf-poster] {
+        padding: 4.8cqh 3.8cqw;
+        column-gap: 3.0cqw;
+        row-gap: 1.8cqh;
+      }
+      .sc-top .eyebrow-pill { font-size: min(1.45cqw, 4.2cqh); padding: 0.34em 0.9em; }
+      .sc-brand svg { width: clamp(110px, 13.8cqw, 148px); }
+      .sc-main { gap: 1.6cqh; }
+      .sc-title { font-size: min(3.9cqw, 10.2cqh); line-height: 1.12; }
+      .sc-sub { font-size: min(1.65cqw, 4.5cqh); line-height: 1.35; }
+      .sc-hl-item { padding: 1.3cqh 1.0cqw; }
+      .sc-hl-label { font-size: min(1.12cqw, 3.1cqh); }
+      .sc-hl-val { font-size: min(1.35cqw, 3.8cqh); }
+      .sc-side {
+        padding: calc(clamp(10px, 2.6cqh, 15px) + 4px) clamp(12px, 1.5cqw, 18px) clamp(10px, 2.6cqh, 15px);
+        gap: clamp(8px, 2.0cqh, 12px);
+      }
+      .sc-metric-box { padding: clamp(8px, 2.1cqh, 13px) clamp(10px, 1.4cqw, 16px); }
+      .sc-metric-val { font-size: min(3.0cqw, 8.6cqh); }
+      .sc-metric-lbl { font-size: min(1.3cqw, 3.8cqh); }
+      .sc-side .cta-pill { font-size: min(1.4cqw, 4.0cqh); padding: 0.46em 0.78em; }
+      .sc-qr { padding: 5px; gap: 3px; }
+      .sc-qr .qr-frame { padding: 3px; }
+      .sc-qr .qr-frame svg { width: clamp(46px, 5.8cqw, 60px); height: auto; display: block; }
+      .sc-qr .qr-caption { font-size: min(1.15cqw, 3.0cqh); line-height: 1.15; white-space: nowrap; }
     }
     """
     body = f"""    <header class="sc-top" data-yf-layer="封面眉标">
@@ -1160,12 +1383,18 @@ def _render_social_cover(
       <div class="accent-bar"></div>
       <p class="sc-sub" data-yf-edit="副标题">{_esc(subtitle)}</p>
     </section>
+    <section class="sc-highlights" data-yf-layer="封面要点">
+{highlights_html}
+    </section>
     <aside class="sc-side r-concentric-wrap" data-yf-layer="封面信息卡">
       <div class="sc-metric-box r-concentric-inner">
         <strong class="sc-metric-val num" data-yf-edit="核心指标">{_esc(metric_val)}</strong>
         <span class="sc-metric-lbl" data-yf-edit="指标说明">{_esc(metric_lbl)}</span>
       </div>
-      <span class="cta-pill" data-yf-edit="行动提示">{_esc(cta)}</span>
+      <div class="sc-side-foot">
+        <span class="cta-pill" data-yf-edit="行动提示">{_esc(cta)}</span>
+        {qr_html}
+      </div>
     </aside>"""
     return _base_document(
         page_title=title.replace("\n", " "),
@@ -1261,13 +1490,22 @@ def _render_recruit_poster(
       gap: min(2cqw, 1.6cqh);
     }
     .rc-role {
+      position: relative;
+      overflow: hidden;
       background: var(--bg);
       border: 1px solid var(--border-subtle);
-      border-top: 4px solid var(--accent);
-      padding: min(2.4cqw, 1.9cqh);
+      padding: calc(min(2.4cqw, 1.9cqh) + 4px) min(2.4cqw, 1.9cqh) min(2.4cqw, 1.9cqh);
       display: flex;
       flex-direction: column;
       gap: 0.7em;
+    }
+    .rc-role::before {
+      content: "";
+      position: absolute;
+      inset: 0 0 auto 0;
+      height: 4px;
+      background: var(--accent);
+      pointer-events: none;
     }
     .rc-role-head {
       display: flex;

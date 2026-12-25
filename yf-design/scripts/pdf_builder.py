@@ -58,6 +58,15 @@ _LATEX_SYMBOLS: dict[str, str] = {
 
 _BLACKBOARD_MAP: dict[str, str] = {
     "R": "ℝ", "N": "ℕ", "Z": "ℤ", "Q": "ℚ", "C": "ℂ", "E": "𝔼", "P": "ℙ",
+    "F": "𝔽", "H": "ℍ", "K": "𝕂", "S": "𝕊", "T": "𝕋", "I": "𝕀",
+}
+
+_CALLIGRAPHIC_MAP: dict[str, str] = {
+    "A": "𝒜", "B": "ℬ", "C": "𝒞", "D": "𝒟", "E": "ℰ", "F": "ℱ",
+    "G": "𝒢", "H": "ℋ", "I": "ℐ", "J": "𝒥", "K": "𝒦", "L": "ℒ",
+    "M": "ℳ", "N": "𝒩", "O": "𝒪", "P": "𝒫", "Q": "𝒬", "R": "ℛ",
+    "S": "𝒮", "T": "𝒯", "U": "𝒰", "V": "𝒱", "W": "𝒲", "X": "𝒳",
+    "Y": "𝒴", "Z": "𝒵",
 }
 
 _UPRIGHT_FUNCS = frozenset({
@@ -148,6 +157,20 @@ def _render_math_tokens(s: str) -> str:
                     out.append(f'<span class="math-rm">{mapped}</span>')
                     i = g[1]
                     continue
+            elif cmd == "mathcal":
+                g = _read_braced_group(s, next_i)
+                if g is not None:
+                    mapped = "".join(_CALLIGRAPHIC_MAP.get(c, c) for c in g[0].strip())
+                    out.append(f'<span class="math-cal">{mapped}</span>')
+                    i = g[1]
+                    continue
+                cur = next_i
+                while cur < n and s[cur].isspace():
+                    cur += 1
+                if cur < n and s[cur].isascii() and s[cur].isalpha():
+                    out.append(f'<span class="math-cal">{_CALLIGRAPHIC_MAP.get(s[cur], s[cur])}</span>')
+                    i = cur + 1
+                    continue
             elif cmd in ("mathrm", "text", "operatorname"):
                 g = _read_braced_group(s, next_i)
                 if g is not None:
@@ -176,7 +199,54 @@ def _render_math_tokens(s: str) -> str:
                     i = g[1]
                     continue
             elif cmd in ("left", "right"):
-                i = next_i
+                cur = next_i
+                while cur < n and s[cur].isspace():
+                    cur += 1
+                if cur < n and s[cur] == ".":
+                    i = cur + 1
+                else:
+                    i = next_i
+                continue
+            elif cmd in ("sum", "prod"):
+                sym = _LATEX_SYMBOLS[cmd]
+                cur = next_i
+                lower_html = ""
+                upper_html = ""
+                for _ in range(2):
+                    tmp_cur = cur
+                    while tmp_cur < n and s[tmp_cur].isspace():
+                        tmp_cur += 1
+                    if tmp_cur < n and s[tmp_cur] in ("_", "^"):
+                        is_up = s[tmp_cur] == "^"
+                        g_lim = _read_braced_group(s, tmp_cur + 1)
+                        if g_lim is not None:
+                            lim_html = _render_math_tokens(g_lim[0])
+                            cur = g_lim[1]
+                        elif tmp_cur + 1 < n and s[tmp_cur + 1] == "\\":
+                            m_lcmd = re.match(r"\\([a-zA-Z]+|[{}\\|,:;!%&_ ])", s[tmp_cur + 1 :])
+                            if m_lcmd:
+                                lim_html = _render_math_tokens(m_lcmd.group(0))
+                                cur = tmp_cur + 1 + len(m_lcmd.group(0))
+                            else:
+                                break
+                        elif tmp_cur + 1 < n and s[tmp_cur + 1].isascii() and s[tmp_cur + 1].isalnum():
+                            lim_html = s[tmp_cur + 1]
+                            cur = tmp_cur + 2
+                        else:
+                            break
+                        if is_up:
+                            upper_html = lim_html
+                        else:
+                            lower_html = lim_html
+                    else:
+                        break
+                if lower_html or upper_html:
+                    up_span = f'<span class="math-op-upper">{upper_html}</span>' if upper_html else ""
+                    lo_span = f'<span class="math-op-lower">{lower_html}</span>' if lower_html else ""
+                    out.append(f'<span class="math-op">{up_span}<span class="math-op-sym">{sym}</span>{lo_span}</span>')
+                else:
+                    out.append(f'<span class="math-op-sym">{sym}</span>')
+                i = cur
                 continue
             elif cmd in _LATEX_SYMBOLS:
                 out.append(_LATEX_SYMBOLS[cmd])
@@ -202,8 +272,12 @@ def _render_math_tokens(s: str) -> str:
                         out.append(f"<{tag}>{_render_math_tokens(tok)}</{tag}>")
                         i = i + 1 + len(tok)
                         continue
-                out.append(f"<{tag}>{s[i + 1]}</{tag}>")
-                i += 2
+                if s[i + 1].isascii() and s[i + 1].isalnum():
+                    out.append(f"<{tag}>{s[i + 1]}</{tag}>")
+                    i += 2
+                else:
+                    out.append(ch)
+                    i += 1
             else:
                 out.append(ch)
                 i += 1
@@ -251,6 +325,31 @@ _XREF_PREFIX_CN: dict[str, str] = {
     "note": "说明",
 }
 
+_XREF_DEDUP_RULES: dict[str, tuple[tuple[str, ...], str]] = {
+    "fig:": (("图",), r"^图\s*"),
+    "tab:": (("表",), r"^表\s*"),
+    "eq:": (("公式", "式"), r"^(?:公式|式)\s*"),
+    "thm:": (("定理",), r"^定理\s*"),
+    "lem:": (("引理",), r"^引理\s*"),
+    "alg:": (("算法",), r"^算法\s*"),
+    "note:": (("说明",), r"^说明\s*"),
+}
+
+
+def _dedup_xref_display(lbl: str, disp: str, before_text: str) -> str:
+    """若交叉引用前文已带对应中文标签词（如图/见表/如式/定理等），剥离 disp 重复中文前缀。"""
+    prefix_key = next((pk for pk in _XREF_DEDUP_RULES if lbl.startswith(pk)), None)
+    if not prefix_key:
+        return disp
+    endings, strip_pat = _XREF_DEDUP_RULES[prefix_key]
+    before_stripped = before_text.rstrip()
+    if prefix_key == "fig:" and before_stripped.endswith("子图"):
+        return disp
+    if any(before_stripped.endswith(end) for end in endings):
+        stripped = re.sub(strip_pat, "", disp).strip()
+        return stripped or disp
+    return disp
+
 
 def _safe_xref_id(label: str) -> str:
     return re.sub(r"[^A-Za-z0-9_\-]", "-", label.strip())
@@ -286,18 +385,18 @@ def _render_cite_html(
         return out
     known = [k for k in keys if k in cite_map]
     unknown = [k for k in keys if k not in cite_map]
-    if len(known) >= 3 and not unknown:
+    if len(known) >= 2 and not unknown:
         indices = [cite_map[k] for k in known]
         compressed = gbt7714.compress_numeric_citations(indices)
         first_idx = min(indices)
         link = f'<a class="cite-link" href="#ref-{first_idx}">{html.escape(compressed)}</a>'
-        return f"<sup>{link}</sup>" if cite_superscript else link
+        return f"&#x2060;<sup>{link}</sup>" if cite_superscript else link
     chunks: list[str] = []
     for k in keys:
         if k in cite_map:
             idx = cite_map[k]
             link = f'<a class="cite-link" href="#ref-{idx}">[{idx}]</a>'
-            chunks.append(f"<sup>{link}</sup>" if cite_superscript else link)
+            chunks.append(f"&#x2060;<sup>{link}</sup>" if cite_superscript else link)
         else:
             chunks.append(html.escape(f"[@{k}]"))
     return "".join(chunks)
@@ -330,47 +429,53 @@ def _render_inline_html(
     parts: list[str] = []
     pos = 0
     for m in _INLINE_HTML_RE.finditer(text):
-        if m.start() > pos:
-            parts.append(html.escape(text[pos : m.start()]))
-        if m.group("code_tok"):
-            parts.append(f'<code class="inline-code">{html.escape(m.group("code_tok")[1:-1])}</code>')
-        elif m.group("math_tok"):
-            inner = m.group(3)
-            if _is_currency_math(inner):
-                parts.append(html.escape(m.group("math_tok")))
-            else:
-                parts.append(f'<span class="math-inline">{_latex_to_math_html(inner)}</span>')
-        elif m.group("bold_tok"):
-            parts.append(f"<strong>{html.escape(m.group('bold_tok')[2:-2])}</strong>")
-        elif m.group("italic_tok"):
-            parts.append(f"<em>{html.escape(m.group('italic_tok')[1:-1])}</em>")
-        elif m.group("cite_tok"):
-            parts.append(
-                _render_cite_html(
-                    m.group("cite_tok"),
-                    cite_map,
-                    bib_info=bib_info,
-                    bib_style=bib_style,
-                    cite_superscript=cite_superscript,
-                )
+        plain_chunk = text[pos : m.start()] if m.start() > pos else ""
+        if m.group("cite_tok"):
+            rendered_cite = _render_cite_html(
+                m.group("cite_tok"),
+                cite_map,
+                bib_info=bib_info,
+                bib_style=bib_style,
+                cite_superscript=cite_superscript,
             )
-        elif m.group("xref_tok"):
-            lbl = m.group("xref_tok")
-            hit = xref_map.get(lbl) if xref_map else None
-            if hit is not None:
-                disp, safe_id = hit
-                parts.append(f'<a class="xref-link" href="#xref-{safe_id}">{html.escape(disp)}</a>')
-            else:
-                parts.append(html.escape(m.group(0)))
-        elif m.group("fn_id"):
-            fid = m.group("fn_id").strip()
-            if footnotes and fid in footnotes and fn_order is not None:
-                if fid not in fn_order:
-                    fn_order.append(fid)
-                n = fn_order.index(fid) + 1
-                parts.append(f'<a class="fn-ref" href="#fn-{n}"><sup>{n}</sup></a>')
-            else:
-                parts.append(html.escape(m.group(0)))
+            if cite_superscript and "<sup>" in rendered_cite and plain_chunk.endswith(" "):
+                plain_chunk = plain_chunk[:-1]
+            if plain_chunk:
+                parts.append(html.escape(plain_chunk))
+            parts.append(rendered_cite)
+        else:
+            if plain_chunk:
+                parts.append(html.escape(plain_chunk))
+            if m.group("code_tok"):
+                parts.append(f'<code class="inline-code">{html.escape(m.group("code_tok")[1:-1])}</code>')
+            elif m.group("math_tok"):
+                inner = m.group(3)
+                if _is_currency_math(inner):
+                    parts.append(html.escape(m.group("math_tok")))
+                else:
+                    parts.append(f'<span class="math-inline">{_latex_to_math_html(inner)}</span>')
+            elif m.group("bold_tok"):
+                parts.append(f"<strong>{html.escape(m.group('bold_tok')[2:-2])}</strong>")
+            elif m.group("italic_tok"):
+                parts.append(f"<em>{html.escape(m.group('italic_tok')[1:-1])}</em>")
+            elif m.group("xref_tok"):
+                lbl = m.group("xref_tok")
+                hit = xref_map.get(lbl) if xref_map else None
+                if hit is not None:
+                    disp, safe_id = hit
+                    disp = _dedup_xref_display(lbl, disp, text[: m.start()])
+                    parts.append(f'<a class="xref-link" href="#xref-{safe_id}">{html.escape(disp)}</a>')
+                else:
+                    parts.append(html.escape(m.group(0)))
+            elif m.group("fn_id"):
+                fid = m.group("fn_id").strip()
+                if footnotes and fid in footnotes and fn_order is not None:
+                    if fid not in fn_order:
+                        fn_order.append(fid)
+                    n = fn_order.index(fid) + 1
+                    parts.append(f'&#x2060;<a class="fn-ref" href="#fn-{n}"><sup>{n}</sup></a>')
+                else:
+                    parts.append(html.escape(m.group(0)))
         pos = m.end()
     if pos < len(text):
         parts.append(html.escape(text[pos:]))
@@ -433,8 +538,13 @@ def render_paper_html(
     page_size = _sanitize_page_size(spec.get("page_size", "A4"))
     title = html.escape(spec.get("title", "未命名论文"))
     subtitle = html.escape(spec.get("subtitle", "")) if spec.get("subtitle") else ""
-    authors_raw = spec.get("authors", [])
-    authors = "，".join(authors_raw) if isinstance(authors_raw, list) else str(authors_raw)
+    authors_raw = spec.get("authors") or spec.get("author") or []
+    author_sep = "、" if formal_thesis else "，"
+    authors = (
+        author_sep.join(str(a).strip() for a in authors_raw if str(a).strip())
+        if isinstance(authors_raw, list)
+        else str(authors_raw or "").strip()
+    )
     meta_line = " · ".join(x for x in (spec.get("affiliation"), spec.get("date")) if x)
     raw_running_hdr = (
         (thesis_meta["running_header"] if thesis_meta and thesis_meta.get("running_header") else None)
@@ -472,6 +582,8 @@ def render_paper_html(
                 _pre_fig = 0
                 _pre_tbl = 0
                 _pre_eq = 0
+                for ck in _pre_callout:
+                    _pre_callout[ck] = 0
         for co in sec_obj.get("callouts", []):
             if isinstance(co, dict):
                 ckind = str(co.get("kind", "note")).strip().lower()
@@ -482,7 +594,8 @@ def render_paper_html(
                     lbl = str(co["label"]).strip()
                     pref = lbl.split(":", 1)[0].lower() if ":" in lbl else ""
                     cn_lbl = _XREF_PREFIX_CN.get(pref, _CALLOUT_CN_NAMES.get(ckind, "说明"))
-                    xref_map[lbl] = (f"{cn_lbl} {_pre_callout[ckind]}", _safe_xref_id(lbl))
+                    co_num_s = f"{_pre_ch}{number_sep}{_pre_callout[ckind]}" if chapter_numbering else str(_pre_callout[ckind])
+                    xref_map[lbl] = (f"{cn_lbl} {co_num_s}", _safe_xref_id(lbl))
         for eq in sec_obj.get("equations", []):
             _pre_eq += 1
             if isinstance(eq, dict) and eq.get("label"):
@@ -539,67 +652,112 @@ def render_paper_html(
         )
 
     abstract_blocks: list[str] = []
-    if spec.get("abstract") or spec.get("keywords"):
-        kw_raw = spec.get("keywords")
-        kw_str = "；".join(str(k) for k in kw_raw) if isinstance(kw_raw, list) else str(kw_raw or "")
-        blk = '<section class="abstract">'
-        if spec.get("abstract"):
-            abs_html = _inline(str(spec["abstract"]))
-            blk += f"<p><strong>摘要：</strong>{abs_html}</p>"
-        if kw_str:
-            blk += f'<p class="keywords"><strong>关键词：</strong>{html.escape(kw_str)}</p>'
-        blk += "</section>"
-        abstract_blocks.append(blk)
-    if spec.get("abstract_en") or spec.get("keywords_en"):
-        kw_en_raw = spec.get("keywords_en")
-        kw_en_str = "; ".join(str(k) for k in kw_en_raw) if isinstance(kw_en_raw, list) else str(kw_en_raw or "")
-        blk_en = '<section class="abstract abstract-en">'
-        if spec.get("abstract_en"):
-            abs_en_html = _inline(str(spec["abstract_en"]))
-            blk_en += f"<p><strong>Abstract: </strong>{abs_en_html}</p>"
-        if kw_en_str:
-            blk_en += f'<p class="keywords"><strong>Keywords: </strong>{html.escape(kw_en_str)}</p>'
-        blk_en += "</section>"
-        abstract_blocks.append(blk_en)
+    if formal_thesis:
+        if spec.get("abstract") or spec.get("keywords"):
+            kw_raw = spec.get("keywords")
+            kw_str = "；".join(str(k) for k in kw_raw) if isinstance(kw_raw, list) else str(kw_raw or "")
+            blk = '<section class="thesis-abstract"><h2>摘　要</h2>'
+            if spec.get("abstract"):
+                for abs_line in [ln.strip() for ln in str(spec["abstract"]).splitlines() if ln.strip()]:
+                    blk += f"<p>{_inline(abs_line)}</p>"
+            if kw_str:
+                blk += f'<p class="thesis-keywords"><strong>关键词：</strong>{html.escape(kw_str)}</p>'
+            blk += "</section>"
+            abstract_blocks.append(blk)
+        if spec.get("abstract_en") or spec.get("keywords_en"):
+            kw_en_raw = spec.get("keywords_en")
+            kw_en_str = "; ".join(str(k) for k in kw_en_raw) if isinstance(kw_en_raw, list) else str(kw_en_raw or "")
+            blk_en = '<section class="thesis-abstract thesis-abstract-en"><h2>Abstract</h2>'
+            if spec.get("abstract_en"):
+                for abs_en_line in [ln.strip() for ln in str(spec["abstract_en"]).splitlines() if ln.strip()]:
+                    blk_en += f"<p>{_inline(abs_en_line)}</p>"
+            if kw_en_str:
+                blk_en += f'<p class="thesis-keywords"><strong>Keywords: </strong>{html.escape(kw_en_str)}</p>'
+            blk_en += "</section>"
+            abstract_blocks.append(blk_en)
+    else:
+        if spec.get("abstract") or spec.get("keywords"):
+            kw_raw = spec.get("keywords")
+            kw_str = "；".join(str(k) for k in kw_raw) if isinstance(kw_raw, list) else str(kw_raw or "")
+            blk = '<section class="abstract">'
+            if spec.get("abstract"):
+                abs_html = _inline(str(spec["abstract"]))
+                blk += f"<p><strong>摘要：</strong>{abs_html}</p>"
+            if kw_str:
+                blk += f'<p class="keywords"><strong>关键词：</strong>{html.escape(kw_str)}</p>'
+            blk += "</section>"
+            abstract_blocks.append(blk)
+        if spec.get("abstract_en") or spec.get("keywords_en"):
+            kw_en_raw = spec.get("keywords_en")
+            kw_en_str = "; ".join(str(k) for k in kw_en_raw) if isinstance(kw_en_raw, list) else str(kw_en_raw or "")
+            blk_en = '<section class="abstract abstract-en">'
+            if spec.get("abstract_en"):
+                abs_en_html = _inline(str(spec["abstract_en"]))
+                blk_en += f"<p><strong>Abstract: </strong>{abs_en_html}</p>"
+            if kw_en_str:
+                blk_en += f'<p class="keywords"><strong>Keywords: </strong>{html.escape(kw_en_str)}</p>'
+            blk_en += "</section>"
+            abstract_blocks.append(blk_en)
     abstract_html = "\n".join(abstract_blocks)
 
     chapter_idx = 0
+    toc_entries: list[tuple[int, str, str]] = []
+    sub_sec_counter = 0
 
     def _emit_section(sec: dict[str, Any], level: int = 2) -> None:
-        nonlocal fig_idx, tbl_idx, eq_idx, chapter_idx
+        nonlocal fig_idx, tbl_idx, eq_idx, chapter_idx, sub_sec_counter
         tag = f"h{min(4, level)}"
         if level == 2:
             chapter_idx += 1
+            sub_sec_counter = 0
             if chapter_numbering:
                 fig_idx = 0
                 tbl_idx = 0
                 eq_idx = 0
+                for ck in callout_counts:
+                    callout_counts[ck] = 0
         if sec.get("heading"):
             h_text = str(sec["heading"])
             if level == 2 and formal_thesis and thesis_meta is not None:
                 h_text = format_chapter_heading(chapter_idx, h_text, style=thesis_meta["chapter_heading_style"])
+                sec_id = f"sec-ch-{chapter_idx}"
+                toc_entries.append((1, h_text, sec_id))
                 cls_attr = ' class="thesis-chapter"' if chapter_idx > 1 else ' class="thesis-chapter first-chapter"'
-                body_parts.append(f"<{tag}{cls_attr}>{html.escape(h_text)}</{tag}>")
+                body_parts.append(f'<{tag} id="{sec_id}"{cls_attr}>{html.escape(h_text)}</{tag}>')
+            elif level == 3 and formal_thesis:
+                sub_sec_counter += 1
+                sec_id = f"sec-sub-{chapter_idx}-{sub_sec_counter}"
+                toc_entries.append((2, h_text, sec_id))
+                body_parts.append(f'<{tag} id="{sec_id}">{html.escape(h_text)}</{tag}>')
             else:
                 body_parts.append(f"<{tag}>{html.escape(h_text)}</{tag}>")
-        for p in sec.get("paragraphs", []):
+
+        def _emit_paragraph(p: Any) -> None:
             body_parts.append(f"<p>{_inline(str(p))}</p>")
-        if sec.get("bullets"):
-            items = "".join(f"<li>{_inline(str(b))}</li>" for b in sec["bullets"])
-            body_parts.append(f"<ul>{items}</ul>")
-        if sec.get("ordered_bullets"):
-            oitems = "".join(f"<li>{_inline(str(ob))}</li>" for ob in sec["ordered_bullets"])
-            body_parts.append(f"<ol>{oitems}</ol>")
-        for co in sec.get("callouts", []):
+
+        def _emit_bullets(items: list[Any]) -> None:
+            if not items:
+                return
+            items_html = "".join(f"<li>{_inline(str(b))}</li>" for b in items)
+            body_parts.append(f"<ul>{items_html}</ul>")
+
+        def _emit_ordered_bullets(items: list[Any]) -> None:
+            if not items:
+                return
+            oitems_html = "".join(f"<li>{_inline(str(ob))}</li>" for ob in items)
+            body_parts.append(f"<ol>{oitems_html}</ol>")
+
+        def _emit_callout(co: Any) -> None:
             if not isinstance(co, dict):
-                continue
+                return
             ckind = str(co.get("kind", "note")).strip().lower()
             if ckind not in callout_counts:
                 ckind = "note"
             callout_counts[ckind] += 1
             cn_name = _CALLOUT_CN_NAMES.get(ckind, "说明")
             ctitle = str(co.get("title") or "").strip()
-            head_txt = f"{cn_name} {callout_counts[ckind]}" + (f"（{ctitle}）" if ctitle else "")
+            co_num_s = f"{chapter_idx}{number_sep}{callout_counts[ckind]}" if chapter_numbering else str(callout_counts[ckind])
+            head_txt = f"{cn_name} {co_num_s}" + (f"（{ctitle}）" if ctitle else "")
             co_lbl = str(co.get("label") or "").strip()
             co_id_attr = f' id="xref-{_safe_xref_id(co_lbl)}"' if co_lbl else ""
             body_lines = [ln for ln in str(co.get("body") or "").splitlines() if ln.strip()]
@@ -609,7 +767,8 @@ def render_paper_html(
                 f'<div class="callout-title">{html.escape(head_txt)}</div>'
                 f'<div class="callout-body">{co_body_html}</div></div>'
             )
-        for cb in sec.get("code_blocks", []):
+
+        def _emit_code_block(cb: Any) -> None:
             code_str = cb.get("code", "") if isinstance(cb, dict) else str(cb)
             lang = str(cb.get("lang") or cb.get("language") or "") if isinstance(cb, dict) else ""
             cap = cb.get("caption", "") if isinstance(cb, dict) else ""
@@ -618,7 +777,9 @@ def render_paper_html(
             body_parts.append(
                 f'<div class="code-wrap">{head_html}<pre class="code-block"><code>{html.escape(code_str)}</code></pre></div>'
             )
-        for eq in sec.get("equations", []):
+
+        def _emit_equation(eq: Any) -> None:
+            nonlocal eq_idx
             eq_idx += 1
             expr = eq["expr"] if isinstance(eq, dict) else str(eq)
             raw_num = str(eq.get("number")).strip().strip("()") if (isinstance(eq, dict) and eq.get("number") is not None) else ""
@@ -634,7 +795,9 @@ def render_paper_html(
                 f'<div class="eq-row"{eq_id_attr}><span class="eq-expr">{_latex_to_math_html(expr)}</span>'
                 f'<span class="eq-num">{html.escape(num_str)}</span></div>'
             )
-        for tbl in sec.get("tables", []):
+
+        def _emit_table(tbl: Any) -> None:
+            nonlocal tbl_idx
             tbl_idx += 1
             tbl_prefix = format_numbered_label("table", chapter_idx, tbl_idx, chapter_numbering=chapter_numbering, sep=number_sep)
             raw_tcap = str(tbl.get("caption") or "").strip()
@@ -677,14 +840,16 @@ def render_paper_html(
                 f'<figure class="tbl-block"{tbl_id_attr}><figcaption>{cap}</figcaption>'
                 f'<table><thead>{group_tr}<tr>{ths}</tr></thead><tbody>{"".join(trs)}</tbody></table>{note_html}</figure>'
             )
-        for fig in sec.get("figures", []):
+
+        def _emit_figure(fig: Any) -> None:
+            nonlocal fig_idx
             if not isinstance(fig, dict):
-                continue
+                return
             subfigs = fig.get("subfigures") or []
             if subfigs:
                 valid_subfigs = [sf for sf in subfigs if isinstance(sf, dict) and sf.get("path")]
                 if not valid_subfigs:
-                    continue
+                    return
                 fig_idx += 1
                 fig_prefix = format_numbered_label("figure", chapter_idx, fig_idx, chapter_numbering=chapter_numbering, sep=number_sep)
                 raw_fcap = str(fig.get("caption") or "").strip()
@@ -726,7 +891,7 @@ def render_paper_html(
             else:
                 raw_path = fig.get("path")
                 if not raw_path:
-                    continue
+                    return
                 fig_idx += 1
                 fig_prefix = format_numbered_label("figure", chapter_idx, fig_idx, chapter_numbering=chapter_numbering, sep=number_sep)
                 raw_fcap = str(fig.get("caption") or "").strip()
@@ -748,6 +913,113 @@ def render_paper_html(
                 body_parts.append(
                     f'<figure class="fig-block"{fig_id_attr}><img src="{uri}" alt="{cap}"/><figcaption>{cap}</figcaption></figure>'
                 )
+
+        blocks = sec.get("blocks")
+        if isinstance(blocks, list) and blocks:
+            paras = sec.get("paragraphs", [])
+            bullets = sec.get("bullets", [])
+            obullets = sec.get("ordered_bullets", [])
+            callouts = sec.get("callouts", [])
+            code_blocks = sec.get("code_blocks", [])
+            equations = sec.get("equations", [])
+            tables = sec.get("tables", [])
+            figures = sec.get("figures", [])
+
+            used_para: set[int] = set()
+            used_bullets: set[int] = set()
+            used_obullets: set[int] = set()
+            used_callouts: set[int] = set()
+            used_code: set[int] = set()
+            used_eq: set[int] = set()
+            used_tbl: set[int] = set()
+            used_fig: set[int] = set()
+
+            single_dispatch = {
+                "paragraph": (paras, used_para, _emit_paragraph),
+                "callout": (callouts, used_callouts, _emit_callout),
+                "code": (code_blocks, used_code, _emit_code_block),
+                "equation": (equations, used_eq, _emit_equation),
+                "table": (tables, used_tbl, _emit_table),
+                "figure": (figures, used_fig, _emit_figure),
+            }
+
+            for blk in blocks:
+                if not isinstance(blk, dict):
+                    continue
+                btype = str(blk.get("type") or "").strip().lower()
+                if btype in single_dispatch:
+                    arr, used_set, fn = single_dispatch[btype]
+                    bidx = blk.get("index")
+                    if isinstance(bidx, int) and 0 <= bidx < len(arr) and bidx not in used_set:
+                        used_set.add(bidx)
+                        fn(arr[bidx])
+                elif btype == "bullets":
+                    if "start" in blk and "end" in blk:
+                        s_i = max(0, int(blk["start"]))
+                        e_i = min(len(bullets), int(blk["end"]))
+                        chunk = [bullets[k] for k in range(s_i, e_i) if k not in used_bullets]
+                        used_bullets.update(range(s_i, e_i))
+                        _emit_bullets(chunk)
+                    elif isinstance(blk.get("index"), int):
+                        bidx = blk["index"]
+                        if 0 <= bidx < len(bullets) and bidx not in used_bullets:
+                            used_bullets.add(bidx)
+                            _emit_bullets([bullets[bidx]])
+                elif btype == "ordered_bullets":
+                    if "start" in blk and "end" in blk:
+                        s_i = max(0, int(blk["start"]))
+                        e_i = min(len(obullets), int(blk["end"]))
+                        chunk = [obullets[k] for k in range(s_i, e_i) if k not in used_obullets]
+                        used_obullets.update(range(s_i, e_i))
+                        _emit_ordered_bullets(chunk)
+                    elif isinstance(blk.get("index"), int):
+                        bidx = blk["index"]
+                        if 0 <= bidx < len(obullets) and bidx not in used_obullets:
+                            used_obullets.add(bidx)
+                            _emit_ordered_bullets([obullets[bidx]])
+
+            # 兜底渲染未在 blocks 中声明的附加元素，确保零遗漏
+            for idx_p, para in enumerate(paras):
+                if idx_p not in used_para:
+                    _emit_paragraph(para)
+            rem_bullets = [b for idx_b, b in enumerate(bullets) if idx_b not in used_bullets]
+            if rem_bullets:
+                _emit_bullets(rem_bullets)
+            rem_obullets = [ob for idx_ob, ob in enumerate(obullets) if idx_ob not in used_obullets]
+            if rem_obullets:
+                _emit_ordered_bullets(rem_obullets)
+            for idx_co, co in enumerate(callouts):
+                if idx_co not in used_callouts:
+                    _emit_callout(co)
+            for idx_cb, cb in enumerate(code_blocks):
+                if idx_cb not in used_code:
+                    _emit_code_block(cb)
+            for idx_eq, eq in enumerate(equations):
+                if idx_eq not in used_eq:
+                    _emit_equation(eq)
+            for idx_t, tbl in enumerate(tables):
+                if idx_t not in used_tbl:
+                    _emit_table(tbl)
+            for idx_f, fig in enumerate(figures):
+                if idx_f not in used_fig:
+                    _emit_figure(fig)
+        else:
+            for p in sec.get("paragraphs", []):
+                _emit_paragraph(p)
+            if sec.get("bullets"):
+                _emit_bullets(sec["bullets"])
+            if sec.get("ordered_bullets"):
+                _emit_ordered_bullets(sec["ordered_bullets"])
+            for co in sec.get("callouts", []):
+                _emit_callout(co)
+            for cb in sec.get("code_blocks", []):
+                _emit_code_block(cb)
+            for eq in sec.get("equations", []):
+                _emit_equation(eq)
+            for tbl in sec.get("tables", []):
+                _emit_table(tbl)
+            for fig in sec.get("figures", []):
+                _emit_figure(fig)
         for sub in sec.get("subsections", []):
             _emit_section(sub, level + 1)
 
@@ -759,8 +1031,9 @@ def render_paper_html(
         for idx, fid in enumerate(fn_order, start=1):
             fn_html = _inline(str(footnotes_map[fid]), allow_fn=False)
             fn_items.append(f'<li id="fn-{idx}">{fn_html}</li>')
+        fn_cls = "footnotes footnotes-compact" if (formal_thesis and len(fn_order) <= 3) else "footnotes"
         body_parts.append(
-            f'<section class="footnotes"><h2>注释</h2><ol class="fn-list">{"".join(fn_items)}</ol></section>'
+            f'<section class="{fn_cls}"><h2>注释</h2><ol class="fn-list">{"".join(fn_items)}</ol></section>'
         )
 
     if bib_info and bib_info.get("items"):
@@ -773,12 +1046,24 @@ def render_paper_html(
             else:
                 pref = "" if re.match(r"^\[\d+\]", txt) else f"[{idx}] "
                 ref_items.append(f'<li id="ref-{idx}">{html.escape(pref + txt)}</li>')
-        body_parts.append(f'<section class="refs"><h2>参考文献</h2><ol class="ref-list">{"".join(ref_items)}</ol></section>')
+        body_parts.append(f'<section class="refs" id="sec-refs"><h2>参考文献</h2><ol class="ref-list">{"".join(ref_items)}</ol></section>')
+        if formal_thesis:
+            toc_entries.append((1, "参考文献", "sec-refs"))
 
     if thesis_meta and thesis_meta.get("acknowledgements"):
         ack_paras = [ln.strip() for ln in str(thesis_meta["acknowledgements"]).splitlines() if ln.strip()]
         ack_body = "".join(f"<p>{_inline(p)}</p>" for p in ack_paras)
-        body_parts.append(f'<section class="thesis-ack"><h2>致谢</h2>{ack_body}</section>')
+        body_parts.append(f'<section class="thesis-ack" id="sec-ack"><h2>致谢</h2>{ack_body}</section>')
+        if formal_thesis:
+            toc_entries.append((1, "致谢", "sec-ack"))
+
+    toc_html = ""
+    if formal_thesis and spec.get("toc", True) and toc_entries:
+        toc_lis = "".join(
+            f'<li class="toc-l{lvl}"><a class="toc-link" href="#{html.escape(sid)}">{html.escape(txt)}</a></li>'
+            for lvl, txt, sid in toc_entries
+        )
+        toc_html = f'<nav class="thesis-toc"><h2>目　录</h2><ul class="toc-list">{toc_lis}</ul></nav>'
 
     header_html = ""
     declaration_html = ""
@@ -810,8 +1095,9 @@ def render_paper_html(
             meta_rows.append(("指导教师", str(thesis_meta["advisor"])))
         if thesis_meta.get("co_advisor"):
             meta_rows.append(("合作导师", str(thesis_meta["co_advisor"])))
-        if spec.get("date"):
-            meta_rows.append(("完成日期", str(spec["date"])))
+        date_val = thesis_meta.get("date") or spec.get("date")
+        if date_val:
+            meta_rows.append(("完成日期", str(date_val)))
         grid_rows = "".join(
             f'<div class="tm-row"><span class="tm-k">{html.escape(k)}：</span><span class="tm-v">{html.escape(v)}</span></div>'
             for k, v in meta_rows
@@ -834,10 +1120,11 @@ def render_paper_html(
                 '<section class="thesis-declaration">'
                 "<h2>独创性声明</h2>"
                 f"<p>{html.escape(decl_orig)}</p>"
-                '<div class="sign-row"><span>作者签名：________________</span><span>日期：____________</span></div>'
+                '<div class="sign-row"><span>学位论文作者签名：________________</span><span>日期：____ 年 __ 月 __ 日</span></div>'
                 "<h2>学位论文版权使用授权书</h2>"
                 f"<p>{html.escape(DEFAULT_DECLARATION_COPYRIGHT)}</p>"
-                '<div class="sign-row"><span>作者签名：________________</span><span>导师签名：________________</span></div>'
+                '<div class="sign-row"><span>学位论文作者签名：________________</span><span>日期：____ 年 __ 月 __ 日</span></div>'
+                '<div class="sign-row"><span>指导教师签名：____________________</span><span>日期：____ 年 __ 月 __ 日</span></div>'
                 "</section>"
             )
     else:
@@ -856,6 +1143,37 @@ def render_paper_html(
         page_margin_css = f"{m['top'] * 10:.1f}mm {m['right'] * 10:.1f}mm {m['bottom'] * 10:.1f}mm {m['left'] * 10:.1f}mm"
 
     col_css = "column-count: 2; column-gap: 7mm;" if columns == 2 else ""
+    body_cls = ' class="formal-thesis"' if formal_thesis else ""
+    front_matter_html = (
+        f'<div class="thesis-front-matter">{abstract_html}\n{toc_html}</div>'
+        if formal_thesis
+        else abstract_html
+    )
+    thesis_page_css = ""
+    if formal_thesis:
+        thesis_page_css = f"""
+@page thesis_cover {{
+  size: {page_size};
+  margin: {page_margin_css};
+  @top-right {{ content: none; }}
+  @top-center {{ content: none; }}
+  @bottom-center {{ content: none; }}
+}}
+@page front_roman {{
+  size: {page_size};
+  margin: {page_margin_css};
+  @top-right {{ content: none; }}
+  @top-center {{ content: none; }}
+  @bottom-center {{ content: counter(page, upper-roman); font-size: 8.5pt; color: {theme['semantic']['text_secondary']}; }}
+}}
+@page body_page {{
+  size: {page_size};
+  margin: {page_margin_css};
+  @top-right {{ content: none; }}
+  @top-center {{ content: "{running_header}"; font-size: 8.5pt; color: {theme['semantic']['text_secondary']}; }}
+  @bottom-center {{ content: counter(page); font-size: 8.5pt; color: {theme['semantic']['text_secondary']}; }}
+}}
+"""
     return f"""<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -870,7 +1188,10 @@ def render_paper_html(
 }}
 @page :first {{
   @top-right {{ content: none; }}
+  @top-center {{ content: none; }}
+  @bottom-center {{ content: {'none' if formal_thesis else 'counter(page) " / " counter(pages)'}; }}
 }}
+{thesis_page_css}
 :root {{
   --bg: {theme['bg']};
   --ink: {theme['ink']};
@@ -995,12 +1316,17 @@ li {{ margin-bottom: 3pt; }}
 }}
 .eq-expr {{ flex: 1; text-align: center; font-style: italic; font-family: 'Cambria Math', 'Times New Roman', serif; }}
 .eq-num {{ font-variant-numeric: tabular-nums; font-size: 9.5pt; color: var(--muted); min-width: 3em; text-align: right; }}
-.math-inline {{ font-style: italic; font-family: 'Cambria Math', 'Times New Roman', serif; }}
+.math-inline {{ font-style: italic; font-family: 'Cambria Math', 'Times New Roman', serif; padding-right: 0.08em; }}
+.math-inline sub, .math-inline sup {{ line-height: 0; font-size: 0.72em; }}
 .math-rm {{ font-style: normal; }}
 .math-bf {{ font-style: normal; font-weight: 700; }}
-.math-frac {{ display: inline-flex; flex-direction: column; align-items: center; vertical-align: middle; margin: 0 0.14em; font-size: 0.88em; line-height: 1.15; }}
-.math-frac .math-num {{ border-bottom: 0.75pt solid currentColor; padding: 0 0.22em 0.08em; }}
-.math-frac .math-den {{ padding: 0.08em 0.22em 0; }}
+.math-cal {{ font-style: italic; font-family: 'Cambria Math', 'STIX Two Math', 'Segoe UI Symbol', 'Times New Roman', serif; }}
+.math-frac {{ display: inline-flex; flex-direction: column; align-items: stretch; vertical-align: middle; margin: 0 0.16em; font-size: 0.88em; line-height: 1.15; text-align: center; }}
+.math-frac .math-num {{ border-bottom: 1px solid currentColor; padding: 0 0.24em 0.1em; width: 100%; }}
+.math-frac .math-den {{ padding: 0.1em 0.24em 0; width: 100%; }}
+.math-op {{ display: inline-flex; flex-direction: column; align-items: center; vertical-align: middle; line-height: 1.0; margin: 0 0.14em; font-style: normal; }}
+.math-op-sym {{ font-size: 1.32em; line-height: 1.05; font-style: normal; }}
+.math-op-upper, .math-op-lower {{ font-size: 0.65em; line-height: 1.08; }}
 .math-sqrt {{ display: inline-flex; align-items: baseline; }}
 .math-sqrt::before {{ content: "√"; font-style: normal; margin-right: 0.05em; }}
 .math-sqrt .math-radicand {{ border-top: 0.75pt solid currentColor; padding: 0.05em 0.18em 0; }}
@@ -1127,6 +1453,7 @@ tbody td.num {{
   text-indent: -1.8em;
 }}
 header.thesis-cover {{
+  page: thesis_cover;
   text-align: center;
   padding: 18pt 0 24pt;
   break-after: page;
@@ -1183,14 +1510,18 @@ header.thesis-cover {{
   width: 6.5em;
   font-weight: 600;
   flex-shrink: 0;
+  text-align: right;
+  white-space: nowrap;
 }}
 .thesis-meta-grid .tm-v {{
   flex: 1;
   border-bottom: 0.8pt solid var(--ink);
   text-align: center;
   padding-bottom: 1pt;
+  font-variant-numeric: tabular-nums;
 }}
 .thesis-declaration {{
+  page: thesis_cover;
   break-after: page;
   page-break-after: always;
 }}
@@ -1201,8 +1532,88 @@ header.thesis-cover {{
 .thesis-declaration .sign-row {{
   display: flex;
   justify-content: space-between;
-  margin: 18pt 0 26pt;
+  margin: 14pt 0 18pt;
   font-size: 10pt;
+}}
+.thesis-front-matter {{
+  page: front_roman;
+}}
+.thesis-abstract {{
+  break-before: page;
+  page-break-before: always;
+  padding: 6pt 0 12pt;
+}}
+.thesis-abstract h2 {{
+  text-align: center;
+  font-size: 14pt;
+  color: var(--ink);
+  margin: 0 0 14pt;
+}}
+.thesis-abstract .thesis-keywords {{
+  text-indent: 0;
+  margin-top: 12pt;
+}}
+.thesis-toc {{
+  break-before: page;
+  page-break-before: always;
+  break-after: page;
+  page-break-after: always;
+}}
+.thesis-toc h2 {{
+  text-align: center;
+  font-size: 14pt;
+  color: var(--ink);
+  margin: 0 0 14pt;
+}}
+.toc-list {{
+  list-style: none;
+  padding-left: 0;
+  margin: 0;
+  line-height: 1.9;
+}}
+.toc-list li.toc-l1 {{
+  font-weight: 700;
+  font-size: 10.5pt;
+  margin-top: 3pt;
+}}
+.toc-list li.toc-l2 {{
+  padding-left: 1.6em;
+  font-size: 10pt;
+}}
+body.formal-thesis main.paper-body {{
+  page: body_page;
+}}
+body.formal-thesis .xref-link,
+body.formal-thesis .cite-link,
+body.formal-thesis .fn-ref,
+body.formal-thesis .toc-link {{
+  color: inherit;
+  text-decoration: none;
+}}
+body.formal-thesis .refs {{
+  break-before: page;
+  page-break-before: always;
+}}
+body.formal-thesis .refs h2,
+body.formal-thesis .thesis-ack h2,
+body.formal-thesis .footnotes h2 {{
+  text-align: center;
+  font-size: 14pt;
+}}
+body.formal-thesis .footnotes.footnotes-compact {{
+  break-before: auto;
+  page-break-before: auto;
+  margin-top: 10pt;
+  padding-top: 6pt;
+}}
+body.formal-thesis .footnotes.footnotes-compact h2 {{
+  text-align: left;
+  font-size: 10.5pt;
+  font-weight: 700;
+  margin: 0 0 4pt;
+  color: var(--ink);
+  break-before: auto;
+  page-break-before: auto;
 }}
 h2.thesis-chapter {{
   text-align: center;
@@ -1223,10 +1634,10 @@ h2.thesis-chapter.first-chapter {{
 }}
 </style>
 </head>
-<body>
+<body{body_cls}>
 {header_html}
 {declaration_html}
-{abstract_html}
+{front_matter_html}
 <main class="paper-body">
 {''.join(body_parts)}
 </main>

@@ -375,17 +375,49 @@ def _parse_en_author(name: str) -> tuple[str, str]:
     return last, initials
 
 
+_CORPORATE_WORD_RE = re.compile(
+    r"\b(?:labs?|institute|university|college|school|academy|committee|association|society|"
+    r"organization|organisation|foundation|council|center|centre|group|team|consortium|"
+    r"department|ministry|bureau|corp|corporation|inc|ltd|llc|company|press|"
+    r"ieee|acm|iso|w3c|nist|ietf|rfc|openai|google|microsoft|meta|nvidia|apple|"
+    r"huawei|tencent|alibaba|baidu)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_corporate_author(name: str) -> bool:
+    """识别机构/团体作者，禁止按个人姓名做 SURNAME INITIALS 倒置拆分。"""
+    s = str(name or "").strip()
+    if not s:
+        return False
+    if "{" in s or "}" in s or "&" in s:
+        return True
+    clean = re.sub(r"[{}]", "", s).strip()
+    if not clean:
+        return False
+    if _CORPORATE_WORD_RE.search(clean):
+        return True
+    if re.fullmatch(r"[A-Z][A-Z0-9&\-./]{1,}", clean):
+        return True
+    return False
+
+
 def _format_authors_list(authors: list[str], *, is_cjk: bool) -> str:
     if not authors:
         return ""
     if is_cjk:
-        cleaned = [re.sub(r"\s+", "", a) if CJK_RE.search(a) else a.strip() for a in authors]
+        cleaned = [re.sub(r"\s+", "", a) if CJK_RE.search(a) else re.sub(r"[{}]", "", a).strip() for a in authors]
         if len(cleaned) > 3:
             return ", ".join(cleaned[:3]) + ", 等"
         return ", ".join(cleaned)
 
     formatted: list[str] = []
     for a in authors:
+        if _is_corporate_author(a):
+            clean_corp = re.sub(r"[{}]", "", a).strip()
+            if clean_corp:
+                formatted.append(clean_corp)
+            continue
         last, initials = _parse_en_author(a)
         if last and initials:
             formatted.append(f"{last} {initials}")
@@ -400,7 +432,7 @@ def _inline_author_label(authors: list[str], *, is_cjk: bool) -> str:
     if not authors:
         return "佚名" if is_cjk else "Anon."
     if is_cjk:
-        cleaned = [re.sub(r"\s+", "", a) if CJK_RE.search(a) else a.strip() for a in authors]
+        cleaned = [re.sub(r"\s+", "", a) if CJK_RE.search(a) else re.sub(r"[{}]", "", a).strip() for a in authors]
         if len(cleaned) == 1:
             return cleaned[0]
         if len(cleaned) == 2:
@@ -409,6 +441,11 @@ def _inline_author_label(authors: list[str], *, is_cjk: bool) -> str:
 
     surnames: list[str] = []
     for a in authors:
+        if _is_corporate_author(a):
+            clean_corp = re.sub(r"[{}]", "", a).strip()
+            if clean_corp:
+                surnames.append(clean_corp)
+            continue
         last, _ = _parse_en_author(a)
         if last:
             parts = last.split()
@@ -430,6 +467,9 @@ def _sort_key_author(entry: dict[str, Any]) -> tuple[int, str, str, str]:
         if is_cjk:
             first_key = re.sub(r"\s+", "", authors[0])
             group = 0
+        elif _is_corporate_author(authors[0]):
+            first_key = re.sub(r"[{}]", "", authors[0]).strip().lower()
+            group = 1
         else:
             last, initials = _parse_en_author(authors[0])
             first_key = f"{last} {initials}".strip().lower()
@@ -505,7 +545,7 @@ def format_reference_gbt7714(
     head = ""
     if author_str:
         if is_ay and year_full:
-            head = f"{author_str.rstrip('.')}, {year_full}."
+            head = f"{author_str}, {year_full}."
         else:
             head = author_str if author_str.endswith(".") else f"{author_str}."
     elif is_ay and year_full:
@@ -597,7 +637,9 @@ def format_reference_gbt7714(
             or journal
             or str(norm.get("venue") or "").strip().rstrip(".")
         )
-        n_bits = [x for x in (news_src, "" if is_ay else date_str) if x]
+        has_month_day = bool(re.search(r"\d{4}[-/.]\d{1,2}[-/.]\d{1,2}", date_str))
+        show_date = date_str if (not is_ay or has_month_day) else ""
+        n_bits = [x for x in (news_src, show_date) if x]
         n_tail = ", ".join(n_bits)
         page_or_sec = pages or number
         if page_or_sec:
@@ -886,6 +928,37 @@ def _esc_tex_simple(text: str) -> str:
     return re.sub(r"[\\&%$#_{}~^]", lambda m: rep[m.group(0)], text)
 
 
+def _format_latex_bib_text(text: str) -> str:
+    """对参考文献条目执行 LaTeX 转义并注入防孤立标签与防 Overfull 断行点。"""
+    s = _esc_tex_simple(text)
+    s = re.sub(
+        r"(?<=[^\s])(\[(?:J|M|C|D|R|S|P|N|Z|EB|DB|CP)(?:/OL)?\])",
+        r"\\nobreak\1",
+        s,
+    )
+    s = s.replace("[C]//", "[C]//\\allowbreak ")
+
+    def _break_url(m: re.Match[str]) -> str:
+        u = m.group(0)
+        pm = re.match(r"^(https?://)(.*)$", u)
+        if not pm:
+            return u
+        proto, rest = pm.group(1), pm.group(2)
+        rest = re.sub(r"([/\-?=])", r"\1\\allowbreak ", rest)
+        return proto + rest
+
+    s = re.sub(r"https?://[^\s]+", _break_url, s)
+
+    def _break_code(m: re.Match[str]) -> str:
+        tok = m.group(0)
+        if tok.startswith("http"):
+            return tok
+        return re.sub(r"([/\-])", r"\1\\allowbreak ", tok)
+
+    s = re.sub(r"(?<!\[)\b(?:10\.\d{4,9}/[^\s,;]+|[A-Z]{2,}[A-Z0-9/\-]{5,})\b", _break_code, s)
+    return s
+
+
 def format_latex_bibliography(bib_result: dict[str, Any]) -> str:
     """将 format_bibliography 结果转为零外部宏包依赖的 LaTeX 参考文献块。"""
     items = bib_result.get("items", [])
@@ -894,24 +967,28 @@ def format_latex_bibliography(bib_result: dict[str, Any]) -> str:
     if bib_result.get("style") == "author-year":
         lines = [
             "\\clearpage",
+            "\\phantomsection",
             "\\section*{参考文献}",
             "\\addcontentsline{toc}{section}{参考文献}",
+            "{\\raggedright\\sloppy\\emergencystretch=3em",
             "\\begin{list}{}{\\setlength{\\leftmargin}{2em}\\setlength{\\itemindent}{-2em}\\setlength{\\itemsep}{3pt}\\setlength{\\parsep}{0pt}}",
         ]
         for it in items:
-            lines.append(f"  \\item {_esc_tex_simple(it['text'])}")
-        lines.append("\\end{list}")
+            lines.append(f"  \\item {_format_latex_bib_text(it['text'])}")
+        lines.append("\\end{list}}")
         return "\n".join(lines) + "\n"
 
     lines = [
         "\\clearpage",
+        "\\phantomsection\\addcontentsline{toc}{section}{参考文献}",
+        "{\\raggedright\\sloppy\\emergencystretch=3em",
         "\\begin{thebibliography}{99}",
     ]
     for it in items:
         raw_key = str(it.get("key") or f"ref{it['index']}")
         key = re.sub(r"[\s{}\\%#$&_^~]+", "_", raw_key).strip("_") or f"ref{it['index']}"
-        lines.append(f"  \\bibitem{{{key}}} {_esc_tex_simple(it['text'])}")
-    lines.append("\\end{thebibliography}")
+        lines.append(f"  \\bibitem{{{key}}} {_format_latex_bib_text(it['text'])}")
+    lines.append("\\end{thebibliography}}")
     return "\n".join(lines) + "\n"
 
 

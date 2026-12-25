@@ -20,6 +20,7 @@ import palette
 import poster
 import poster_factory
 import poster_studio
+import review_board
 import ui_audit
 
 
@@ -352,6 +353,149 @@ class V410PosterStudioTests(unittest.TestCase):
                 self.assertEqual(exported_spec.get("deadline"), "2026.12.31")
                 self.assertEqual(exported_spec.get("sections"), [{"heading": "方法", "body": "透传测试段落"}])
                 page.close()
+
+    def test_v411_studio_dark_qr_cta_and_theme_toggle(self) -> None:
+        """v4.1.1 回归：深色主题下预览 QR 永久高对比（不依赖 var(--ink)）、CTA 真实绑定、暗黑初始化按钮状态与首次点击切换。"""
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            studio_html = root / "dark_studio.html"
+            poster_studio.build_poster_studio(
+                studio_html,
+                initial_template="event-poster",
+                initial_palette="botanical-night",
+                initial_spec={
+                    "title": "暗夜视觉实验室",
+                    "cta": "扫码报名参会",
+                    "qr_url": "https://github.com/huaian1124/yf-design",
+                },
+            )
+            with poster.open_browser() as browser:
+                page = browser.new_page(
+                    viewport={"width": 1440, "height": 900},
+                    offline=True,
+                    color_scheme="dark",
+                )
+                page.goto(studio_html.resolve().as_uri(), wait_until="load")
+
+                # 1. 暗黑偏好加载时，data-theme 与切换按钮状态同步，首次点击立刻切为浅色
+                self.assertEqual(page.evaluate("document.documentElement.getAttribute('data-theme')"), "dark")
+                btn = page.locator("#btn-theme-toggle")
+                self.assertEqual(btn.get_attribute("aria-pressed"), "true")
+                self.assertEqual((btn.text_content() or "").strip(), "浅色工作台")
+
+                btn.click()
+                self.assertEqual(page.evaluate("document.documentElement.getAttribute('data-theme')"), "light")
+                self.assertEqual(btn.get_attribute("aria-pressed"), "false")
+                self.assertEqual((btn.text_content() or "").strip(), "深色工作台")
+
+                # 2. 预览 iframe 中 QR 使用固定高对比深色码元（#141414 on #FAF9F6），不依赖 var(--ink)，且绑定真实 CTA
+                srcdoc = page.locator("#poster-preview").get_attribute("srcdoc") or ""
+                self.assertIn('class="qr-svg"', srcdoc)
+                self.assertIn('fill="#141414"', srcdoc)
+                self.assertIn('fill="#FAF9F6"', srcdoc)
+                self.assertNotIn("repeating-conic-gradient(var(--ink)", srcdoc)
+                self.assertIn('<span class="qr-cap">扫码报名参会</span>', srcdoc)
+
+                # 清空 CTA 时回退 "扫码前往"
+                page.fill("#inp-cta", "")
+                srcdoc_empty = page.locator("#poster-preview").get_attribute("srcdoc") or ""
+                self.assertIn('<span class="qr-cap">扫码前往</span>', srcdoc_empty)
+                page.close()
+
+            # 3. 静态与浅/深双模式渲染审计均 0 Error / 0 Warning
+            static_res = ui_audit.audit_paths([studio_html])
+            self.assertEqual(static_res["error_count"], 0, static_res["findings"])
+            self.assertEqual(static_res["warning_count"], 0, static_res["findings"])
+
+            render_res = ui_audit.audit_rendered_html(
+                studio_html,
+                out_dir=root / "dark_studio_audit",
+                check_dark=True,
+            )
+            self.assertEqual(render_res["error_count"], 0, render_res["findings"])
+            self.assertEqual(render_res["warning_count"], 0, render_res["findings"])
+            self.assertTrue(render_res["metrics"].get("dark_mode_responded"), render_res["metrics"])
+
+    def test_v411_review_board_psd_contrast_aux_folding_and_zero_audit_issues(self) -> None:
+        """v4.1.1 回归：review_board 含 PSD 占位卡、20 张逐页图与 *_ui_audit 目录时移除 lazy、折叠过程图、跳过自审计图且双模式 0 Error / 0 Warning。"""
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            proj = root / "big_project"
+            (proj / "visuals").mkdir(parents=True)
+            (proj / "docs").mkdir(parents=True)
+            (proj / "audits").mkdir(parents=True)
+            (proj / "preview_docx_pages").mkdir(parents=True)
+            (proj / "review_ui_audit").mkdir(parents=True)
+
+            # 核心产物 + PSD 源文件占位
+            Image.new("RGB", (400, 500), (184, 74, 39)).save(proj / "visuals" / "poster_main.png")
+            Image.new("RGB", (600, 320), (35, 75, 142)).save(proj / "visuals" / "overview-aesthetic.png")
+            (proj / "visuals" / "poster_source.psd").write_bytes(b"8BPS\x00\x01dummy-psd-content")
+            (proj / "docs" / "deliverable.docx").write_bytes(b"PK\x03\x04dummy-docx")
+            (proj / "docs" / "deliverable.pdf").write_bytes(b"%PDF-1.7\n%dummy\n")
+            (proj / "audits" / "ui_pass.json").write_text(
+                json.dumps({"ok": True, "error_count": 0, "warning_count": 0, "issues": []}, ensure_ascii=False),
+                encoding="utf-8",
+            )
+
+            # 20 张逐页过程图（应归入默认折叠的 <details class="aux-drawer">）
+            for idx in range(1, 21):
+                Image.new("RGB", (240, 340), (242, 238, 230)).save(
+                    proj / "preview_docx_pages" / f"page-{idx:02d}.png"
+                )
+
+            # *_ui_audit 自审计截屏（应自动跳过，绝不套娃收录）
+            Image.new("RGB", (320, 480), (20, 20, 24)).save(proj / "review_ui_audit" / "desktop-1440.png")
+
+            review_html = proj / "review.html"
+            meta = review_board.build_review_board(
+                proj,
+                review_html,
+                title="v4.1.1 大项目交付审阅看板回归",
+                palette_name="warm-editorial",
+            )
+            self.assertTrue(meta["ok"])
+            self.assertEqual(meta["counts"]["aux_visuals"], 20)
+            self.assertEqual(meta["counts"]["core_visuals"], 3)
+
+            html_text = review_html.read_text(encoding="utf-8")
+            self.assertNotIn('loading="lazy"', html_text)
+            self.assertNotIn("review_ui_audit", html_text)
+            self.assertIn('<details class="aux-drawer">', html_text)
+            self.assertNotIn('<details class="aux-drawer" open', html_text)
+            self.assertIn("源文件（非浏览器直览格式）", html_text)
+
+            # 暗黑模式初始化按钮状态与首次点击切换
+            with poster.open_browser() as browser:
+                page = browser.new_page(
+                    viewport={"width": 1440, "height": 900},
+                    offline=True,
+                    color_scheme="dark",
+                )
+                page.goto(review_html.resolve().as_uri(), wait_until="load")
+                self.assertEqual(page.evaluate("document.documentElement.getAttribute('data-theme')"), "dark")
+                tbtn = page.locator("#btn-theme")
+                self.assertEqual(tbtn.get_attribute("aria-pressed"), "true")
+                self.assertEqual((tbtn.text_content() or "").strip(), "切换为浅色")
+                tbtn.click()
+                self.assertEqual(page.evaluate("document.documentElement.getAttribute('data-theme')"), "light")
+                self.assertEqual(tbtn.get_attribute("aria-pressed"), "false")
+                self.assertEqual((tbtn.text_content() or "").strip(), "切换为深色")
+                page.close()
+
+            # 静态与浅/深双模式渲染审计严格 0 Error / 0 Warning
+            static_res = ui_audit.audit_paths([review_html])
+            self.assertEqual(static_res["error_count"], 0, static_res["findings"])
+            self.assertEqual(static_res["warning_count"], 0, static_res["findings"])
+
+            render_res = ui_audit.audit_rendered_html(
+                review_html,
+                out_dir=root / "rb_audit_shots",
+                check_dark=True,
+            )
+            self.assertEqual(render_res["error_count"], 0, render_res["findings"])
+            self.assertEqual(render_res["warning_count"], 0, render_res["findings"])
+            self.assertTrue(render_res["metrics"].get("dark_mode_responded"), render_res["metrics"])
 
 
 if __name__ == "__main__":

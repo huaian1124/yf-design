@@ -73,16 +73,41 @@ def _ensure_contrast(fg_hex: str, bg_hex: str, *, dark_bg: bool, min_ratio: floa
     return "#F6F4EF" if dark_bg else "#171614"
 
 
+def _ensure_contrast_all(
+    fg_hex: str,
+    bg_hexes: tuple[str, ...],
+    *,
+    dark_bg: bool,
+    min_ratio: float = 4.85,
+) -> str:
+    """沿 OKLCH 亮度轴校正前景色，确保对全部候选背景均满足对比度且零 Tailwind 原值。"""
+    bgs = [palette._parse_hex(b) for b in bg_hexes]
+    cand = palette.nudge_away_from_tailwind(fg_hex)
+    if min(palette.contrast_ratio(palette._parse_hex(cand), bg) for bg in bgs) >= min_ratio:
+        return cand
+    L, C, h = palette.hex_to_oklch(cand)
+    step = 0.03 if dark_bg else -0.03
+    for _ in range(34):
+        L = max(0.04, min(0.97, L + step))
+        trial = palette.nudge_away_from_tailwind(palette.oklch_to_hex(L, C, h))
+        if min(palette.contrast_ratio(palette._parse_hex(trial), bg) for bg in bgs) >= min_ratio:
+            return trial
+        if (dark_bg and L >= 0.96) or (not dark_bg and L <= 0.05):
+            C *= 0.6
+    return "#F6F4EF" if dark_bg else "#171614"
+
+
 def _build_mode_vars(mode_pal: dict[str, Any], *, is_dark: bool) -> dict[str, str]:
     surf1 = palette.nudge_away_from_tailwind(mode_pal["surfaces"]["surface_1"])
     surf2 = palette.nudge_away_from_tailwind(mode_pal["surfaces"]["surface_2"])
     surf3 = palette.nudge_away_from_tailwind(mode_pal["surfaces"]["surface_3"])
     sem = mode_pal["semantic"]
+    all_surfs = (surf1, surf2, surf3)
 
-    fg = _ensure_contrast(sem["text_primary"], surf1, dark_bg=is_dark, min_ratio=7.0)
-    fg_sec = _ensure_contrast(sem["text_secondary"], surf2, dark_bg=is_dark, min_ratio=4.8)
-    fg_muted = _ensure_contrast(sem["text_muted"], surf2, dark_bg=is_dark, min_ratio=4.7)
-    accent_fg = _ensure_contrast(sem["accent_fg"], surf2, dark_bg=is_dark, min_ratio=4.8)
+    fg = _ensure_contrast_all(sem["text_primary"], all_surfs, dark_bg=is_dark, min_ratio=7.0)
+    fg_sec = _ensure_contrast_all(sem["text_secondary"], all_surfs, dark_bg=is_dark, min_ratio=4.85)
+    fg_muted = _ensure_contrast_all(sem["text_muted"], all_surfs, dark_bg=is_dark, min_ratio=4.85)
+    accent_fg = _ensure_contrast_all(sem["accent_fg"], all_surfs, dark_bg=is_dark, min_ratio=4.85)
     accent_btn_bg = palette.nudge_away_from_tailwind(
         mode_pal["accent_scale"]["700"] if not is_dark else mode_pal["accent_scale"]["400"]
     )
@@ -113,6 +138,8 @@ def _build_mode_vars(mode_pal: dict[str, Any], *, is_dark: bool) -> dict[str, st
         "--accent-btn-fg": accent_btn_fg,
         "--border": border_subtle,
         "--border-strong": border_strong,
+        "--dot-border": "rgba(255, 255, 255, 0.18)" if is_dark else border_strong,
+        "--canvas-border": "rgba(255, 255, 255, 0.18)" if is_dark else border_subtle,
         "--focus-ring": focus_ring,
         "--pass-bg": pass_bg,
         "--pass-fg": pass_fg,
@@ -497,6 +524,9 @@ h1 {{
   min-height: 68px;
   resize: vertical;
 }}
+#inp-meta {{
+  min-height: 104px;
+}}
 .field-row {{
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(110px, 100%), 1fr));
@@ -626,7 +656,7 @@ input[type="range"] {{
   width: 12px;
   height: 12px;
   border-radius: 999px;
-  border: 1px solid var(--border-strong);
+  border: 1px solid var(--dot-border);
   display: inline-block;
 }}
 .swatch-name {{
@@ -655,6 +685,18 @@ input[type="range"] {{
   gap: 16px;
   min-width: 0;
 }}
+@media (min-width: 1024px) {{
+  .stage-col {{
+    position: sticky;
+    top: 16px;
+    align-self: start;
+  }}
+  .stage-viewport {{
+    min-height: 600px;
+    height: calc(100vh - 180px);
+    max-height: 760px;
+  }}
+}}
 .stage-header {{
   display: flex;
   flex-wrap: wrap;
@@ -672,7 +714,7 @@ input[type="range"] {{
 .stage-viewport {{
   position: relative;
   width: 100%;
-  min-height: 460px;
+  min-height: 520px;
   max-height: 760px;
   padding: 16px;
   border-radius: 12px;
@@ -686,9 +728,30 @@ input[type="range"] {{
 .stage-canvas-wrap {{
   position: relative;
   border-radius: 8px;
+  border: 1px solid var(--canvas-border);
   box-shadow: var(--shadow);
   overflow: hidden;
   transition: filter 160ms ease;
+}}
+@media (max-width: 640px) {{
+  .field-row {{
+    grid-template-columns: minmax(0, 1fr);
+  }}
+  .swatch-grid {{
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+  }}
+  .swatch-btn {{
+    padding: 6px 8px;
+    gap: 6px;
+    font-size: 0.8125rem;
+  }}
+  .stage-viewport {{
+    min-height: 300px;
+    height: auto;
+    max-height: none;
+    padding: 14px;
+  }}
 }}
 .stage-canvas-wrap.is-grayscale {{
   filter: grayscale(1);
@@ -848,21 +911,19 @@ input[type="range"] {{
         </div>
         <div class="field">
           <label for="inp-meta">元信息（每行一项：标签：内容）</label>
-          <textarea id="inp-meta">{html.escape(chr(10).join(init_spec_clean['meta_lines']))}</textarea>
+          <textarea id="inp-meta" rows="4">{html.escape(chr(10).join(init_spec_clean['meta_lines']))}</textarea>
         </div>
         <div class="field">
           <label for="inp-cta">底部行动提示</label>
           <input type="text" id="inp-cta" value="{html.escape(init_spec_clean['cta'], quote=True)}">
         </div>
-        <div class="field-row">
-          <div class="field">
-            <label for="inp-brand">品牌名称</label>
-            <input type="text" id="inp-brand" value="{html.escape(init_spec_clean['brand'], quote=True)}">
-          </div>
-          <div class="field">
-            <label for="inp-qr">QR 链接</label>
-            <input type="url" id="inp-qr" value="{html.escape(init_spec_clean['qr_url'], quote=True)}">
-          </div>
+        <div class="field">
+          <label for="inp-brand">品牌名称</label>
+          <input type="text" id="inp-brand" value="{html.escape(init_spec_clean['brand'], quote=True)}">
+        </div>
+        <div class="field">
+          <label for="inp-qr">QR 链接</label>
+          <input type="url" id="inp-qr" value="{html.escape(init_spec_clean['qr_url'], quote=True)}">
         </div>
       </div>
     </section>
@@ -1039,6 +1100,25 @@ input[type="range"] {{
     return isDark ? "#F6F4EF" : "#171614";
   }}
 
+  function pickAccentButtonColors(accentHex, minRatio) {{
+    const cand = nudgeAwayFromTailwind(accentHex);
+    const darkFg = "#141210";
+    const lightFg = "#FAF8F4";
+    const crDark = contrastRatioHex(darkFg, cand);
+    const crLight = contrastRatioHex(lightFg, cand);
+    let [L, C, h] = hexToOklch(cand);
+    if (crLight >= minRatio) return {{ bg: cand, fg: lightFg }};
+    const targetFg = (crLight >= 3.2 && L <= 0.68) ? lightFg : (crDark >= crLight ? darkFg : lightFg);
+    if (contrastRatioHex(targetFg, cand) >= minRatio) return {{ bg: cand, fg: targetFg }};
+    const step = targetFg === lightFg ? -0.02 : 0.02;
+    for (let i = 0; i < 28; i++) {{
+      L = Math.max(0.08, Math.min(0.92, L + step));
+      const trial = nudgeAwayFromTailwind(oklchToHex(L, C, h));
+      if (contrastRatioHex(targetFg, trial) >= minRatio) return {{ bg: trial, fg: targetFg }};
+    }}
+    return {{ bg: cand, fg: crDark >= crLight ? darkFg : lightFg }};
+  }}
+
   function derivePosterTokens(th) {{
     const isDark = th.polarity === "dark";
     const [bL, bC, bh] = hexToOklch(th.bg);
@@ -1056,11 +1136,14 @@ input[type="range"] {{
     const borderSubtle = nudgeAwayFromTailwind(oklchToHex(isDark ? 0.30 : 0.87, 0.011, nh));
     const shadowTint = oklchToHex(0.14, 0.028, nh);
     const sr = parseHex(shadowTint);
+    const ctaCols = pickAccentButtonColors(th.accent, 4.6);
     const fonts = BOOT.fonts[th.font_style] || BOOT.fonts["editorial-tech"];
     return {{
       bg: th.bg,
       ink: th.ink,
       accent: th.accent,
+      ctaBg: ctaCols.bg,
+      ctaFg: ctaCols.fg,
       surface2: surf2,
       textSecondary: textSec,
       borderSubtle: borderSubtle,
@@ -1102,6 +1185,39 @@ input[type="range"] {{
     return BOOT.sizes.find((s) => s.id === state.size) || BOOT.sizes[0];
   }}
 
+  function buildPreviewQrSvg() {{
+    const mods = [
+      [10,2],[12,2],[14,2],[10,4],[13,4],[11,6],[13,6],[10,8],[12,8],[14,8],
+      [2,10],[4,10],[7,10],[10,10],[12,10],[15,10],[18,10],[21,10],
+      [3,12],[6,12],[9,12],[11,12],[14,12],[17,12],[20,12],[22,12],
+      [2,14],[5,14],[8,14],[11,14],[13,14],[16,14],[19,14],[22,14],
+      [10,16],[12,16],[15,16],[18,16],[21,16],
+      [11,18],[14,18],[16,18],[19,18],[22,18],
+      [10,20],[13,20],[15,20],[18,20],[20,20],
+      [11,22],[14,22],[17,22],[20,22],[22,22]
+    ];
+    const rects = mods.map(([x, y]) => `<rect x="${{x}}" y="${{y}}" width="1.2" height="1.2"/>`).join("");
+    const eye = (x, y) =>
+      `<rect x="${{x}}" y="${{y}}" width="7" height="7" fill="#141414"/>` +
+      `<rect x="${{x + 1}}" y="${{y + 1}}" width="5" height="5" fill="#FAF9F6"/>` +
+      `<rect x="${{x + 2}}" y="${{y + 2}}" width="3" height="3" fill="#141414"/>`;
+    return (
+      `<svg class="qr-svg" viewBox="0 0 25 25" width="76" height="76" aria-hidden="true" shape-rendering="crispEdges">` +
+      `<rect width="25" height="25" fill="#FAF9F6"/>` +
+      eye(2, 2) + eye(16, 2) + eye(2, 16) +
+      `<g fill="#141414">${{rects}}</g>` +
+      `</svg>`
+    );
+  }}
+
+  function extractBrandInitial(brand) {{
+    const s = String(brand || "").trim();
+    if (!s) return "B";
+    const cjk = s.match(/[\u4e00-\u9fff]/);
+    if (cjk) return cjk[0];
+    return s[0].toUpperCase();
+  }}
+
   function buildPosterSrcdoc() {{
     const sz = getSizeObj();
     const tk = derivePosterTokens(state.theme);
@@ -1111,10 +1227,11 @@ input[type="range"] {{
     const meta = parseMetaLines(sp.meta_lines);
     const titleHtml = String(sp.title || "主标题").split(/\\r?\\n/).filter((l) => l.trim()).map(escHtml).join("<br>");
     const brandHtml = sp.brand
-      ? `<div class="brand-badge">${{escHtml(sp.brand)}}</div>`
+      ? `<div class="brand-badge"><span class="brand-dot" aria-hidden="true">${{escHtml(extractBrandInitial(sp.brand))}}</span><span>${{escHtml(sp.brand)}}</span></div>`
       : "";
+    const qrCapText = String(sp.cta || "").trim() || "扫码前往";
     const qrHtml = sp.qr_url
-      ? `<div class="qr-box"><div class="qr-grid" aria-hidden="true"></div><span class="qr-cap">扫码前往</span></div>`
+      ? `<div class="qr-box">${{buildPreviewQrSvg()}}<span class="qr-cap">${{escHtml(qrCapText)}}</span></div>`
       : "";
 
     let extraCss = "";
@@ -1247,16 +1364,17 @@ input[type="range"] {{
     }}
 
     return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><style>
-      :root{{color-scheme:${{tk.polarity}};--bg:${{tk.bg}};--ink:${{tk.ink}};--accent:${{tk.accent}};--surface-2:${{tk.surface2}};--text-secondary:${{tk.textSecondary}};--border-subtle:${{tk.borderSubtle}};--shadow-soft:${{tk.shadowSoft}};--font-display:${{tk.fonts.display}};--font-sans:${{tk.fonts.sans}};--font-num:${{tk.fonts.num}};--yf-width:${{sz.w}}px;--yf-height:${{sz.h}}px;}}
+      :root{{color-scheme:${{tk.polarity}};--bg:${{tk.bg}};--ink:${{tk.ink}};--accent:${{tk.accent}};--cta-bg:${{tk.ctaBg}};--cta-fg:${{tk.ctaFg}};--surface-2:${{tk.surface2}};--text-secondary:${{tk.textSecondary}};--border-subtle:${{tk.borderSubtle}};--shadow-soft:${{tk.shadowSoft}};--font-display:${{tk.fonts.display}};--font-sans:${{tk.fonts.sans}};--font-num:${{tk.fonts.num}};--yf-width:${{sz.w}}px;--yf-height:${{sz.h}}px;}}
       *{{box-sizing:border-box;}}body{{margin:0;background:var(--bg);}}h1,h2,h3,p,ul{{margin:0;}}
       [data-yf-poster]{{position:relative;width:var(--yf-width);height:var(--yf-height);overflow:hidden;container-type:size;background:var(--bg);color:var(--ink);font-family:var(--font-sans);}}
       .eyebrow-pill{{display:inline-block;background:var(--ink);color:var(--bg);border-radius:999px;font-weight:700;letter-spacing:0.14em;font-size:min(2.2cqw,1.9cqh);padding:0.5em 1.15em;white-space:nowrap;}}
       .accent-bar{{height:5px;border-radius:999px;background:var(--accent);}}
-      .cta-pill{{display:inline-block;background:var(--ink);color:var(--bg);border-radius:8px;font-weight:700;letter-spacing:0.06em;font-size:min(2.35cqw,1.95cqh);padding:0.65em 1.3em;}}
-      .brand-badge{{display:inline-flex;align-items:center;padding:0.45em 0.9em;border-radius:8px;background:var(--surface-2);border:1px solid var(--border-subtle);font-weight:700;font-size:min(2cqw,1.7cqh);color:var(--ink);}}
-      .qr-box{{display:inline-flex;flex-direction:column;align-items:center;gap:4px;background:var(--surface-2);border:1.5px solid var(--border-subtle);border-radius:8px;padding:8px;}}
-      .qr-grid{{width:72px;height:72px;background:repeating-conic-gradient(var(--ink) 0% 25%,#FAF9F6 0% 50%) 50%/16px 16px;border:4px solid #FAF9F6;border-radius:4px;}}
-      .qr-cap{{font-size:min(1.7cqw,1.4cqh);font-weight:600;color:var(--ink);}}
+      .cta-pill{{display:inline-block;background:var(--cta-bg);color:var(--cta-fg);border-radius:8px;font-weight:700;letter-spacing:0.06em;font-size:min(2.35cqw,1.95cqh);padding:0.65em 1.3em;}}
+      .brand-badge{{display:inline-flex;align-items:center;gap:0.48em;padding:0.38em 0.85em 0.38em 0.45em;border-radius:999px;background:var(--surface-2);border:1px solid var(--border-subtle);font-weight:700;font-size:min(2cqw,1.7cqh);color:var(--ink);white-space:nowrap;}}
+      .brand-dot{{display:inline-flex;align-items:center;justify-content:center;width:1.65em;height:1.65em;border-radius:999px;background:var(--cta-bg);color:var(--cta-fg);font-size:0.86em;font-weight:700;line-height:1;flex-shrink:0;}}
+      .qr-box{{display:inline-flex;flex-direction:column;align-items:center;gap:5px;background:var(--surface-2);border:1.5px solid var(--border-subtle);border-radius:8px;padding:8px 10px;flex-shrink:0;}}
+      .qr-svg{{display:block;width:76px;height:76px;background:#FAF9F6;border:2px solid #FAF9F6;border-radius:4px;}}
+      .qr-cap{{font-size:min(1.65cqw,1.38cqh);font-weight:600;color:var(--ink);text-align:center;line-height:1.2;white-space:nowrap;}}
       ${{extraCss}}
     </style></head><body><main data-yf-poster data-template="${{escHtml(state.template)}}">${{bodyHtml}}</main></body></html>`;
   }}
@@ -1266,8 +1384,12 @@ input[type="range"] {{
     const vp = $("stage-viewport");
     const wrap = $("stage-canvas-wrap");
     const iframe = $("poster-preview");
-    const availW = Math.max(220, vp.clientWidth - 32);
-    const availH = Math.max(260, Math.min(680, vp.clientHeight - 32));
+    const isNarrow = window.innerWidth <= 640;
+    const pad = isNarrow ? 28 : 32;
+    const availW = Math.max(180, vp.clientWidth - pad);
+    const availH = isNarrow
+      ? Math.max(260, Math.min(460, Math.round(availW * (sz.h / sz.w))))
+      : Math.max(260, Math.min(728, vp.clientHeight - pad));
     const scale = Math.min(availW / sz.w, availH / sz.h, 1);
     const visW = Math.max(120, Math.round(sz.w * scale));
     const visH = Math.max(120, Math.round(sz.h * scale));
@@ -1548,13 +1670,26 @@ input[type="range"] {{
     $("stage-canvas-wrap").classList.toggle("is-grayscale", state.grayscale);
   }});
 
+  function detectEffectiveWorkbenchTheme() {{
+    const explicit = document.documentElement.getAttribute("data-theme");
+    if (explicit === "dark" || explicit === "light") return explicit;
+    return (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches) ? "dark" : "light";
+  }}
+
+  function applyWorkbenchTheme(mode) {{
+    const resolved = mode === "dark" ? "dark" : "light";
+    document.documentElement.setAttribute("data-theme", resolved);
+    state.workbenchTheme = resolved;
+    const btn = $("btn-theme-toggle");
+    if (btn) {{
+      btn.setAttribute("aria-pressed", resolved === "dark" ? "true" : "false");
+      btn.textContent = resolved === "dark" ? "浅色工作台" : "深色工作台";
+    }}
+  }}
+
   $("btn-theme-toggle").addEventListener("click", () => {{
-    const cur = document.documentElement.getAttribute("data-theme");
-    const next = cur === "dark" ? "light" : "dark";
-    document.documentElement.setAttribute("data-theme", next);
-    state.workbenchTheme = next;
-    $("btn-theme-toggle").setAttribute("aria-pressed", next === "dark" ? "true" : "false");
-    $("btn-theme-toggle").textContent = next === "dark" ? "浅色工作台" : "深色工作台";
+    const cur = detectEffectiveWorkbenchTheme();
+    applyWorkbenchTheme(cur === "dark" ? "light" : "dark");
   }});
 
   $("btn-dl-spec").addEventListener("click", () => downloadJson("poster_spec.json", buildExportSpec()));
@@ -1582,6 +1717,7 @@ input[type="range"] {{
     setPalette: (name) => setPalette(name),
   }};
 
+  applyWorkbenchTheme(detectEffectiveWorkbenchTheme());
   syncUiAndRender();
 }})();
 </script>

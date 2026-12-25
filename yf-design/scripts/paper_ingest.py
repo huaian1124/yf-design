@@ -75,8 +75,54 @@ def _parse_yaml_scalar(val: str) -> Any:
     return val.strip("'\"")
 
 
+def _collect_yaml_block_scalar(
+    fm_lines: list[str],
+    start_idx: int,
+    parent_indent: int,
+    style: str,
+) -> tuple[str, int]:
+    """收集 YAML 多行块标量（| / |- / > / >-）并按公共最小缩进反缩进拼接。"""
+    block_lines: list[str] = []
+    idx = start_idx
+    while idx < len(fm_lines):
+        raw = fm_lines[idx]
+        if not raw.strip():
+            block_lines.append("")
+            idx += 1
+            continue
+        cur_indent = len(raw) - len(raw.lstrip(" \t"))
+        if cur_indent > parent_indent:
+            block_lines.append(raw.rstrip())
+            idx += 1
+        else:
+            break
+
+    while block_lines and not block_lines[-1].strip():
+        block_lines.pop()
+
+    non_empty_indents = [len(ln) - len(ln.lstrip(" \t")) for ln in block_lines if ln.strip()]
+    min_indent = min(non_empty_indents) if non_empty_indents else 0
+    dedented = [ln[min_indent:] if ln.strip() else "" for ln in block_lines]
+
+    if style == ">":
+        paras: list[str] = []
+        cur_para: list[str] = []
+        for ln in dedented:
+            if not ln.strip():
+                if cur_para:
+                    paras.append(" ".join(cur_para))
+                    cur_para = []
+            else:
+                cur_para.append(ln.strip())
+        if cur_para:
+            paras.append(" ".join(cur_para))
+        return "\n\n".join(paras), idx
+
+    return "\n".join(dedented), idx
+
+
 def _parse_frontmatter(text: str) -> tuple[dict[str, Any], str]:
-    """解析轻量 YAML Frontmatter（无外部 PyYAML 依赖，支持字符串、整数、布尔、列表与一层嵌套映射）。"""
+    """解析轻量 YAML Frontmatter（无外部 PyYAML 依赖，支持字符串、多行块标量 |/>、整数、布尔、列表与一层嵌套映射）。"""
     if not text.startswith("---"):
         return {}, text
     lines = text.splitlines()
@@ -90,17 +136,24 @@ def _parse_frontmatter(text: str) -> tuple[dict[str, Any], str]:
 
     meta: dict[str, Any] = {}
     current_block_key: str | None = None
-    for raw in lines[1:end_idx]:
+    fm_lines = lines[1:end_idx]
+    idx = 0
+    block_scalar_re = re.compile(r"^([|>])([-+]?)(?:\s+#.*)?$")
+    while idx < len(fm_lines):
+        raw = fm_lines[idx]
         line = raw.rstrip()
         if not line.strip() or line.lstrip().startswith("#"):
+            idx += 1
             continue
-        is_indented = bool(re.match(r"^\s+", line))
+        line_indent = len(raw) - len(raw.lstrip(" \t"))
+        is_indented = line_indent > 0
         if is_indented and current_block_key:
             if re.match(r"^\s*-\s+", line):
                 val = re.sub(r"^\s*-\s+", "", line).strip().strip("'\"")
                 if not isinstance(meta.get(current_block_key), list):
                     meta[current_block_key] = []
                 meta[current_block_key].append(val)
+                idx += 1
                 continue
             if ":" in line:
                 sk, sv = line.strip().split(":", 1)
@@ -108,18 +161,36 @@ def _parse_frontmatter(text: str) -> tuple[dict[str, Any], str]:
                 sval = sv.strip()
                 if not isinstance(meta.get(current_block_key), dict):
                     meta[current_block_key] = {}
+                m_blk = block_scalar_re.match(sval)
+                if m_blk:
+                    scalar_text, next_idx = _collect_yaml_block_scalar(
+                        fm_lines, idx + 1, line_indent, m_blk.group(1)
+                    )
+                    meta[current_block_key][skey] = scalar_text
+                    idx = next_idx
+                    continue
                 meta[current_block_key][skey] = _parse_yaml_scalar(sval) if sval else ""
+                idx += 1
                 continue
         if ":" in line:
             k, v = line.split(":", 1)
             key = k.strip()
             val = v.strip()
             current_block_key = None
+            m_blk = block_scalar_re.match(val)
+            if m_blk:
+                scalar_text, next_idx = _collect_yaml_block_scalar(
+                    fm_lines, idx + 1, line_indent, m_blk.group(1)
+                )
+                meta[key] = scalar_text
+                idx = next_idx
+                continue
             if not val:
                 meta[key] = []
                 current_block_key = key
             else:
                 meta[key] = _parse_yaml_scalar(val)
+        idx += 1
     body = "\n".join(lines[end_idx + 1 :])
     return meta, body
 
@@ -164,10 +235,25 @@ def parse_markdown_paper(md_text: str) -> dict[str, Any]:
         resolved_tpl = str(raw_tpl or "cn-paper")
         resolved_latex_tpl = str(raw_latex_tpl or "cn-article")
 
+    raw_authors = meta.get("authors")
+    if isinstance(raw_authors, str):
+        authors_list = [a.strip() for a in re.split(r"[、，,;；]+", raw_authors) if a.strip()]
+    elif isinstance(raw_authors, list):
+        authors_list = [str(a).strip() for a in raw_authors if str(a).strip()]
+    else:
+        authors_list = []
+
+    raw_single_author = meta.get("author")
+    if not authors_list and raw_single_author:
+        if isinstance(raw_single_author, list):
+            authors_list = [str(a).strip() for a in raw_single_author if str(a).strip()]
+        else:
+            authors_list = [a.strip() for a in re.split(r"[、，,;；]+", str(raw_single_author)) if a.strip()]
+
     spec: dict[str, Any] = {
         "title": meta.get("title", "未命名论文"),
         "subtitle": meta.get("subtitle"),
-        "authors": meta.get("authors", []),
+        "authors": authors_list,
         "affiliation": meta.get("affiliation"),
         "date": meta.get("date"),
         "template": resolved_tpl,
@@ -182,6 +268,8 @@ def parse_markdown_paper(md_text: str) -> dict[str, Any]:
         "references": [],
         "footnotes": {},
     }
+    if raw_single_author:
+        spec["author"] = raw_single_author
     if meta.get("toc"):
         spec["toc"] = True
     if meta.get("bibliography"):
@@ -229,6 +317,22 @@ def parse_markdown_paper(md_text: str) -> dict[str, Any]:
             spec["sections"].append(current_h2)
             current_sec = current_h2
         return current_sec
+
+    def append_block_item(list_key: str, block_type: str, item: Any) -> None:
+        sec_obj = ensure_sec()
+        arr = sec_obj.setdefault(list_key, [])
+        item_idx = len(arr)
+        arr.append(item)
+        sec_obj.setdefault("blocks", []).append({"type": block_type, "index": item_idx})
+
+    def extend_block_list(list_key: str, block_type: str, items: list[Any]) -> None:
+        if not items:
+            return
+        sec_obj = ensure_sec()
+        arr = sec_obj.setdefault(list_key, [])
+        old_len = len(arr)
+        arr.extend(items)
+        sec_obj.setdefault("blocks", []).append({"type": block_type, "start": old_len, "end": len(arr)})
 
     while i < len(lines):
         line = lines[i].rstrip()
@@ -364,7 +468,7 @@ def parse_markdown_paper(md_text: str) -> dict[str, Any]:
                     fig_obj["label"] = sf_lbl
                 if sf_ncols is not None:
                     fig_obj["ncols"] = sf_ncols
-                ensure_sec().setdefault("figures", []).append(fig_obj)
+                append_block_item("figures", "figure", fig_obj)
             continue
 
         # 围栏学术框 :::theorem / :::lemma / :::algorithm / :::note ... :::
@@ -396,7 +500,7 @@ def parse_markdown_paper(md_text: str) -> dict[str, Any]:
                 "label": c_lbl or "",
                 "body": "\n".join(c_body_lines).strip(),
             }
-            ensure_sec().setdefault("callouts", []).append(callout_obj)
+            append_block_item("callouts", "callout", callout_obj)
             continue
 
         # 表注/图注注释或加粗表题
@@ -428,7 +532,7 @@ def parse_markdown_paper(md_text: str) -> dict[str, Any]:
                 fig_obj = {"caption": sf_total_cap, "subfigures": subfigs}
                 if sf_lbl:
                     fig_obj["label"] = sf_lbl
-                ensure_sec().setdefault("figures", []).append(fig_obj)
+                append_block_item("figures", "figure", fig_obj)
             continue
         m_note_comment = re.match(r"^<!--\s*note\s*:\s*(.+?)\s*-->$", stripped, re.IGNORECASE)
         if m_note_comment:
@@ -457,9 +561,24 @@ def parse_markdown_paper(md_text: str) -> dict[str, Any]:
             i += 1
             continue
 
-        # 围栏代码块 ```lang ... ```
+        # 围栏代码块 ```lang [title="..." / caption="..." / label="..."] ... ```
         if stripped.startswith("```"):
-            lang = stripped[3:].strip()
+            fence_info = stripped[3:].strip()
+            lang = ""
+            fence_attrs: dict[str, str] = {}
+            if fence_info:
+                m_lang = re.match(r"^([A-Za-z0-9_+#.\-]+)(?:\s+(.*))?$", fence_info)
+                if m_lang:
+                    lang = m_lang.group(1).strip()
+                    attr_rest = (m_lang.group(2) or "").strip()
+                else:
+                    attr_rest = fence_info
+                for am in re.finditer(r'([A-Za-z_][A-Za-z0-9_\-]*)\s*=\s*(?:"([^"]*)"|\'([^\']*)\'|(\S+))', attr_rest):
+                    aval = am.group(2) if am.group(2) is not None else (am.group(3) if am.group(3) is not None else am.group(4))
+                    fence_attrs[am.group(1).lower()] = aval
+                m_fence_lbl = re.search(r"\{#([A-Za-z0-9_:\-]+)\}", attr_rest)
+                if m_fence_lbl and "label" not in fence_attrs:
+                    fence_attrs["label"] = m_fence_lbl.group(1)
             code_lines: list[str] = []
             i += 1
             while i < len(lines) and not lines[i].strip().startswith("```"):
@@ -467,14 +586,25 @@ def parse_markdown_paper(md_text: str) -> dict[str, Any]:
                 i += 1
             if i < len(lines):
                 i += 1
-            code_obj: dict[str, Any] = {"lang": lang, "code": "\n".join(code_lines)}
-            if pending_caption:
+            code_obj: dict[str, Any] = {"lang": lang, "language": lang, "code": "\n".join(code_lines)}
+            cap_from_fence = fence_attrs.get("caption") or fence_attrs.get("title") or ""
+            if cap_from_fence:
+                cap_clean, cap_lbl = _strip_tail_label(cap_from_fence)
+                code_obj["caption"] = cap_clean
+                if cap_lbl and not fence_attrs.get("label"):
+                    fence_attrs["label"] = cap_lbl
+                pending_caption = None
+            elif pending_caption:
                 code_obj["caption"] = pending_caption
                 pending_caption = None
-            if pending_label:
+            lbl_from_fence = fence_attrs.get("label") or ""
+            if lbl_from_fence:
+                code_obj["label"] = lbl_from_fence
+                pending_label = None
+            elif pending_label:
                 code_obj["label"] = pending_label
                 pending_label = None
-            ensure_sec().setdefault("code_blocks", []).append(code_obj)
+            append_block_item("code_blocks", "code", code_obj)
             continue
 
         # 块级公式 $$ ... $$（支持 Pandoc 结尾标签 $$ {#eq:id}）
@@ -508,7 +638,7 @@ def parse_markdown_paper(md_text: str) -> dict[str, Any]:
             lbl_m = re.search(r"\\label\{([^}]+)\}", expr)
             lbl = lbl_m.group(1) if lbl_m else (pandoc_eq_lbl or f"eq:{eq_counter}")
             clean_expr = re.sub(r"\\label\{[^}]+\}", "", expr).strip()
-            ensure_sec().setdefault("equations", []).append({"expr": clean_expr, "number": str(eq_counter), "label": lbl})
+            append_block_item("equations", "equation", {"expr": clean_expr, "number": str(eq_counter), "label": lbl})
             continue
 
         # 同行多张图片 ![cap1](p1) ![cap2](p2) -> 自动归组为 subfigures
@@ -528,7 +658,7 @@ def parse_markdown_paper(md_text: str) -> dict[str, Any]:
                 fig_obj = {"caption": cap, "subfigures": sf_list}
                 if fig_lbl:
                     fig_obj["label"] = fig_lbl
-                ensure_sec().setdefault("figures", []).append(fig_obj)
+                append_block_item("figures", "figure", fig_obj)
                 i += 1
                 continue
 
@@ -542,7 +672,7 @@ def parse_markdown_paper(md_text: str) -> dict[str, Any]:
             fig_obj = {"path": m_img.group(2).strip(), "caption": cap}
             if fig_lbl:
                 fig_obj["label"] = fig_lbl
-            ensure_sec().setdefault("figures", []).append(fig_obj)
+            append_block_item("figures", "figure", fig_obj)
             i += 1
             continue
 
@@ -585,7 +715,7 @@ def parse_markdown_paper(md_text: str) -> dict[str, Any]:
                     i = peek + 1
                     continue
                 break
-            ensure_sec().setdefault("tables", []).append(tbl_obj)
+            append_block_item("tables", "table", tbl_obj)
             pending_caption = None
             pending_label = None
             continue
@@ -596,7 +726,7 @@ def parse_markdown_paper(md_text: str) -> dict[str, Any]:
             while i < len(lines) and re.match(r"^\s*\d+\.\s+", lines[i]):
                 obullets.append(re.sub(r"^\s*\d+\.\s+", "", lines[i]).strip())
                 i += 1
-            ensure_sec().setdefault("ordered_bullets", []).extend(obullets)
+            extend_block_list("ordered_bullets", "ordered_bullets", obullets)
             continue
 
         # 无序列表项
@@ -605,7 +735,7 @@ def parse_markdown_paper(md_text: str) -> dict[str, Any]:
             while i < len(lines) and re.match(r"^\s*[-*]\s+", lines[i]):
                 bullets.append(re.sub(r"^\s*[-*]\s+", "", lines[i]).strip())
                 i += 1
-            ensure_sec().setdefault("bullets", []).extend(bullets)
+            extend_block_list("bullets", "bullets", bullets)
             continue
 
         # 普通段落（合并连续文本行）
@@ -627,7 +757,7 @@ def parse_markdown_paper(md_text: str) -> dict[str, Any]:
             existing_special = str(spec.get(in_special_field) or "").strip()
             spec[in_special_field] = f"{existing_special}\n{para_text}".strip() if existing_special else para_text
         else:
-            ensure_sec().setdefault("paragraphs", []).append(para_text)
+            append_block_item("paragraphs", "paragraph", para_text)
 
     return {k: v for k, v in spec.items() if v is not None}
 

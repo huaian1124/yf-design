@@ -667,6 +667,275 @@ class V410ThesisGbt7714Tests(unittest.TestCase):
             self.assertIn(custom_decl, docx_all)
             self.assertIn(custom_dept, docx_all)
 
+    def test_7_v411_b2_realworld_regressions(self) -> None:
+        """v4.1.1 B2-a + B2-b 综合回归：多行 YAML、单数 author、代码块标题、blocks 自然顺序、三端 xref 去重、GB/T 7714 与 PDF 数学/学位论文。"""
+        md_src = r"""---
+title: 面向长序列状态空间建模的实时推理优化研究
+title_en: Real-Time Inference Optimization for Long-Sequence State Space Modeling
+author: 林思远
+affiliation: 自动化系
+date: 2026年6月
+template: cn-thesis-tsinghua
+latex_template: cn-thesis-tsinghua
+bib_style: numeric
+cite_superscript: true
+thesis_meta:
+  degree: 硕士学位论文
+  school: 自动化系
+  major: 控制科学与工程
+  student_id: 2024310088
+  advisor: 周明 教授
+  classification: TP18
+  udc: 004.8
+  declaration: true
+  acknowledgements: |
+    衷心感谢导师周明教授在课题构思与实验设计阶段的悉心指导。
+    感谢实验室各位同学在系统联调与算子验证中的鼎力相助。
+keywords:
+  - 状态空间模型
+  - 推理优化
+keywords_en:
+  - State Space Models
+  - Inference Optimization
+---
+
+## 摘要
+
+本文研究了复杂度为 $\mathcal{O}(L \log L)$ 的稀疏状态更新算子，并在代价函数 $\mathcal{J}(\theta)$ 下给出收敛性证明。
+
+## Abstract
+
+This thesis studies real-time state space inference with $\mathcal{O}(L \log L)$ complexity.
+
+# 1 绪论
+
+如图 @fig:a 所示，离散步长变化量满足 $\Delta_t$。多项最新工作验证了该趋势 [@k6; @k7]。
+
+![系统架构图](fig_a.png){#fig:a}
+
+# 2 方法与理论分析
+
+## 2.1 核心目标与算法流程
+
+先导段落说明优化目标如式 @eq:b 所示，结合定理 @thm:d 与算法 @alg:e 可得低延迟实现，实验汇总见表 @tab:c。
+
+$$
+\mathcal{J}(\theta) = \sum_{t=1}^{T} \frac{\|\Delta_t\|_2^2}{\max(\sigma_t, \epsilon)}
+$$ {#eq:b}
+
+:::theorem title="一致性收敛" label="thm:d"
+在有界步长条件下，目标函数 $\mathcal{J}(\theta)$ 单调下降。
+:::
+
+:::algorithm title="增量状态更新" label="alg:e"
+输入：当前状态 $h_{t-1}$ 与步长 $\Delta_t$。
+步骤 1：更新状态并返回输出。
+:::
+
+```python title="核心片段"
+def step(h, delta):
+    return h + delta
+```
+
+后置总结段落确认公式位于定理、算法与代码之前。
+
+<!-- caption: 延迟与精度对比 {#tab:c} -->
+| 方案 | 延迟(ms) | 精度(%) |
+| :--- | ---: | ---: |
+| 基线 | 18.4 | 91.2 |
+| 本文 | 4.1 | 93.8 |
+<!-- note: 注：所有指标均在单卡环境下测得。 -->
+"""
+        bib_src = r"""
+@article{k1, author={张三}, title={文献1}, journal={软件学报}, year={2021}, volume={32}, number={1}, pages={1--10}}
+@article{k2, author={李四}, title={文献2}, journal={计算机学报}, year={2022}, volume={45}, number={2}, pages={11--20}}
+@article{k3, author={王五}, title={文献3}, journal={自动化学报}, year={2023}, volume={49}, number={3}, pages={21--30}}
+@article{k4, author={赵六}, title={文献4}, journal={电子学报}, year={2023}, volume={51}, number={4}, pages={31--40}}
+@article{k5, author={孙七}, title={文献5}, journal={通信学报}, year={2024}, volume={45}, number={5}, pages={41--50}}
+@article{k6, author={AT&T Research Labs}, title={Large-Scale Speech Systems}, journal={IEEE Signal Processing Magazine}, year={2023}, volume={40}, number={2}, pages={12--25}}
+@inproceedings{k7, author={Ashish Vaswani and Noam Shazeer and Niki Parmar and Jakob Uszkoreit}, title={Attention Is All You Need}, booktitle={NeurIPS}, year={2017}, pages={5998--6008}}
+@newspaper{k8, author={人民日报}, title={加快人工智能算力基础设施建设}, newspaper={人民日报}, date={2024-09-18}, pages={02}}
+"""
+        # 1. YAML 多行 acknowledgements + 单数 author + 代码块 title/lang 解析
+        parsed = paper_ingest.parse_markdown_paper(md_src)
+        ack_val = parsed.get("thesis_meta", {}).get("acknowledgements", "")
+        self.assertIn("衷心感谢导师周明教授", ack_val)
+        self.assertIn("感谢实验室各位同学", ack_val)
+        self.assertNotEqual(ack_val.strip(), "|")
+        self.assertIn("林思远", parsed.get("authors", []))
+
+        sec2_sub = parsed["sections"][1]["subsections"][0]
+        self.assertTrue(sec2_sub.get("blocks"), "应生成 blocks 顺序数组")
+        cb0 = sec2_sub["code_blocks"][0]
+        self.assertEqual(cb0.get("lang"), "python")
+        self.assertEqual(cb0.get("caption"), "核心片段")
+
+        # 2. gbt7714 机构作者不倒置 + author-year 报纸日期与 et al., 2017.
+        bib_entries = gbt7714.parse_bibtex_entries(bib_src)
+        by_key = {e["key"]: e for e in bib_entries}
+        att_fmt = gbt7714.format_reference_gbt7714(by_key["k6"])
+        self.assertIn("AT&T Research Labs", att_fmt)
+        self.assertNotIn("LABS AR", att_fmt)
+
+        bib_ay = gbt7714.format_bibliography(bib_entries, style="author-year")
+        ay_texts = "\n".join(it["formatted"] for it in bib_ay["items"])
+        self.assertIn("2024-09-18", ay_texts)
+        self.assertIn("et al., 2017.", ay_texts)
+
+        # 3. 端到端三端生成（DOCX + PDF HTML + LaTeX + Tectonic）
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            _make_sample_png(tmp / "fig_a.png")
+            md_path = tmp / "b2_thesis.md"
+            bib_path = tmp / "refs.bib"
+            md_path.write_text(md_src, encoding="utf-8")
+            bib_path.write_text(bib_src, encoding="utf-8")
+
+            out_dir = tmp / "out_num"
+            res = paper_ingest.compile_markdown_paper(
+                md_path,
+                out_dir,
+                bib_path=bib_path,
+                targets=("docx", "latex"),
+                latex_template="cn-thesis-tsinghua",
+                compile_tex=True,
+            )
+            self.assertTrue(res["ok"], json.dumps(res, ensure_ascii=False, indent=2))
+
+            # 3a. DOCX 断言：作者、blocks 顺序、xref 去重、代码块标题、静态目录、无 NUMPAGES
+            docx_path = out_dir / "b2_thesis.docx"
+            doc_obj = docx.Document(str(docx_path))
+            ordered_items: list[str] = []
+            for child in doc_obj.element.body:
+                tag = child.tag.rsplit("}", 1)[-1]
+                if tag == "p":
+                    ordered_items.append(docx_builder._extract_paragraph_text(child))
+                elif tag == "tbl":
+                    tbl_txt = " ".join(
+                        docx_builder._extract_paragraph_text(p)
+                        for p in child.iter(f"{{{docx_builder.W_NS}}}p")
+                    )
+                    ordered_items.append(tbl_txt)
+            joined_docx = "\n".join(ordered_items)
+
+            self.assertIn("林思远", joined_docx)
+            self.assertNotIn("PYTHON TITLE=", joined_docx.upper())
+            self.assertIn("核心片段", joined_docx)
+            self.assertIn("目  录", joined_docx)
+            self.assertNotIn("图 图", joined_docx)
+            self.assertNotIn("式 式", joined_docx)
+            self.assertNotIn("表 表", joined_docx)
+            self.assertNotIn("定理 定理", joined_docx)
+            self.assertNotIn("算法 算法", joined_docx)
+
+            # 验证公式严格排在定理、算法、代码之前
+            pos_eq_docx = joined_docx.find("(2-1)")
+            pos_thm_docx = joined_docx.find("定理 2-1")
+            pos_alg_docx = joined_docx.find("算法 2-1")
+            pos_code_docx = joined_docx.find("def step(h, delta):")
+            self.assertGreater(pos_eq_docx, -1)
+            self.assertGreater(pos_thm_docx, pos_eq_docx, "DOCX 中公式 (2-1) 应排在定理 2-1 之前")
+            self.assertGreater(pos_alg_docx, pos_thm_docx, "DOCX 中定理 2-1 应排在算法 2-1 之前")
+            self.assertGreater(pos_code_docx, pos_alg_docx, "DOCX 中算法 2-1 应排在代码块之前")
+
+            # 验证 DOCX 正文页脚不使用 NUMPAGES 且公式表含 fixed 宽度与 oMathPara
+            import zipfile
+            with zipfile.ZipFile(docx_path, "r") as zf:
+                doc_xml = zf.read("word/document.xml").decode("utf-8")
+                self.assertIn("oMathPara", doc_xml)
+                self.assertIn('w:tblLayout w:type="fixed"', doc_xml)
+                footer_xmls = [zf.read(n).decode("utf-8") for n in zf.namelist() if "footer" in n]
+                self.assertFalse(any("NUMPAGES" in fx for fx in footer_xmls), "正式学位论文页脚不应使用 NUMPAGES")
+
+            # 3b. PDF HTML 断言：blocks 顺序、xref 去重、无 mathcal 裸露、句号不进下标、目录页、定理/算法按章编号、压缩引用
+            spec = json.loads((out_dir / "b2_thesis.paper.json").read_text(encoding="utf-8"))
+            html_out = pdf_builder.render_paper_html(spec, base_dir=tmp)
+            self.assertIn("林思远", html_out)
+            self.assertNotIn("PYTHON TITLE=", html_out.upper())
+            self.assertNotIn("mathcal", html_out, "PDF HTML 不应裸露 mathcal 源码")
+            self.assertNotIn("<sub>。</sub>", html_out, "中文句号不应被吞入下标")
+            self.assertNotIn("<sub>t。</sub>", html_out, "中文句号不应与变量一同被吞入下标")
+            self.assertIn('class="thesis-toc"', html_out)
+            self.assertIn("目　录", html_out)
+            self.assertIn("定理 2-1", html_out)
+            self.assertIn("算法 2-1", html_out)
+            # 确认双文献引用 [@k6; @k7] 被压缩为 [1, 2]（按引用顺序为 1, 2）而非 [1][2]
+            self.assertIn("[1, 2]</a>", html_out)
+            self.assertNotIn("[1]</a><sup><a class=\"cite-link\" href=\"#ref-2\">[2]", html_out)
+            # 确认 xref 无重复前缀
+            self.assertNotIn("如图 <a class=\"xref-link\" href=\"#xref-fig-a\">图 ", html_out)
+            self.assertNotIn("如式 <a class=\"xref-link\" href=\"#xref-eq-b\">式 ", html_out)
+            self.assertNotIn("见表 <a class=\"xref-link\" href=\"#xref-tab-c\">表 ", html_out)
+            self.assertNotIn("定理 <a class=\"xref-link\" href=\"#xref-thm-d\">定理 ", html_out)
+
+            # 验证 PDF HTML 中公式严格排在定理、算法、代码之前
+            pos_eq_html = html_out.find('id="xref-eq-b"')
+            pos_thm_html = html_out.find('id="xref-thm-d"')
+            pos_alg_html = html_out.find('id="xref-alg-e"')
+            pos_code_html = html_out.find("def step(h, delta):")
+            self.assertGreater(pos_eq_html, -1)
+            self.assertGreater(pos_thm_html, pos_eq_html, "PDF HTML 中公式应排在定理之前")
+            self.assertGreater(pos_alg_html, pos_thm_html, "PDF HTML 中定理应排在算法之前")
+            self.assertGreater(pos_code_html, pos_alg_html, "PDF HTML 中算法应排在代码块之前")
+
+            # 3c. LaTeX 断言：blocks 顺序、xref 去重、二级节无 2.1 2.1、表注无 注：注：、目录含参考文献
+            tex_src = (out_dir / "latex" / "main.tex").read_text(encoding="utf-8")
+            self.assertNotIn("图~图", tex_src)
+            self.assertNotIn("式~式", tex_src)
+            self.assertNotIn("表~表", tex_src)
+            self.assertNotIn("定理~定理", tex_src)
+            self.assertNotIn(r"\subsection{2.1 ", tex_src)
+            self.assertNotIn("注：注：", tex_src)
+            self.assertIn("参考文献", tex_src)
+            pos_eq_tex = tex_src.find(r"\label{eq:b}")
+            pos_thm_tex = tex_src.find(r"\label{thm:d}")
+            pos_alg_tex = tex_src.find(r"\label{alg:e}")
+            pos_code_tex = tex_src.find("def step(h, delta):")
+            self.assertGreater(pos_eq_tex, -1)
+            self.assertGreater(pos_thm_tex, pos_eq_tex, "LaTeX 中公式应排在定理之前")
+            self.assertGreater(pos_alg_tex, pos_thm_tex, "LaTeX 中定理应排在算法之前")
+            self.assertGreater(pos_code_tex, pos_alg_tex, "LaTeX 中算法应排在代码块之前")
+            self.assertTrue(res["outputs"]["latex"]["build"]["ok"], res["outputs"]["latex"]["build"])
+
+            # 3d. 单独验证含 7 篇文献时的 [6, 7] 压缩引用
+            spec_67 = {
+                "title": "多文献压缩测试",
+                "author": "测试作者",
+                "template": "cn-thesis-tsinghua",
+                "bib_style": "numeric",
+                "cite_superscript": True,
+                "sections": [
+                    {
+                        "heading": "1 引言",
+                        "paragraphs": [
+                            "前五篇 [@k1; @k2; @k3; @k4; @k5]，后两篇 [@k6; @k7]。",
+                        ],
+                    }
+                ],
+                "references": bib_entries[:7],
+            }
+            html_67 = pdf_builder.render_paper_html(spec_67)
+            self.assertIn("[1-5]</a>", html_67)
+            self.assertIn("[6, 7]</a>", html_67)
+
+            # 3e. Tectonic 编译著者-出版年制验证
+            md_ay_src = md_src.replace("bib_style: numeric", "bib_style: author-year").replace(
+                "cite_superscript: true", "cite_superscript: false"
+            )
+            md_ay_path = tmp / "b2_thesis_ay.md"
+            md_ay_path.write_text(md_ay_src, encoding="utf-8")
+            out_ay = tmp / "out_ay"
+            res_ay = paper_ingest.compile_markdown_paper(
+                md_ay_path,
+                out_ay,
+                bib_path=bib_path,
+                targets=("latex",),
+                latex_template="cn-thesis-tsinghua",
+                compile_tex=True,
+            )
+            self.assertTrue(res_ay["ok"], json.dumps(res_ay, ensure_ascii=False, indent=2))
+            self.assertTrue(res_ay["outputs"]["latex"]["build"]["ok"], res_ay["outputs"]["latex"]["build"])
+
 
 def main() -> int:
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(V410ThesisGbt7714Tests)

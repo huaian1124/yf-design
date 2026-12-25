@@ -247,19 +247,30 @@ def build_poster_palette(
 
     is_dark = str(polarity or "light").strip().lower() == "dark"
     if is_dark:
+        surface_1 = bg_hex or neutral_scale["950"]
+        s1_L, s1_C, s1_h = hex_to_oklch(surface_1)
+        surf_h = s1_h if s1_C >= 0.008 else nh
+        s2_L = min(0.42, s1_L + 0.062)
+        s2_C = max(0.010, min(0.045, s1_C * 0.90)) if s1_C >= 0.010 else max(0.008, s1_C)
+        s3_L = min(0.50, s1_L + 0.11)
+        s3_C = max(0.010, min(0.048, s1_C * 0.86)) if s1_C >= 0.010 else max(0.009, s1_C)
+        b_sub_L = min(0.62, s2_L + 0.135)
+        b_sub_C = max(0.012, min(0.050, s1_C * 0.92)) if s1_C >= 0.010 else 0.012
+        b_str_L = min(0.72, b_sub_L + 0.09)
+        b_str_C = max(0.014, min(0.055, s1_C * 0.95)) if s1_C >= 0.010 else 0.014
         surfaces = {
-            "surface_1": bg_hex or neutral_scale["950"],
-            "surface_2": neutral_scale["900"],
-            "surface_3": neutral_scale["800"],
+            "surface_1": surface_1,
+            "surface_2": nudge_away_from_tailwind(oklch_to_hex(s2_L, s2_C, surf_h)),
+            "surface_3": nudge_away_from_tailwind(oklch_to_hex(s3_L, s3_C, surf_h)),
         }
         semantic = {
             "text_primary": ink_hex or neutral_scale["50"],
             "text_secondary": neutral_scale["300"],
             "text_muted": neutral_scale["400"],
-            "border_subtle": neutral_scale["800"],
-            "border_strong": neutral_scale["700"],
+            "border_subtle": nudge_away_from_tailwind(oklch_to_hex(b_sub_L, b_sub_C, surf_h)),
+            "border_strong": nudge_away_from_tailwind(oklch_to_hex(b_str_L, b_str_C, surf_h)),
             "accent_fg": accent_scale["400"],
-            "accent_soft": oklch_to_hex(0.28, base_c * 0.42, ah),
+            "accent_soft": nudge_away_from_tailwind(oklch_to_hex(max(0.28, s2_L + 0.02), base_c * 0.42, ah)),
             "error": nudge_away_from_tailwind(oklch_to_hex(0.70, 0.16, 24.0)),
             "success": nudge_away_from_tailwind(oklch_to_hex(0.72, 0.13, 152.0)),
             "warning": nudge_away_from_tailwind(oklch_to_hex(0.78, 0.14, 78.0)),
@@ -285,7 +296,7 @@ def build_poster_palette(
             "focus_ring": accent_scale["600"],
         }
 
-    shadow_tint = oklch_to_hex(0.14, 0.028, nh)
+    shadow_tint = nudge_away_from_tailwind(oklch_to_hex(0.14, 0.028, nh))
     sr, sg, sb = _parse_hex(shadow_tint)
     return {
         "polarity": "dark" if is_dark else "light",

@@ -7,6 +7,7 @@ import html
 import json
 import os
 from pathlib import Path
+import re
 import sys
 from typing import Any
 from urllib.parse import quote
@@ -37,6 +38,64 @@ VISUAL_EXTS: frozenset[str] = frozenset({".png", ".jpg", ".jpeg", ".webp", ".svg
 INLINE_IMG_EXTS: frozenset[str] = frozenset({".png", ".jpg", ".jpeg", ".webp", ".svg"})
 PAGE_EXTS: frozenset[str] = frozenset({".html"})
 REPORT_EXTS: frozenset[str] = frozenset({".json"})
+PAGE_SLICE_RE = re.compile(r"^page-\d+\.(?:png|jpe?g|webp)$", re.IGNORECASE)
+RASTER_IMG_EXTS: frozenset[str] = frozenset({".png", ".jpg", ".jpeg", ".webp"})
+MAX_CORE_CARDS_PER_SECTION = 10
+
+
+def _should_skip_dir(dirname: str) -> bool:
+    low = dirname.lower()
+    return dirname in SKIP_DIRS or low.endswith("_ui_audit") or low == "ui_audit"
+
+
+def _is_aux_visual(rel_display: str, filename: str) -> bool:
+    """识别逐页过程切片图（preview_*_pages / *_pages / *_visual_audit 下的 page-XX.png）以及 latex/ 子目录编译副本图。"""
+    parent_parts = [p.lower() for p in Path(rel_display).parts[:-1]]
+    if "latex" in parent_parts:
+        return True
+    if not PAGE_SLICE_RE.match(filename):
+        return False
+    return any(
+        p.endswith("_pages") or p.startswith("preview_") or p.endswith("_visual_audit") or p == "pages_preview"
+        for p in parent_parts
+    )
+
+
+def _probe_image_size(path: Path) -> tuple[int, int] | None:
+    """极快读取位图宽高（不解码像素），用于识别纵向多页长图缩略图。"""
+    try:
+        from PIL import Image
+        with Image.open(path) as img:
+            w, h = img.size
+            if w > 0 and h > 0:
+                return int(w), int(h)
+    except Exception:
+        return None
+    return None
+
+
+def _ensure_contrast_all(
+    fg_hex: str,
+    bg_hexes: tuple[str, ...],
+    *,
+    dark_bg: bool,
+    min_ratio: float = 4.85,
+) -> str:
+    """沿 OKLCH 亮度轴微调前景色，确保对所有目标背景均满足 WCAG 对比度且零 Tailwind 原值。"""
+    bgs = [_parse_hex(b) for b in bg_hexes]
+    cand = nudge_away_from_tailwind(fg_hex)
+    if min(contrast_ratio(_parse_hex(cand), bg) for bg in bgs) >= min_ratio:
+        return cand
+    L, C, h = hex_to_oklch(cand)
+    step = 0.03 if dark_bg else -0.03
+    for _ in range(34):
+        L = max(0.04, min(0.97, L + step))
+        trial = nudge_away_from_tailwind(oklch_to_hex(L, C, h))
+        if min(contrast_ratio(_parse_hex(trial), bg) for bg in bgs) >= min_ratio:
+            return trial
+        if (dark_bg and L >= 0.96) or (not dark_bg and L <= 0.05):
+            C *= 0.6
+    return "#F6F4EF" if dark_bg else "#171614"
 
 
 def _ensure_contrast(fg_hex: str, bg_hex: str, *, dark_bg: bool, min_ratio: float = 4.65) -> str:
@@ -127,7 +186,7 @@ def _scan_project(project_dir: Path, out_html: Path) -> dict[str, list[dict[str,
     }
 
     for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
+        dirnames[:] = sorted(d for d in dirnames if not _should_skip_dir(d))
         cur = Path(dirpath)
         for fname in sorted(filenames):
             fpath = cur / fname
@@ -159,6 +218,12 @@ def _scan_project(project_dir: Path, out_html: Path) -> dict[str, list[dict[str,
             }
             if cat == "visuals":
                 entry["previewable"] = ext in INLINE_IMG_EXTS
+                entry["auxiliary"] = _is_aux_visual(rel_display, fpath.name)
+                if ext in RASTER_IMG_EXTS:
+                    dims = _probe_image_size(fpath)
+                    if dims is not None:
+                        entry["width"], entry["height"] = dims
+                        entry["is_tall"] = dims[1] > dims[0] * 2.2
             elif cat == "reports":
                 badge, summary = _parse_audit_json(fpath)
                 entry["badge"] = badge
@@ -173,11 +238,12 @@ def _build_mode_vars(mode_pal: dict[str, Any], *, is_dark: bool) -> dict[str, st
     surf2 = nudge_away_from_tailwind(mode_pal["surfaces"]["surface_2"])
     surf3 = nudge_away_from_tailwind(mode_pal["surfaces"]["surface_3"])
     sem = mode_pal["semantic"]
+    all_surfs = (surf1, surf2, surf3)
 
-    fg = _ensure_contrast(sem["text_primary"], surf1, dark_bg=is_dark, min_ratio=7.0)
-    fg_sec = _ensure_contrast(sem["text_secondary"], surf2, dark_bg=is_dark, min_ratio=4.8)
-    fg_muted = _ensure_contrast(sem["text_muted"], surf2, dark_bg=is_dark, min_ratio=4.7)
-    accent_fg = _ensure_contrast(sem["accent_fg"], surf2, dark_bg=is_dark, min_ratio=4.8)
+    fg = _ensure_contrast_all(sem["text_primary"], all_surfs, dark_bg=is_dark, min_ratio=7.0)
+    fg_sec = _ensure_contrast_all(sem["text_secondary"], all_surfs, dark_bg=is_dark, min_ratio=4.85)
+    fg_muted = _ensure_contrast_all(sem["text_muted"], all_surfs, dark_bg=is_dark, min_ratio=4.85)
+    accent_fg = _ensure_contrast_all(sem["accent_fg"], all_surfs, dark_bg=is_dark, min_ratio=4.85)
     accent_btn_bg = nudge_away_from_tailwind(
         mode_pal["accent_scale"]["700"] if not is_dark else mode_pal["accent_scale"]["400"]
     )
@@ -225,129 +291,271 @@ def _css_var_lines(mapping: dict[str, str], indent: str = "  ") -> str:
     return "\n".join(f"{indent}{k}: {v};" for k, v in mapping.items())
 
 
+def _parent_dir_tag(rel_path: str) -> str:
+    parts = Path(rel_path).parts[:-1]
+    if not parts:
+        return ""
+    return "/".join(parts[-2:]) if len(parts) > 2 else "/".join(parts)
+
+
+def _dup_names(items: list[dict[str, Any]]) -> set[str]:
+    counts: dict[str, int] = {}
+    for item in items:
+        n = item["name"]
+        counts[n] = counts.get(n, 0) + 1
+    return {n for n, c in counts.items() if c > 1}
+
+
+def _core_priority_key(item: dict[str, Any], cat: str) -> tuple[Any, ...]:
+    rel = item["rel_path"]
+    parts = Path(rel).parts
+    depth = len(parts)
+    ext = item["ext"]
+    name_low = item["name"].lower()
+    if cat == "visuals":
+        is_preview = 0 if item.get("previewable") else 1
+        is_featured = 0 if any(k in name_low for k in ("poster", "cover", "fig", "chart", "brand", "logo", "banner")) else 1
+        return (depth, is_preview, is_featured, rel)
+    if cat == "documents":
+        ext_rank = 0 if ext in ("PDF", "DOCX") else (1 if ext == "XLSX" else 2)
+        return (depth, ext_rank, rel)
+    if cat == "pages":
+        is_featured = 0 if any(k in name_low for k in ("studio", "index", "gallery", "poster", "board")) else 1
+        return (depth, is_featured, rel)
+    badge = item.get("badge")
+    badge_rank = 0 if badge in ("FAIL", "WARN", "PASS") else 1
+    return (depth, badge_rank, rel)
+
+
+def _render_visual_card(item: dict[str, Any], *, show_dir_tag: bool = False) -> str:
+    esc_name = html.escape(item["name"])
+    esc_rel = html.escape(item["rel_path"])
+    esc_href = html.escape(item["href"], quote=True)
+    esc_ext = html.escape(item["ext"])
+    esc_meta = html.escape(f"{item['size_human']} · {item['mtime']}")
+    dir_tag = _parent_dir_tag(item["rel_path"]) if show_dir_tag else ""
+    dir_badge_html = f'<span class="dir-pill">{html.escape(dir_tag)}</span>' if dir_tag else ""
+    if item.get("previewable"):
+        img_cls = "visual-thumb is-tall" if item.get("is_tall") else "visual-thumb"
+        preview = (
+            f'<button type="button" class="visual-trigger" '
+            f'data-src="{esc_href}" data-name="{esc_name}" data-rel="{esc_rel}" data-meta="{esc_meta}" '
+            f'aria-label="放大预览 {esc_name}">'
+            f'<img class="{img_cls}" src="{esc_href}" alt="{esc_name}">'
+            f"</button>"
+        )
+    else:
+        preview = (
+            f'<div class="visual-placeholder">'
+            f'<span class="ext-pill">{esc_ext}</span>'
+            f'<span class="meta-text">源文件（非浏览器直览格式）</span>'
+            f"</div>"
+        )
+    return (
+        '<article class="card visual-card" data-category="visuals">'
+        f"{preview}"
+        '<div class="card-body">'
+        f'<div class="card-head"><h3 class="card-title">{esc_name}</h3><span class="ext-pill">{esc_ext}</span></div>'
+        f"{dir_badge_html}"
+        f'<p class="card-path">{esc_rel}</p>'
+        f'<div class="card-foot"><span class="meta-text">{esc_meta}</span>'
+        f'<a class="action-link" href="{esc_href}" target="_blank" rel="noopener">打开文件</a></div>'
+        "</div></article>"
+    )
+
+
+def _render_doc_card(item: dict[str, Any], *, show_dir_tag: bool = False) -> str:
+    esc_name = html.escape(item["name"])
+    esc_rel = html.escape(item["rel_path"])
+    esc_href = html.escape(item["href"], quote=True)
+    esc_ext = html.escape(item["ext"])
+    esc_meta = html.escape(f"{item['size_human']} · {item['mtime']}")
+    dir_tag = _parent_dir_tag(item["rel_path"]) if show_dir_tag else ""
+    dir_badge_html = f'<span class="dir-pill">{html.escape(dir_tag)}</span>' if dir_tag else ""
+    return (
+        '<article class="card item-card" data-category="documents">'
+        f'<div class="card-head"><h3 class="card-title">{esc_name}</h3><span class="ext-pill">{esc_ext}</span></div>'
+        f"{dir_badge_html}"
+        f'<p class="card-path">{esc_rel}</p>'
+        f'<div class="card-foot"><span class="meta-text">{esc_meta}</span>'
+        f'<a class="action-link" href="{esc_href}" target="_blank" rel="noopener">打开文档</a></div>'
+        "</article>"
+    )
+
+
+def _render_page_card(item: dict[str, Any], *, show_dir_tag: bool = False) -> str:
+    esc_name = html.escape(item["name"])
+    esc_rel = html.escape(item["rel_path"])
+    esc_href = html.escape(item["href"], quote=True)
+    esc_meta = html.escape(f"{item['size_human']} · {item['mtime']}")
+    dir_tag = _parent_dir_tag(item["rel_path"]) if show_dir_tag else ""
+    dir_badge_html = f'<span class="dir-pill">{html.escape(dir_tag)}</span>' if dir_tag else ""
+    return (
+        '<article class="card item-card" data-category="pages">'
+        f'<div class="card-head"><h3 class="card-title">{esc_name}</h3><span class="ext-pill">HTML</span></div>'
+        f"{dir_badge_html}"
+        f'<p class="card-path">{esc_rel}</p>'
+        f'<div class="card-foot"><span class="meta-text">{esc_meta}</span>'
+        f'<a class="action-link" href="{esc_href}" target="_blank" rel="noopener">新窗口预览</a></div>'
+        "</article>"
+    )
+
+
+def _render_report_card(item: dict[str, Any], *, show_dir_tag: bool = False) -> str:
+    esc_name = html.escape(item["name"])
+    esc_rel = html.escape(item["rel_path"])
+    esc_href = html.escape(item["href"], quote=True)
+    esc_meta = html.escape(f"{item['size_human']} · {item['mtime']}")
+    dir_tag = _parent_dir_tag(item["rel_path"]) if show_dir_tag else ""
+    dir_badge_html = f'<span class="dir-pill">{html.escape(dir_tag)}</span>' if dir_tag else ""
+    badge = item.get("badge")
+    if badge in ("PASS", "WARN", "FAIL"):
+        badge_html = f'<span class="status-badge status-{badge.lower()}">{badge}</span>'
+    else:
+        badge_html = '<span class="ext-pill">JSON</span>'
+    esc_summary = html.escape(str(item.get("summary") or ""))
+    return (
+        '<article class="card item-card" data-category="reports">'
+        f'<div class="card-head"><h3 class="card-title">{esc_name}</h3>{badge_html}</div>'
+        f"{dir_badge_html}"
+        f'<p class="card-path">{esc_rel}</p>'
+        f'<p class="report-summary">{esc_summary}</p>'
+        f'<div class="card-foot"><span class="meta-text">{esc_meta}</span>'
+        f'<a class="action-link" href="{esc_href}" target="_blank" rel="noopener">查看 JSON</a></div>'
+        "</article>"
+    )
+
+
 def _render_cards_html(buckets: dict[str, list[dict[str, Any]]]) -> str:
     sections: list[str] = []
 
     # 1. Visuals
     visuals = buckets["visuals"]
     if visuals:
-        cards: list[str] = []
-        for item in visuals:
-            esc_name = html.escape(item["name"])
-            esc_rel = html.escape(item["rel_path"])
-            esc_href = html.escape(item["href"], quote=True)
-            esc_ext = html.escape(item["ext"])
-            esc_meta = html.escape(f"{item['size_human']} · {item['mtime']}")
-            if item.get("previewable"):
-                preview = (
-                    f'<button type="button" class="visual-trigger" '
-                    f'data-src="{esc_href}" data-name="{esc_name}" data-rel="{esc_rel}" data-meta="{esc_meta}" '
-                    f'aria-label="放大预览 {esc_name}">'
-                    f'<img class="visual-thumb" src="{esc_href}" alt="{esc_name}" loading="lazy">'
-                    f"</button>"
-                )
+        v_dups = _dup_names(visuals)
+        core_visuals = [v for v in visuals if not v.get("auxiliary")]
+        aux_visuals = [v for v in visuals if v.get("auxiliary")]
+        if len(core_visuals) > MAX_CORE_CARDS_PER_SECTION:
+            ranked_core = sorted(core_visuals, key=lambda it: _core_priority_key(it, "visuals"))
+            shown_visuals = ranked_core[:MAX_CORE_CARDS_PER_SECTION]
+            overflow_visuals = ranked_core[MAX_CORE_CARDS_PER_SECTION:]
+        else:
+            shown_visuals = core_visuals
+            overflow_visuals = []
+        drawer_visuals = overflow_visuals + aux_visuals
+        core_cards = [_render_visual_card(item, show_dir_tag=(item["name"] in v_dups)) for item in shown_visuals]
+        aux_html = ""
+        if drawer_visuals:
+            aux_cards = [_render_visual_card(item, show_dir_tag=(item["name"] in v_dups)) for item in drawer_visuals]
+            if overflow_visuals and aux_visuals:
+                drawer_label = f"展开其余 {len(drawer_visuals)} 项（含 {len(overflow_visuals)} 项更多视觉图与 {len(aux_visuals)} 项过程/编译副本图）"
+            elif overflow_visuals:
+                drawer_label = f"展开其余 {len(overflow_visuals)} 项视觉产物（共 {len(visuals)} 项）"
             else:
-                preview = (
-                    f'<div class="visual-placeholder">'
-                    f'<span class="ext-pill">{esc_ext}</span>'
-                    f'<span class="meta-text">源文件（非浏览器直览格式）</span>'
-                    f"</div>"
-                )
-            cards.append(
-                '<article class="card visual-card" data-category="visuals">'
-                f"{preview}"
-                '<div class="card-body">'
-                f'<div class="card-head"><h3 class="card-title">{esc_name}</h3><span class="ext-pill">{esc_ext}</span></div>'
-                f'<p class="card-path">{esc_rel}</p>'
-                f'<div class="card-foot"><span class="meta-text">{esc_meta}</span>'
-                f'<a class="action-link" href="{esc_href}" target="_blank" rel="noopener">打开文件</a></div>'
-                "</div></article>"
+                drawer_label = f"过程逐页与辅助视图（含 {len(aux_visuals)} 项已折叠，点击展开）"
+            aux_html = (
+                '<details class="aux-drawer">'
+                f'<summary class="aux-summary">{drawer_label}</summary>'
+                f'<div class="visual-grid aux-grid">{"".join(aux_cards)}</div>'
+                "</details>"
             )
+        count_label = (
+            f"{len(shown_visuals)} 项精选（其余 {len(drawer_visuals)} 项已折叠，共 {len(visuals)} 项）"
+            if drawer_visuals
+            else f"{len(visuals)} 项"
+        )
+        grid_html = f'<div class="visual-grid">{"".join(core_cards)}</div>' if core_cards else ""
         sections.append(
             '<section class="board-section" data-section="visuals" aria-labelledby="sec-visuals">'
-            f'<div class="sec-head"><h2 id="sec-visuals">视觉产物</h2><span class="sec-count">{len(visuals)} 项</span></div>'
-            f'<div class="visual-grid">{"".join(cards)}</div>'
+            f'<div class="sec-head"><h2 id="sec-visuals">视觉产物</h2><span class="sec-count">{count_label}</span></div>'
+            f"{grid_html}{aux_html}"
             "</section>"
         )
 
     # 2. Documents
     docs = buckets["documents"]
     if docs:
-        cards = []
-        for item in docs:
-            esc_name = html.escape(item["name"])
-            esc_rel = html.escape(item["rel_path"])
-            esc_href = html.escape(item["href"], quote=True)
-            esc_ext = html.escape(item["ext"])
-            esc_meta = html.escape(f"{item['size_human']} · {item['mtime']}")
-            cards.append(
-                '<article class="card item-card" data-category="documents">'
-                f'<div class="card-head"><h3 class="card-title">{esc_name}</h3><span class="ext-pill">{esc_ext}</span></div>'
-                f'<p class="card-path">{esc_rel}</p>'
-                f'<div class="card-foot"><span class="meta-text">{esc_meta}</span>'
-                f'<a class="action-link" href="{esc_href}" target="_blank" rel="noopener">打开文档</a></div>'
-                "</article>"
+        d_dups = _dup_names(docs)
+        if len(docs) > MAX_CORE_CARDS_PER_SECTION:
+            ranked_docs = sorted(docs, key=lambda it: _core_priority_key(it, "documents"))
+            shown_docs = ranked_docs[:MAX_CORE_CARDS_PER_SECTION]
+            overflow_docs = ranked_docs[MAX_CORE_CARDS_PER_SECTION:]
+        else:
+            shown_docs = docs
+            overflow_docs = []
+        cards = [_render_doc_card(item, show_dir_tag=(item["name"] in d_dups)) for item in shown_docs]
+        drawer_html = ""
+        if overflow_docs:
+            extra_cards = [_render_doc_card(item, show_dir_tag=(item["name"] in d_dups)) for item in overflow_docs]
+            drawer_html = (
+                '<details class="aux-drawer">'
+                f'<summary class="aux-summary">展开其余 {len(overflow_docs)} 项出版文档（共 {len(docs)} 项）</summary>'
+                f'<div class="card-grid aux-grid">{"".join(extra_cards)}</div>'
+                "</details>"
             )
+        count_label = f"{len(docs)} 项（已折叠 {len(overflow_docs)} 项）" if overflow_docs else f"{len(docs)} 项"
         sections.append(
             '<section class="board-section" data-section="documents" aria-labelledby="sec-documents">'
-            f'<div class="sec-head"><h2 id="sec-documents">出版文档</h2><span class="sec-count">{len(docs)} 项</span></div>'
-            f'<div class="card-grid">{"".join(cards)}</div>'
+            f'<div class="sec-head"><h2 id="sec-documents">出版文档</h2><span class="sec-count">{count_label}</span></div>'
+            f'<div class="card-grid">{"".join(cards)}</div>{drawer_html}'
             "</section>"
         )
 
     # 3. Pages
     pages = buckets["pages"]
     if pages:
-        cards = []
-        for item in pages:
-            esc_name = html.escape(item["name"])
-            esc_rel = html.escape(item["rel_path"])
-            esc_href = html.escape(item["href"], quote=True)
-            esc_meta = html.escape(f"{item['size_human']} · {item['mtime']}")
-            cards.append(
-                '<article class="card item-card" data-category="pages">'
-                f'<div class="card-head"><h3 class="card-title">{esc_name}</h3><span class="ext-pill">HTML</span></div>'
-                f'<p class="card-path">{esc_rel}</p>'
-                f'<div class="card-foot"><span class="meta-text">{esc_meta}</span>'
-                f'<a class="action-link" href="{esc_href}" target="_blank" rel="noopener">新窗口预览</a></div>'
-                "</article>"
+        p_dups = _dup_names(pages)
+        if len(pages) > MAX_CORE_CARDS_PER_SECTION:
+            ranked_pages = sorted(pages, key=lambda it: _core_priority_key(it, "pages"))
+            shown_pages = ranked_pages[:MAX_CORE_CARDS_PER_SECTION]
+            overflow_pages = ranked_pages[MAX_CORE_CARDS_PER_SECTION:]
+        else:
+            shown_pages = pages
+            overflow_pages = []
+        cards = [_render_page_card(item, show_dir_tag=(item["name"] in p_dups)) for item in shown_pages]
+        drawer_html = ""
+        if overflow_pages:
+            extra_cards = [_render_page_card(item, show_dir_tag=(item["name"] in p_dups)) for item in overflow_pages]
+            drawer_html = (
+                '<details class="aux-drawer">'
+                f'<summary class="aux-summary">展开其余 {len(overflow_pages)} 项交互页面（共 {len(pages)} 项）</summary>'
+                f'<div class="card-grid aux-grid">{"".join(extra_cards)}</div>'
+                "</details>"
             )
+        count_label = f"{len(pages)} 项（已折叠 {len(overflow_pages)} 项）" if overflow_pages else f"{len(pages)} 项"
         sections.append(
             '<section class="board-section" data-section="pages" aria-labelledby="sec-pages">'
-            f'<div class="sec-head"><h2 id="sec-pages">交互页面</h2><span class="sec-count">{len(pages)} 项</span></div>'
-            f'<div class="card-grid">{"".join(cards)}</div>'
+            f'<div class="sec-head"><h2 id="sec-pages">交互页面</h2><span class="sec-count">{count_label}</span></div>'
+            f'<div class="card-grid">{"".join(cards)}</div>{drawer_html}'
             "</section>"
         )
 
     # 4. Reports
     reports = buckets["reports"]
     if reports:
-        cards = []
-        for item in reports:
-            esc_name = html.escape(item["name"])
-            esc_rel = html.escape(item["rel_path"])
-            esc_href = html.escape(item["href"], quote=True)
-            esc_meta = html.escape(f"{item['size_human']} · {item['mtime']}")
-            badge = item.get("badge")
-            badge_html = ""
-            if badge in ("PASS", "WARN", "FAIL"):
-                badge_html = f'<span class="status-badge status-{badge.lower()}">{badge}</span>'
-            else:
-                badge_html = '<span class="ext-pill">JSON</span>'
-            esc_summary = html.escape(str(item.get("summary") or ""))
-            cards.append(
-                '<article class="card item-card" data-category="reports">'
-                f'<div class="card-head"><h3 class="card-title">{esc_name}</h3>{badge_html}</div>'
-                f'<p class="card-path">{esc_rel}</p>'
-                f'<p class="report-summary">{esc_summary}</p>'
-                f'<div class="card-foot"><span class="meta-text">{esc_meta}</span>'
-                f'<a class="action-link" href="{esc_href}" target="_blank" rel="noopener">查看 JSON</a></div>'
-                "</article>"
+        r_dups = _dup_names(reports)
+        if len(reports) > MAX_CORE_CARDS_PER_SECTION:
+            ranked_reports = sorted(reports, key=lambda it: _core_priority_key(it, "reports"))
+            shown_reports = ranked_reports[:MAX_CORE_CARDS_PER_SECTION]
+            overflow_reports = ranked_reports[MAX_CORE_CARDS_PER_SECTION:]
+        else:
+            shown_reports = reports
+            overflow_reports = []
+        cards = [_render_report_card(item, show_dir_tag=(item["name"] in r_dups)) for item in shown_reports]
+        drawer_html = ""
+        if overflow_reports:
+            extra_cards = [_render_report_card(item, show_dir_tag=(item["name"] in r_dups)) for item in overflow_reports]
+            drawer_html = (
+                '<details class="aux-drawer">'
+                f'<summary class="aux-summary">展开其余 {len(overflow_reports)} 项审计报告（共 {len(reports)} 项）</summary>'
+                f'<div class="card-grid aux-grid">{"".join(extra_cards)}</div>'
+                "</details>"
             )
+        count_label = f"{len(reports)} 项（已折叠 {len(overflow_reports)} 项）" if overflow_reports else f"{len(reports)} 项"
         sections.append(
             '<section class="board-section" data-section="reports" aria-labelledby="sec-reports">'
-            f'<div class="sec-head"><h2 id="sec-reports">审计报告</h2><span class="sec-count">{len(reports)} 项</span></div>'
-            f'<div class="card-grid">{"".join(cards)}</div>'
+            f'<div class="sec-head"><h2 id="sec-reports">审计报告</h2><span class="sec-count">{count_label}</span></div>'
+            f'<div class="card-grid">{"".join(cards)}</div>{drawer_html}'
             "</section>"
         )
 
@@ -380,6 +588,8 @@ def build_review_board(
     buckets = _scan_project(src_dir, out_path)
     counts = {k: len(v) for k, v in buckets.items()}
     counts["total"] = sum(counts.values())
+    counts["aux_visuals"] = sum(1 for v in buckets["visuals"] if v.get("auxiliary"))
+    counts["core_visuals"] = counts["visuals"] - counts["aux_visuals"]
 
     generated_at = datetime.now().strftime("%Y-%m-%d %H:%M")
     esc_title = html.escape(title)
@@ -603,9 +813,61 @@ h1 {{
   background-color: var(--surface-alt);
   transition: filter 160ms ease;
 }}
+.visual-thumb.is-tall {{
+  object-fit: cover;
+  object-position: top center;
+}}
 .is-grayscale .visual-thumb,
 .is-grayscale .lightbox-img {{
   filter: grayscale(1);
+}}
+:root[data-theme="dark"] .visual-trigger {{
+  padding: 8px;
+}}
+:root[data-theme="dark"] .visual-thumb {{
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 8px;
+  filter: brightness(0.94) contrast(0.98);
+}}
+:root[data-theme="dark"] .is-grayscale .visual-thumb {{
+  filter: grayscale(1) brightness(0.94);
+}}
+@media (prefers-color-scheme: dark) {{
+  :root:not([data-theme="light"]) .visual-trigger {{
+    padding: 8px;
+  }}
+  :root:not([data-theme="light"]) .visual-thumb {{
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 8px;
+    filter: brightness(0.94) contrast(0.98);
+  }}
+  :root:not([data-theme="light"]) .is-grayscale .visual-thumb {{
+    filter: grayscale(1) brightness(0.94);
+  }}
+}}
+.aux-drawer {{
+  margin-top: 16px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background-color: var(--surface);
+  padding: 10px 14px;
+}}
+.aux-summary {{
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  font-size: 0.9375rem;
+  font-weight: 600;
+  color: var(--fg);
+  cursor: pointer;
+  list-style: disclosure-closed inside;
+}}
+.aux-drawer[open] .aux-summary {{
+  list-style: disclosure-open inside;
+  margin-bottom: 14px;
+}}
+.aux-grid {{
+  margin-top: 4px;
 }}
 .visual-placeholder {{
   display: flex;
@@ -617,6 +879,9 @@ h1 {{
   padding: 16px;
   border-bottom: 1px solid var(--border);
   background-color: var(--surface-alt);
+}}
+.visual-placeholder .meta-text {{
+  color: var(--fg-sec);
 }}
 .card-body {{
   padding: 14px 16px 16px;
@@ -635,9 +900,27 @@ h1 {{
 }}
 .card-title {{
   margin: 0;
-  font-size: 1rem;
+  font-size: 0.9rem;
+  line-height: 1.35;
   font-weight: 700;
   color: var(--fg);
+  overflow-wrap: break-word;
+  word-break: normal;
+  min-width: 0;
+}}
+.dir-pill {{
+  display: inline-block;
+  width: fit-content;
+  max-width: 100%;
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  background-color: var(--surface-alt);
+  color: var(--accent);
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  font-weight: 700;
+  line-height: 1.35;
   overflow-wrap: anywhere;
 }}
 .card-path {{
@@ -749,6 +1032,63 @@ dialog.lightbox::backdrop {{
   color: var(--fg-muted);
   overflow-wrap: anywhere;
 }}
+@media (max-width: 640px) {{
+  .shell {{
+    padding: 14px 12px 32px;
+  }}
+  .topbar {{
+    gap: 10px;
+    padding-bottom: 12px;
+  }}
+  .kpi-strip {{
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    margin: 12px 0;
+  }}
+  .kpi-card {{
+    padding: 10px 12px;
+  }}
+  .kpi-value {{
+    font-size: 1.25rem;
+  }}
+  .filter-bar {{
+    gap: 6px;
+    margin: 10px 0 18px;
+  }}
+  .board-section {{
+    margin-bottom: 20px;
+  }}
+  .sec-head {{
+    margin-bottom: 10px;
+  }}
+  .visual-grid, .card-grid {{
+    gap: 10px;
+  }}
+  .item-card {{
+    padding: 10px 12px;
+    gap: 6px;
+  }}
+  .card-body {{
+    padding: 10px 12px;
+    gap: 6px;
+  }}
+  .visual-thumb {{
+    aspect-ratio: auto;
+    height: 130px;
+  }}
+  .visual-placeholder {{
+    min-height: 96px;
+    padding: 10px;
+  }}
+  .card-foot {{
+    padding-top: 4px;
+    gap: 6px;
+  }}
+  .aux-drawer {{
+    margin-top: 10px;
+    padding: 8px 10px;
+  }}
+}}
 @media (prefers-reduced-motion: reduce) {{
   *, *::before, *::after {{
     animation-duration: 0.01ms !important;
@@ -845,12 +1185,21 @@ dialog.lightbox::backdrop {{
     return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
   }};
 
+  const applyTheme = (mode) => {{
+    const resolved = mode === 'dark' ? 'dark' : 'light';
+    rootEl.setAttribute('data-theme', resolved);
+    if (themeBtn) {{
+      themeBtn.setAttribute('aria-pressed', String(resolved === 'dark'));
+      themeBtn.textContent = resolved === 'dark' ? '切换为浅色' : '切换为深色';
+    }}
+  }};
+
+  applyTheme(effectiveTheme());
+
   if (themeBtn) {{
     themeBtn.addEventListener('click', () => {{
       const next = effectiveTheme() === 'dark' ? 'light' : 'dark';
-      rootEl.setAttribute('data-theme', next);
-      themeBtn.setAttribute('aria-pressed', String(next === 'dark'));
-      themeBtn.textContent = next === 'dark' ? '当前：深色模式' : '当前：浅色模式';
+      applyTheme(next);
     }});
   }}
 

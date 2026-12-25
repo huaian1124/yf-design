@@ -132,6 +132,91 @@ def _set_cell_shading(cell, fill_hex: str) -> None:
     tcPr.append(shd)
 
 
+def _set_cell_valign(cell, val: str = "center") -> None:
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+
+    tcPr = cell._tc.get_or_add_tcPr()
+    vAlign = tcPr.find(qn("w:vAlign"))
+    if vAlign is None:
+        vAlign = OxmlElement("w:vAlign")
+        tcPr.append(vAlign)
+    vAlign.set(qn("w:val"), val)
+
+
+def _set_table_fixed_widths(tbl, col_widths_dxa: list[int]) -> None:
+    """显式写入 w:tblW、w:tblLayout=fixed、w:tblGrid 与逐格 w:tcW，确保 Word 与 LibreOffice 列宽一致。"""
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+
+    total_w = sum(col_widths_dxa)
+    tblPr = tbl._tbl.tblPr
+    tblW = tblPr.find(qn("w:tblW"))
+    if tblW is None:
+        tblW = OxmlElement("w:tblW")
+        tblPr.append(tblW)
+    tblW.set(qn("w:w"), str(total_w))
+    tblW.set(qn("w:type"), "dxa")
+
+    tblLayout = tblPr.find(qn("w:tblLayout"))
+    if tblLayout is None:
+        tblLayout = OxmlElement("w:tblLayout")
+        tblPr.append(tblLayout)
+    tblLayout.set(qn("w:type"), "fixed")
+
+    tblGrid = tbl._tbl.find(qn("w:tblGrid"))
+    if tblGrid is None:
+        tblGrid = OxmlElement("w:tblGrid")
+        tblPr.addnext(tblGrid)
+    else:
+        for child in list(tblGrid):
+            tblGrid.remove(child)
+    for w_dxa in col_widths_dxa:
+        gc = OxmlElement("w:gridCol")
+        gc.set(qn("w:w"), str(w_dxa))
+        tblGrid.append(gc)
+
+    for row in tbl.rows:
+        for idx, w_dxa in enumerate(col_widths_dxa):
+            if idx >= len(row.cells):
+                break
+            tcPr = row.cells[idx]._tc.get_or_add_tcPr()
+            tcW = tcPr.find(qn("w:tcW"))
+            if tcW is None:
+                tcW = OxmlElement("w:tcW")
+                tcPr.append(tcW)
+            tcW.set(qn("w:w"), str(w_dxa))
+            tcW.set(qn("w:type"), "dxa")
+
+
+def _normalize_omml_norm_bars(omath) -> None:
+    """将 OMML 中的 U+2225 (∥) 规范化为直立双竖线 U+2016 (‖) 并保持 <m:sty m:val='p'/>，避免 LibreOffice 渲染为斜体 //。"""
+    from lxml import etree
+
+    m_r_tag = f"{{{OMML_NS}}}r"
+    m_rpr_tag = f"{{{OMML_NS}}}rPr"
+    m_sty_tag = f"{{{OMML_NS}}}sty"
+    m_val_attr = f"{{{OMML_NS}}}val"
+    for m_t in omath.findall(f".//{{{OMML_NS}}}t"):
+        if m_t.text and "\u2225" in m_t.text:
+            m_t.text = m_t.text.replace("\u2225", "\u2016")
+            parent = m_t.getparent()
+            if parent is not None and parent.tag == m_r_tag:
+                m_rpr = parent.find(m_rpr_tag)
+                if m_rpr is None:
+                    m_rpr = etree.Element(m_rpr_tag)
+                    parent.insert(0, m_rpr)
+                m_sty = m_rpr.find(m_sty_tag)
+                if m_sty is None:
+                    m_sty = etree.SubElement(m_rpr, m_sty_tag)
+                m_sty.set(m_val_attr, "p")
+    for tag_name in ("begChr", "endChr", "chr"):
+        for elem in omath.findall(f".//{{{OMML_NS}}}{tag_name}"):
+            val = elem.get(m_val_attr)
+            if val and "\u2225" in val:
+                elem.set(m_val_attr, val.replace("\u2225", "\u2016"))
+
+
 @lru_cache(maxsize=256)
 def _latex_to_omml_cached(clean_expr: str):
     """内部缓存：将规范化后的 LaTeX 表达式转为 <m:oMath> 节点（调用方必须 deepcopy 后再插入文档）。"""
@@ -155,6 +240,7 @@ def _latex_to_omml_cached(clean_expr: str):
                         root = etree.fromstring(zf.read("word/document.xml"))
                     omath = root.find(f".//{{{OMML_NS}}}oMath")
                     if omath is not None:
+                        _normalize_omml_norm_bars(omath)
                         return omath
         except Exception:
             pass
@@ -168,6 +254,7 @@ def _latex_to_omml_cached(clean_expr: str):
     r_fonts.set(f"{{{W_NS}}}hAnsi", "Cambria Math")
     m_t = etree.SubElement(m_r, f"{{{OMML_NS}}}t")
     m_t.text = clean_expr
+    _normalize_omml_norm_bars(omath)
     return omath
 
 
@@ -200,6 +287,31 @@ _XREF_PREFIX_CN: dict[str, str] = {
     "alg": "算法",
     "note": "说明",
 }
+
+_XREF_DEDUP_RULES: dict[str, tuple[tuple[str, ...], str]] = {
+    "fig:": (("图",), r"^图\s*"),
+    "tab:": (("表",), r"^表\s*"),
+    "eq:": (("公式", "式"), r"^(?:公式|式)\s*"),
+    "thm:": (("定理",), r"^定理\s*"),
+    "lem:": (("引理",), r"^引理\s*"),
+    "alg:": (("算法",), r"^算法\s*"),
+    "note:": (("说明",), r"^说明\s*"),
+}
+
+
+def _dedup_xref_display(lbl: str, disp: str, before_text: str) -> str:
+    """若交叉引用前文已带对应中文标签词（如图/见表/如式/定理等），剥离 disp 重复中文前缀。"""
+    prefix_key = next((pk for pk in _XREF_DEDUP_RULES if lbl.startswith(pk)), None)
+    if not prefix_key:
+        return disp
+    endings, strip_pat = _XREF_DEDUP_RULES[prefix_key]
+    before_stripped = before_text.rstrip()
+    if prefix_key == "fig:" and before_stripped.endswith("子图"):
+        return disp
+    if any(before_stripped.endswith(end) for end in endings):
+        stripped = re.sub(strip_pat, "", disp).strip()
+        return stripped or disp
+    return disp
 
 
 def _format_cite_token_docx(
@@ -272,54 +384,63 @@ def _append_rich_runs(
 
     pos = 0
     for m in _INLINE_RICH_RE.finditer(text):
-        if m.start() > pos:
-            r_plain = paragraph.add_run(text[pos : m.start()])
-            _bind_east_asia_font(r_plain, body_en, body_cn)
-        if m.group("code_tok"):
-            code_txt = m.group("code_tok")[1:-1]
-            r_code = paragraph.add_run(code_txt)
-            r_code.font.name = "Consolas"
-            r_code.font.size = Pt(9.5)
-            _bind_east_asia_font(r_code, "Consolas", body_cn)
-            _set_run_shading(r_code, code_bg)
-        elif m.group("math_tok"):
-            inner = m.group(3)
-            if _is_currency_math_false_positive(inner):
-                r_curr = paragraph.add_run(m.group("math_tok"))
-                _bind_east_asia_font(r_curr, body_en, body_cn)
-            else:
-                paragraph._p.append(_latex_to_omml_element(inner))
-        elif m.group("bold_tok"):
-            r_bold = paragraph.add_run(m.group("bold_tok")[2:-2])
-            r_bold.bold = True
-            _bind_east_asia_font(r_bold, body_en, body_cn)
-        elif m.group("italic_tok"):
-            r_it = paragraph.add_run(m.group("italic_tok")[1:-1])
-            r_it.italic = True
-            _bind_east_asia_font(r_it, body_en, body_cn)
-        elif m.group("cite_tok"):
+        plain_chunk = text[pos : m.start()] if m.start() > pos else ""
+        if m.group("cite_tok"):
             cite_txt, is_num_hit = _format_cite_token_docx(m.group("cite_tok"), cite_map, bib_result=bib_result)
+            if cite_superscript and is_num_hit and plain_chunk.endswith(" "):
+                plain_chunk = plain_chunk[:-1]
+            if plain_chunk:
+                r_plain = paragraph.add_run(plain_chunk)
+                _bind_east_asia_font(r_plain, body_en, body_cn)
             r_cite = paragraph.add_run(cite_txt)
             if cite_superscript and is_num_hit:
                 r_cite.font.superscript = True
             _bind_east_asia_font(r_cite, body_en, body_cn)
-        elif m.group("xref_tok"):
-            lbl = m.group("xref_tok")
-            rep = xref_map.get(lbl) if xref_map else None
-            r_xr = paragraph.add_run(rep if rep is not None else f"@{lbl}")
-            _bind_east_asia_font(r_xr, body_en, body_cn)
-        elif m.group("fn_id"):
-            fid = m.group("fn_id").strip()
-            if footnotes and fid in footnotes and fn_order is not None:
-                if fid not in fn_order:
-                    fn_order.append(fid)
-                fn_num = fn_order.index(fid) + 1
-                r_fn = paragraph.add_run(f"[注{fn_num}]")
-                r_fn.font.superscript = True
-                _bind_east_asia_font(r_fn, body_en, body_cn)
-            else:
-                r_raw = paragraph.add_run(m.group(0))
-                _bind_east_asia_font(r_raw, body_en, body_cn)
+        else:
+            if plain_chunk:
+                r_plain = paragraph.add_run(plain_chunk)
+                _bind_east_asia_font(r_plain, body_en, body_cn)
+            if m.group("code_tok"):
+                code_txt = m.group("code_tok")[1:-1]
+                r_code = paragraph.add_run(code_txt)
+                r_code.font.name = "Consolas"
+                r_code.font.size = Pt(9.5)
+                _bind_east_asia_font(r_code, "Consolas", body_cn)
+                _set_run_shading(r_code, code_bg)
+            elif m.group("math_tok"):
+                inner = m.group(3)
+                if _is_currency_math_false_positive(inner):
+                    r_curr = paragraph.add_run(m.group("math_tok"))
+                    _bind_east_asia_font(r_curr, body_en, body_cn)
+                else:
+                    paragraph._p.append(_latex_to_omml_element(inner))
+            elif m.group("bold_tok"):
+                r_bold = paragraph.add_run(m.group("bold_tok")[2:-2])
+                r_bold.bold = True
+                _bind_east_asia_font(r_bold, body_en, body_cn)
+            elif m.group("italic_tok"):
+                r_it = paragraph.add_run(m.group("italic_tok")[1:-1])
+                r_it.italic = True
+                _bind_east_asia_font(r_it, body_en, body_cn)
+            elif m.group("xref_tok"):
+                lbl = m.group("xref_tok")
+                rep = xref_map.get(lbl) if xref_map else None
+                if rep is not None:
+                    rep = _dedup_xref_display(lbl, rep, text[: m.start()])
+                r_xr = paragraph.add_run(rep if rep is not None else f"@{lbl}")
+                _bind_east_asia_font(r_xr, body_en, body_cn)
+            elif m.group("fn_id"):
+                fid = m.group("fn_id").strip()
+                if footnotes and fid in footnotes and fn_order is not None:
+                    if fid not in fn_order:
+                        fn_order.append(fid)
+                    fn_num = fn_order.index(fid) + 1
+                    r_fn = paragraph.add_run(f"[注{fn_num}]")
+                    r_fn.font.superscript = True
+                    _bind_east_asia_font(r_fn, body_en, body_cn)
+                else:
+                    r_raw = paragraph.add_run(m.group(0))
+                    _bind_east_asia_font(r_raw, body_en, body_cn)
         pos = m.end()
     if pos < len(text):
         r_tail = paragraph.add_run(text[pos:])
@@ -736,24 +857,42 @@ def _add_subfigures_block(
 
 
 def _add_equation_block(doc, expr: str, number: str, *, body_en: str = "Times New Roman") -> None:
-    """使用无边框两列表格实现「居中原生可编辑 OMML 公式 + 右对齐编号」。"""
+    """使用固定净宽无边框两列表格实现「居中原生可编辑 OMML 公式 + 垂直居中右对齐编号」。"""
     from docx.enum.table import WD_TABLE_ALIGNMENT
     from docx.enum.text import WD_ALIGN_PARAGRAPH
-    from docx.shared import Inches, Pt
+    from docx.shared import Pt
+    from lxml import etree
 
     tbl = doc.add_table(rows=1, cols=2)
     tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
+    tbl.autofit = False
+    _set_table_fixed_widths(tbl, [7800, 1272])
     c_eq, c_num = tbl.cell(0, 0), tbl.cell(0, 1)
-    c_eq.width = Inches(5.3)
-    c_num.width = Inches(1.0)
-    for cell in (c_eq, c_num):
-        _set_cell_borders(cell)
-        _set_cell_margins(cell, top=40, bottom=40, left=40, right=40)
+    _set_cell_borders(c_eq)
+    _set_cell_borders(c_num)
+    _set_cell_margins(c_eq, top=40, bottom=40, left=0, right=60)
+    _set_cell_margins(c_num, top=40, bottom=40, left=20, right=0)
+    _set_cell_valign(c_eq, "center")
+    _set_cell_valign(c_num, "center")
+
     p1 = c_eq.paragraphs[0]
     p1.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    p1._p.append(_latex_to_omml_element(expr))
+    p1.paragraph_format.space_before = Pt(0)
+    p1.paragraph_format.space_after = Pt(0)
+    p1.paragraph_format.first_line_indent = Pt(0)
+    omath_el = _latex_to_omml_element(expr)
+    omath_para = etree.Element(f"{{{OMML_NS}}}oMathPara", nsmap={"m": OMML_NS, "w": W_NS})
+    omath_para_pr = etree.SubElement(omath_para, f"{{{OMML_NS}}}oMathParaPr")
+    m_jc = etree.SubElement(omath_para_pr, f"{{{OMML_NS}}}jc")
+    m_jc.set(f"{{{OMML_NS}}}val", "center")
+    omath_para.append(omath_el)
+    p1._p.append(omath_para)
+
     p2 = c_num.paragraphs[0]
     p2.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+    p2.paragraph_format.space_before = Pt(0)
+    p2.paragraph_format.space_after = Pt(0)
+    p2.paragraph_format.first_line_indent = Pt(0)
     r2 = p2.add_run(f"({number})" if not str(number).startswith("(") else str(number))
     r2.font.size = Pt(10.5)
     _bind_east_asia_font(r2, body_en, body_en)
@@ -1326,27 +1465,38 @@ def build_docx(
     def _apply_body_header_footer(target_sec, header_text: str) -> None:
         if header_text:
             hp = target_sec.header.paragraphs[0]
-            hp.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+            hp.alignment = WD_ALIGN_PARAGRAPH.CENTER if formal_thesis else WD_ALIGN_PARAGRAPH.RIGHT
             hr = hp.add_run(header_text[:48])
             hr.font.size = Pt(9)
             hr.font.color.rgb = muted_rgb
             _bind_east_asia_font(hr, body_en, body_cn)
         fp = target_sec.footer.paragraphs[0]
         fp.alignment = WD_ALIGN_PARAGRAPH.CENTER
-        fr1 = fp.add_run("第 ")
-        fr1.font.size = Pt(9)
-        fr1.font.color.rgb = muted_rgb
-        _bind_east_asia_font(fr1, body_en, body_cn)
-        _add_field(fp, "PAGE", font_size_pt=9)
-        fr2 = fp.add_run(" 页 / 共 ")
-        fr2.font.size = Pt(9)
-        fr2.font.color.rgb = muted_rgb
-        _bind_east_asia_font(fr2, body_en, body_cn)
-        _add_field(fp, "NUMPAGES", font_size_pt=9)
-        fr3 = fp.add_run(" 页")
-        fr3.font.size = Pt(9)
-        fr3.font.color.rgb = muted_rgb
-        _bind_east_asia_font(fr3, body_en, body_cn)
+        if formal_thesis:
+            fr_l = fp.add_run("- ")
+            fr_l.font.size = Pt(9)
+            fr_l.font.color.rgb = muted_rgb
+            _bind_east_asia_font(fr_l, body_en, body_cn)
+            _add_field(fp, "PAGE", font_size_pt=9)
+            fr_r = fp.add_run(" -")
+            fr_r.font.size = Pt(9)
+            fr_r.font.color.rgb = muted_rgb
+            _bind_east_asia_font(fr_r, body_en, body_cn)
+        else:
+            fr1 = fp.add_run("第 ")
+            fr1.font.size = Pt(9)
+            fr1.font.color.rgb = muted_rgb
+            _bind_east_asia_font(fr1, body_en, body_cn)
+            _add_field(fp, "PAGE", font_size_pt=9)
+            fr2 = fp.add_run(" 页 / 共 ")
+            fr2.font.size = Pt(9)
+            fr2.font.color.rgb = muted_rgb
+            _bind_east_asia_font(fr2, body_en, body_cn)
+            _add_field(fp, "NUMPAGES", font_size_pt=9)
+            fr3 = fp.add_run(" 页")
+            fr3.font.size = Pt(9)
+            fr3.font.color.rgb = muted_rgb
+            _bind_east_asia_font(fr3, body_en, body_cn)
 
     header_text = spec.get("running_header") or (tmeta.get("header_text") if formal_thesis else "") or spec.get("title", "")
     using_template = template_docx is not None and template_docx.is_file()
@@ -1409,18 +1559,30 @@ def build_docx(
         from docx.enum.table import WD_TABLE_ALIGNMENT
 
         if tmeta.get("classification") or tmeta.get("udc"):
-            cls_p = doc.add_paragraph()
-            cls_p.alignment = WD_ALIGN_PARAGRAPH.LEFT
-            cls_p.paragraph_format.space_after = Pt(18)
-            cls_bits = []
+            cls_tbl = doc.add_table(rows=1, cols=2)
+            cls_tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
+            cls_tbl.autofit = False
+            _set_table_fixed_widths(cls_tbl, [4536, 4536])
+            c_cls, c_udc = cls_tbl.cell(0, 0), cls_tbl.cell(0, 1)
+            for c_top in (c_cls, c_udc):
+                _set_cell_borders(c_top)
+                _set_cell_margins(c_top, top=20, bottom=80, left=0, right=0)
+            p_cls = c_cls.paragraphs[0]
+            p_cls.alignment = WD_ALIGN_PARAGRAPH.LEFT
+            p_cls.paragraph_format.space_after = Pt(0)
             if tmeta.get("classification"):
-                cls_bits.append(f"中图分类号：{tmeta['classification']}")
+                r_cls = p_cls.add_run(f"分类号：{tmeta['classification']}")
+                r_cls.font.size = Pt(10)
+                r_cls.font.color.rgb = muted_rgb
+                _bind_east_asia_font(r_cls, body_en, body_cn)
+            p_udc = c_udc.paragraphs[0]
+            p_udc.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+            p_udc.paragraph_format.space_after = Pt(0)
             if tmeta.get("udc"):
-                cls_bits.append(f"UDC：{tmeta['udc']}")
-            cr_top = cls_p.add_run("    ".join(cls_bits))
-            cr_top.font.size = Pt(10)
-            cr_top.font.color.rgb = muted_rgb
-            _bind_east_asia_font(cr_top, body_en, body_cn)
+                r_udc = p_udc.add_run(f"UDC：{tmeta['udc']}")
+                r_udc.font.size = Pt(10)
+                r_udc.font.color.rgb = muted_rgb
+                _bind_east_asia_font(r_udc, body_en, body_cn)
 
         if tmeta.get("university"):
             up = doc.add_paragraph()
@@ -1471,8 +1633,12 @@ def build_docx(
             sr.font.color.rgb = muted_rgb
             _bind_east_asia_font(sr, body_en, body_cn)
 
-        authors_raw = spec.get("authors")
-        authors_str = "、".join(authors_raw) if isinstance(authors_raw, list) else str(authors_raw or "")
+        authors_raw = spec.get("authors") or spec.get("author")
+        authors_str = (
+            "、".join(str(a).strip() for a in authors_raw if str(a).strip())
+            if isinstance(authors_raw, list)
+            else str(authors_raw or "").strip()
+        )
         school_val = str(tmeta.get("school") or tmeta.get("department") or spec.get("affiliation") or "").strip()
         cover_rows: list[tuple[str, str]] = []
         if authors_str:
@@ -1480,7 +1646,7 @@ def build_docx(
         if tmeta.get("student_id"):
             cover_rows.append(("学　　号：", str(tmeta["student_id"])))
         if school_val:
-            cover_rows.append(("学　　院：", school_val))
+            cover_rows.append(("院　　系：", school_val))
         if tmeta.get("major"):
             cover_rows.append(("专　　业：", str(tmeta["major"])))
         if tmeta.get("advisor"):
@@ -1496,16 +1662,17 @@ def build_docx(
             mtbl = doc.add_table(rows=len(cover_rows), cols=2)
             mtbl.alignment = WD_TABLE_ALIGNMENT.CENTER
             mtbl.autofit = False
+            _set_table_fixed_widths(mtbl, [1800, 5000])
             underline_bdr = {"val": "single", "sz": 6, "color": _hex6(theme["ink"])}
             for r_i, (lbl_txt, val_txt) in enumerate(cover_rows):
                 c0 = mtbl.cell(r_i, 0)
                 c1 = mtbl.cell(r_i, 1)
-                c0.width = Cm(3.4)
-                c1.width = Cm(7.6)
                 _set_cell_borders(c0)
                 _set_cell_borders(c1, bottom=underline_bdr)
-                _set_cell_margins(c0, top=70, bottom=70, left=60, right=60)
-                _set_cell_margins(c1, top=70, bottom=70, left=80, right=80)
+                _set_cell_margins(c0, top=70, bottom=70, left=40, right=40)
+                _set_cell_margins(c1, top=70, bottom=70, left=60, right=60)
+                _set_cell_valign(c0, "center")
+                _set_cell_valign(c1, "center")
                 p0 = c0.paragraphs[0]
                 p0.alignment = WD_ALIGN_PARAGRAPH.RIGHT
                 p0.paragraph_format.space_after = Pt(0)
@@ -1540,7 +1707,7 @@ def build_docx(
             sig1.alignment = WD_ALIGN_PARAGRAPH.RIGHT
             sig1.paragraph_format.space_before = Pt(18)
             sig1.paragraph_format.space_after = Pt(28)
-            sr1 = sig1.add_run("学位论文作者签名：______________　　日期：____年__月__日")
+            sr1 = sig1.add_run("学位论文作者签名：______________　　日期：____ 年 __ 月 __ 日")
             sr1.font.size = Pt(11)
             _bind_east_asia_font(sr1, body_en, body_cn)
 
@@ -1558,12 +1725,20 @@ def build_docx(
             for rr in dp2.runs:
                 _bind_east_asia_font(rr, body_en, body_cn)
 
-            sig2 = doc.add_paragraph()
-            sig2.alignment = WD_ALIGN_PARAGRAPH.RIGHT
-            sig2.paragraph_format.space_before = Pt(18)
-            sr2 = sig2.add_run("作者签名：____________　导师签名：____________　日期：____年__月__日")
-            sr2.font.size = Pt(11)
-            _bind_east_asia_font(sr2, body_en, body_cn)
+            sig2a = doc.add_paragraph()
+            sig2a.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+            sig2a.paragraph_format.space_before = Pt(18)
+            sig2a.paragraph_format.space_after = Pt(8)
+            sr2a = sig2a.add_run("学位论文作者签名：______________　　日期：____ 年 __ 月 __ 日")
+            sr2a.font.size = Pt(11)
+            _bind_east_asia_font(sr2a, body_en, body_cn)
+
+            sig2b = doc.add_paragraph()
+            sig2b.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+            sig2b.paragraph_format.space_before = Pt(4)
+            sr2b = sig2b.add_run("指导教师签名：__________________　　日期：____ 年 __ 月 __ 日")
+            sr2b.font.size = Pt(11)
+            _bind_east_asia_font(sr2b, body_en, body_cn)
     else:
         title_p = doc.add_paragraph()
         title_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
@@ -1584,7 +1759,7 @@ def build_docx(
             sr.font.color.rgb = muted_rgb
             _bind_east_asia_font(sr, body_en, body_cn)
 
-        authors = spec.get("authors")
+        authors = spec.get("authors") or spec.get("author")
         if authors:
             ap = doc.add_paragraph()
             ap.alignment = WD_ALIGN_PARAGRAPH.CENTER
@@ -1720,84 +1895,201 @@ def build_docx(
             if isinstance(_ref, dict) and _ref.get("key"):
                 cite_map[str(_ref["key"]).strip()] = _c_idx
 
-    # 中文摘要与关键词
-    if spec.get("abstract"):
-        ab = doc.add_paragraph()
-        ab.paragraph_format.left_indent = Cm(0.6)
-        ab.paragraph_format.right_indent = Cm(0.6)
-        ab.paragraph_format.space_after = Pt(6)
-        ab_lbl = ab.add_run("摘要：")
-        ab_lbl.bold = True
-        ab_lbl.font.color.rgb = accent_rgb
-        _bind_east_asia_font(ab_lbl, body_en, heading_cn)
-        _append_rich_runs(
-            ab,
-            str(spec["abstract"]),
-            body_en=body_en,
-            body_cn=body_cn,
-            cite_map=cite_map,
-            bib_result=bib_result,
-            cite_superscript=cite_superscript,
-            xref_map=xref_map,
-            footnotes=footnotes_map,
-            fn_order=fn_order,
-        )
+    # 中文摘要与关键词 / 英文摘要与关键词 / 目录
+    has_cn_abs = bool(spec.get("abstract") or spec.get("keywords"))
+    has_en_abs = bool(spec.get("abstract_en") or spec.get("keywords_en"))
 
-    if spec.get("keywords"):
-        kp = doc.add_paragraph()
-        kp.paragraph_format.left_indent = Cm(0.6)
-        kp.paragraph_format.right_indent = Cm(0.6)
-        kp.paragraph_format.space_after = Pt(12)
-        kl = kp.add_run("关键词：")
-        kl.bold = True
-        kl.font.color.rgb = accent_rgb
-        _bind_east_asia_font(kl, body_en, heading_cn)
-        kw_str = "；".join(spec["keywords"]) if isinstance(spec["keywords"], list) else str(spec["keywords"])
-        kt = kp.add_run(kw_str)
-        _bind_east_asia_font(kt, body_en, body_cn)
+    if formal_thesis:
+        if has_cn_abs:
+            abs_h = _add_styled_heading("摘  要", level=1)
+            abs_h.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            if spec.get("abstract"):
+                for abs_line in [ln.strip() for ln in str(spec["abstract"]).splitlines() if ln.strip()]:
+                    ab = _add_body_paragraph()
+                    ab.paragraph_format.first_line_indent = Pt(24)
+                    ab.paragraph_format.space_after = Pt(6)
+                    _append_rich_runs(
+                        ab,
+                        abs_line,
+                        body_en=body_en,
+                        body_cn=body_cn,
+                        cite_map=cite_map,
+                        bib_result=bib_result,
+                        cite_superscript=cite_superscript,
+                        xref_map=xref_map,
+                        footnotes=footnotes_map,
+                        fn_order=fn_order,
+                    )
+            if spec.get("keywords"):
+                kp = _add_body_paragraph()
+                kp.paragraph_format.space_before = Pt(8)
+                kp.paragraph_format.space_after = Pt(12)
+                kl = kp.add_run("关键词：")
+                kl.bold = True
+                kl.font.color.rgb = ink_rgb
+                _bind_east_asia_font(kl, body_en, heading_cn)
+                kw_str = "；".join(spec["keywords"]) if isinstance(spec["keywords"], list) else str(spec["keywords"])
+                kt = kp.add_run(kw_str)
+                _bind_east_asia_font(kt, body_en, body_cn)
 
-    # 英文摘要与关键词（cn-thesis 或显式提供 abstract_en/keywords_en）
-    if spec.get("abstract_en"):
-        ab_en = doc.add_paragraph()
-        ab_en.paragraph_format.left_indent = Cm(0.6)
-        ab_en.paragraph_format.right_indent = Cm(0.6)
-        ab_en.paragraph_format.space_after = Pt(6)
-        ab_en_lbl = ab_en.add_run("Abstract: ")
-        ab_en_lbl.bold = True
-        ab_en_lbl.font.color.rgb = accent_rgb
-        _bind_east_asia_font(ab_en_lbl, body_en, heading_cn)
-        _append_rich_runs(
-            ab_en,
-            str(spec["abstract_en"]),
-            body_en=body_en,
-            body_cn=body_cn,
-            cite_map=cite_map,
-            bib_result=bib_result,
-            cite_superscript=cite_superscript,
-            xref_map=xref_map,
-            footnotes=footnotes_map,
-            fn_order=fn_order,
-        )
+        if has_en_abs:
+            abs_en_h = _add_styled_heading("Abstract", level=1)
+            abs_en_h.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            if has_cn_abs:
+                abs_en_h.paragraph_format.page_break_before = True
+            if spec.get("abstract_en"):
+                for abs_en_line in [ln.strip() for ln in str(spec["abstract_en"]).splitlines() if ln.strip()]:
+                    ab_en = _add_body_paragraph()
+                    ab_en.paragraph_format.first_line_indent = Pt(24)
+                    ab_en.paragraph_format.space_after = Pt(6)
+                    _append_rich_runs(
+                        ab_en,
+                        abs_en_line,
+                        body_en=body_en,
+                        body_cn=body_cn,
+                        cite_map=cite_map,
+                        bib_result=bib_result,
+                        cite_superscript=cite_superscript,
+                        xref_map=xref_map,
+                        footnotes=footnotes_map,
+                        fn_order=fn_order,
+                    )
+            if spec.get("keywords_en"):
+                kp_en = _add_body_paragraph()
+                kp_en.paragraph_format.space_before = Pt(8)
+                kp_en.paragraph_format.space_after = Pt(12)
+                kl_en = kp_en.add_run("Keywords: ")
+                kl_en.bold = True
+                kl_en.font.color.rgb = ink_rgb
+                _bind_east_asia_font(kl_en, body_en, heading_cn)
+                kw_en_str = "; ".join(spec["keywords_en"]) if isinstance(spec["keywords_en"], list) else str(spec["keywords_en"])
+                kt_en = kp_en.add_run(kw_en_str)
+                _bind_east_asia_font(kt_en, body_en, body_cn)
+    else:
+        if spec.get("abstract"):
+            ab = doc.add_paragraph()
+            ab.paragraph_format.left_indent = Cm(0.6)
+            ab.paragraph_format.right_indent = Cm(0.6)
+            ab.paragraph_format.space_after = Pt(6)
+            ab_lbl = ab.add_run("摘要：")
+            ab_lbl.bold = True
+            ab_lbl.font.color.rgb = accent_rgb
+            _bind_east_asia_font(ab_lbl, body_en, heading_cn)
+            _append_rich_runs(
+                ab,
+                str(spec["abstract"]),
+                body_en=body_en,
+                body_cn=body_cn,
+                cite_map=cite_map,
+                bib_result=bib_result,
+                cite_superscript=cite_superscript,
+                xref_map=xref_map,
+                footnotes=footnotes_map,
+                fn_order=fn_order,
+            )
 
-    if spec.get("keywords_en"):
-        kp_en = doc.add_paragraph()
-        kp_en.paragraph_format.left_indent = Cm(0.6)
-        kp_en.paragraph_format.right_indent = Cm(0.6)
-        kp_en.paragraph_format.space_after = Pt(12)
-        kl_en = kp_en.add_run("Keywords: ")
-        kl_en.bold = True
-        kl_en.font.color.rgb = accent_rgb
-        _bind_east_asia_font(kl_en, body_en, heading_cn)
-        kw_en_str = "; ".join(spec["keywords_en"]) if isinstance(spec["keywords_en"], list) else str(spec["keywords_en"])
-        kt_en = kp_en.add_run(kw_en_str)
-        _bind_east_asia_font(kt_en, body_en, body_cn)
+        if spec.get("keywords"):
+            kp = doc.add_paragraph()
+            kp.paragraph_format.left_indent = Cm(0.6)
+            kp.paragraph_format.right_indent = Cm(0.6)
+            kp.paragraph_format.space_after = Pt(12)
+            kl = kp.add_run("关键词：")
+            kl.bold = True
+            kl.font.color.rgb = accent_rgb
+            _bind_east_asia_font(kl, body_en, heading_cn)
+            kw_str = "；".join(spec["keywords"]) if isinstance(spec["keywords"], list) else str(spec["keywords"])
+            kt = kp.add_run(kw_str)
+            _bind_east_asia_font(kt, body_en, body_cn)
+
+        if spec.get("abstract_en"):
+            ab_en = doc.add_paragraph()
+            ab_en.paragraph_format.left_indent = Cm(0.6)
+            ab_en.paragraph_format.right_indent = Cm(0.6)
+            ab_en.paragraph_format.space_after = Pt(6)
+            ab_en_lbl = ab_en.add_run("Abstract: ")
+            ab_en_lbl.bold = True
+            ab_en_lbl.font.color.rgb = accent_rgb
+            _bind_east_asia_font(ab_en_lbl, body_en, heading_cn)
+            _append_rich_runs(
+                ab_en,
+                str(spec["abstract_en"]),
+                body_en=body_en,
+                body_cn=body_cn,
+                cite_map=cite_map,
+                bib_result=bib_result,
+                cite_superscript=cite_superscript,
+                xref_map=xref_map,
+                footnotes=footnotes_map,
+                fn_order=fn_order,
+            )
+
+        if spec.get("keywords_en"):
+            kp_en = doc.add_paragraph()
+            kp_en.paragraph_format.left_indent = Cm(0.6)
+            kp_en.paragraph_format.right_indent = Cm(0.6)
+            kp_en.paragraph_format.space_after = Pt(12)
+            kl_en = kp_en.add_run("Keywords: ")
+            kl_en.bold = True
+            kl_en.font.color.rgb = accent_rgb
+            _bind_east_asia_font(kl_en, body_en, heading_cn)
+            kw_en_str = "; ".join(spec["keywords_en"]) if isinstance(spec["keywords_en"], list) else str(spec["keywords_en"])
+            kt_en = kp_en.add_run(kw_en_str)
+            _bind_east_asia_font(kt_en, body_en, body_cn)
 
     if is_cn_thesis:
         if spec.get("toc", True):
-            toc_h = _add_styled_heading("目录", level=1)
+            toc_h = _add_styled_heading("目  录" if formal_thesis else "目录", level=1)
             toc_h.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            if formal_thesis and (has_cn_abs or has_en_abs):
+                toc_h.paragraph_format.page_break_before = True
             toc_p = doc.add_paragraph()
             _add_field(toc_p, 'TOC \\o "1-3" \\h \\z \\u', font_size_pt=10.5)
+            if formal_thesis:
+                # 静态预填可读目录条目，确保在 LibreOffice 无头转换或未更新域时绝不出现空目录孤标题
+                toc_ch = 0
+                for _tsec in spec.get("sections", []):
+                    if not isinstance(_tsec, dict) or not _tsec.get("heading"):
+                        continue
+                    toc_ch += 1
+                    ch_title = thesis_presets.format_chapter_heading(
+                        toc_ch, str(_tsec["heading"]), tmeta["chapter_style"]
+                    )
+                    tp1 = doc.add_paragraph()
+                    tp1.paragraph_format.space_before = Pt(3)
+                    tp1.paragraph_format.space_after = Pt(2)
+                    tp1.paragraph_format.line_spacing = 1.3
+                    tr1 = tp1.add_run(ch_title)
+                    tr1.bold = True
+                    tr1.font.size = Pt(11)
+                    _bind_east_asia_font(tr1, body_en, heading_cn)
+                    for _tsub in _tsec.get("subsections", []):
+                        if isinstance(_tsub, dict) and _tsub.get("heading"):
+                            tp2 = doc.add_paragraph()
+                            tp2.paragraph_format.left_indent = Cm(0.75)
+                            tp2.paragraph_format.space_before = Pt(1)
+                            tp2.paragraph_format.space_after = Pt(1)
+                            tp2.paragraph_format.line_spacing = 1.25
+                            tr2 = tp2.add_run(str(_tsub["heading"]))
+                            tr2.font.size = Pt(10.5)
+                            _bind_east_asia_font(tr2, body_en, body_cn)
+                if refs_raw:
+                    tp_ref = doc.add_paragraph()
+                    tp_ref.paragraph_format.space_before = Pt(3)
+                    tp_ref.paragraph_format.space_after = Pt(2)
+                    tp_ref.paragraph_format.line_spacing = 1.3
+                    tr_ref = tp_ref.add_run("参考文献")
+                    tr_ref.bold = True
+                    tr_ref.font.size = Pt(11)
+                    _bind_east_asia_font(tr_ref, body_en, heading_cn)
+                if tmeta.get("acknowledgements"):
+                    tp_ack = doc.add_paragraph()
+                    tp_ack.paragraph_format.space_before = Pt(3)
+                    tp_ack.paragraph_format.space_after = Pt(2)
+                    tp_ack.paragraph_format.line_spacing = 1.3
+                    tr_ack = tp_ack.add_run("致谢")
+                    tr_ack.bold = True
+                    tr_ack.font.size = Pt(11)
+                    _bind_east_asia_font(tr_ack, body_en, heading_cn)
         # 正文节：重置阿拉伯页码并保留正文页眉与页脚页码
         body_sec = doc.add_section(WD_SECTION.NEW_PAGE)
         if not using_template:
@@ -1873,7 +2165,7 @@ def build_docx(
                     hp.alignment = WD_ALIGN_PARAGRAPH.CENTER
                 if tmeta.get("chapter_page_break") and chapter_idx > 1:
                     hp.paragraph_format.page_break_before = True
-        for para_text in sec_obj.get("paragraphs", []):
+        def _emit_paragraph(para_text: Any) -> None:
             p = _add_body_paragraph()
             if is_cn_academic:
                 p.paragraph_format.first_line_indent = Pt(24 if formal_thesis else 21)
@@ -1889,37 +2181,42 @@ def build_docx(
                 footnotes=footnotes_map,
                 fn_order=fn_order,
             )
-        for b_idx, bullet in enumerate(sec_obj.get("bullets", []), start=1):
-            bp = _add_list_paragraph(doc, ordered=False, index=b_idx, body_en=body_en, body_cn=body_cn)
-            _append_rich_runs(
-                bp,
-                str(bullet),
-                body_en=body_en,
-                body_cn=body_cn,
-                cite_map=cite_map,
-                bib_result=bib_result,
-                cite_superscript=cite_superscript,
-                xref_map=xref_map,
-                footnotes=footnotes_map,
-                fn_order=fn_order,
-            )
-        for ob_idx, obullet in enumerate(sec_obj.get("ordered_bullets", []), start=1):
-            obp = _add_list_paragraph(doc, ordered=True, index=ob_idx, body_en=body_en, body_cn=body_cn)
-            _append_rich_runs(
-                obp,
-                str(obullet),
-                body_en=body_en,
-                body_cn=body_cn,
-                cite_map=cite_map,
-                bib_result=bib_result,
-                cite_superscript=cite_superscript,
-                xref_map=xref_map,
-                footnotes=footnotes_map,
-                fn_order=fn_order,
-            )
-        for co in sec_obj.get("callouts", []):
+
+        def _emit_bullets(items: list[Any]) -> None:
+            for b_idx, bullet in enumerate(items, start=1):
+                bp = _add_list_paragraph(doc, ordered=False, index=b_idx, body_en=body_en, body_cn=body_cn)
+                _append_rich_runs(
+                    bp,
+                    str(bullet),
+                    body_en=body_en,
+                    body_cn=body_cn,
+                    cite_map=cite_map,
+                    bib_result=bib_result,
+                    cite_superscript=cite_superscript,
+                    xref_map=xref_map,
+                    footnotes=footnotes_map,
+                    fn_order=fn_order,
+                )
+
+        def _emit_ordered_bullets(items: list[Any]) -> None:
+            for ob_idx, obullet in enumerate(items, start=1):
+                obp = _add_list_paragraph(doc, ordered=True, index=ob_idx, body_en=body_en, body_cn=body_cn)
+                _append_rich_runs(
+                    obp,
+                    str(obullet),
+                    body_en=body_en,
+                    body_cn=body_cn,
+                    cite_map=cite_map,
+                    bib_result=bib_result,
+                    cite_superscript=cite_superscript,
+                    xref_map=xref_map,
+                    footnotes=footnotes_map,
+                    fn_order=fn_order,
+                )
+
+        def _emit_callout(co: Any) -> None:
             if not isinstance(co, dict):
-                continue
+                return
             ckind = str(co.get("kind", "note")).strip().lower()
             if ckind not in callout_counts:
                 ckind = "note"
@@ -1944,7 +2241,8 @@ def build_docx(
                 footnotes=footnotes_map,
                 fn_order=fn_order,
             )
-        for cb in sec_obj.get("code_blocks", []):
+
+        def _emit_code_block(cb: Any) -> None:
             code_str = cb.get("code", "") if isinstance(cb, dict) else str(cb)
             lang = str(cb.get("lang") or cb.get("language") or "") if isinstance(cb, dict) else ""
             cap = cb.get("caption", "") if isinstance(cb, dict) else ""
@@ -1960,7 +2258,9 @@ def build_docx(
                 muted_hex=theme["semantic"]["text_secondary"],
                 body_cn=body_cn,
             )
-        for eq in sec_obj.get("equations", []):
+
+        def _emit_equation(eq: Any) -> None:
+            nonlocal eq_count, total_eq_count
             eq_count += 1
             total_eq_count += 1
             expr = eq["expr"] if isinstance(eq, dict) else str(eq)
@@ -1969,7 +2269,9 @@ def build_docx(
             else:
                 num = eq.get("number", str(eq_count)) if isinstance(eq, dict) else str(eq_count)
             _add_equation_block(doc, expr, num, body_en=body_en)
-        for tbl in sec_obj.get("tables", []):
+
+        def _emit_table(tbl: Any) -> None:
+            nonlocal tbl_count, total_tbl_count
             tbl_count += 1
             total_tbl_count += 1
             tbl_lbl = thesis_presets.format_numbered_label(
@@ -1989,14 +2291,16 @@ def build_docx(
                 note=tbl.get("note"),
                 muted_hex=theme["semantic"]["text_secondary"],
             )
-        for fig in sec_obj.get("figures", []):
+
+        def _emit_figure(fig: Any) -> None:
+            nonlocal fig_count, total_fig_count
             if not isinstance(fig, dict):
-                continue
+                return
             subfigs = fig.get("subfigures") or []
             if subfigs:
                 valid_subfigs = [sf for sf in subfigs if isinstance(sf, dict) and sf.get("path")]
                 if not valid_subfigs:
-                    continue
+                    return
                 fig_count += 1
                 total_fig_count += 1
                 fig_lbl = thesis_presets.format_numbered_label(
@@ -2018,7 +2322,7 @@ def build_docx(
             else:
                 raw_path = fig.get("path")
                 if not raw_path:
-                    continue
+                    return
                 fig_count += 1
                 total_fig_count += 1
                 fig_lbl = thesis_presets.format_numbered_label(
@@ -2044,6 +2348,115 @@ def build_docx(
                 cr.font.size = Pt(9.5)
                 cr.font.color.rgb = muted_rgb
                 _bind_east_asia_font(cr, body_en, body_cn)
+
+        blocks = sec_obj.get("blocks")
+        if isinstance(blocks, list) and blocks:
+            paras = sec_obj.get("paragraphs", [])
+            bullets = sec_obj.get("bullets", [])
+            obullets = sec_obj.get("ordered_bullets", [])
+            callouts = sec_obj.get("callouts", [])
+            code_blocks = sec_obj.get("code_blocks", [])
+            equations = sec_obj.get("equations", [])
+            tables = sec_obj.get("tables", [])
+            figures = sec_obj.get("figures", [])
+
+            used_para: set[int] = set()
+            used_bullets: set[int] = set()
+            used_obullets: set[int] = set()
+            used_callouts: set[int] = set()
+            used_code: set[int] = set()
+            used_eq: set[int] = set()
+            used_tbl: set[int] = set()
+            used_fig: set[int] = set()
+
+            single_dispatch = {
+                "paragraph": (paras, used_para, _emit_paragraph),
+                "callout": (callouts, used_callouts, _emit_callout),
+                "code": (code_blocks, used_code, _emit_code_block),
+                "equation": (equations, used_eq, _emit_equation),
+                "table": (tables, used_tbl, _emit_table),
+                "figure": (figures, used_fig, _emit_figure),
+            }
+
+            for blk in blocks:
+                if not isinstance(blk, dict):
+                    continue
+                btype = str(blk.get("type") or "").strip().lower()
+                if btype in single_dispatch:
+                    arr, used_set, fn = single_dispatch[btype]
+                    bidx = blk.get("index")
+                    if isinstance(bidx, int) and 0 <= bidx < len(arr) and bidx not in used_set:
+                        used_set.add(bidx)
+                        fn(arr[bidx])
+                elif btype == "bullets":
+                    if "start" in blk and "end" in blk:
+                        s_i = max(0, int(blk["start"]))
+                        e_i = min(len(bullets), int(blk["end"]))
+                        chunk = [bullets[k] for k in range(s_i, e_i) if k not in used_bullets]
+                        used_bullets.update(range(s_i, e_i))
+                        if chunk:
+                            _emit_bullets(chunk)
+                    elif isinstance(blk.get("index"), int):
+                        bidx = blk["index"]
+                        if 0 <= bidx < len(bullets) and bidx not in used_bullets:
+                            used_bullets.add(bidx)
+                            _emit_bullets([bullets[bidx]])
+                elif btype == "ordered_bullets":
+                    if "start" in blk and "end" in blk:
+                        s_i = max(0, int(blk["start"]))
+                        e_i = min(len(obullets), int(blk["end"]))
+                        chunk = [obullets[k] for k in range(s_i, e_i) if k not in used_obullets]
+                        used_obullets.update(range(s_i, e_i))
+                        if chunk:
+                            _emit_ordered_bullets(chunk)
+                    elif isinstance(blk.get("index"), int):
+                        bidx = blk["index"]
+                        if 0 <= bidx < len(obullets) and bidx not in used_obullets:
+                            used_obullets.add(bidx)
+                            _emit_ordered_bullets([obullets[bidx]])
+
+            # 兜底渲染未在 blocks 中声明的附加元素，防止外部手改 JSON 时漏渲染
+            for idx_p, para in enumerate(paras):
+                if idx_p not in used_para:
+                    _emit_paragraph(para)
+            rem_bullets = [b for idx_b, b in enumerate(bullets) if idx_b not in used_bullets]
+            if rem_bullets:
+                _emit_bullets(rem_bullets)
+            rem_obullets = [ob for idx_ob, ob in enumerate(obullets) if idx_ob not in used_obullets]
+            if rem_obullets:
+                _emit_ordered_bullets(rem_obullets)
+            for idx_co, co in enumerate(callouts):
+                if idx_co not in used_callouts:
+                    _emit_callout(co)
+            for idx_cb, cb in enumerate(code_blocks):
+                if idx_cb not in used_code:
+                    _emit_code_block(cb)
+            for idx_eq, eq in enumerate(equations):
+                if idx_eq not in used_eq:
+                    _emit_equation(eq)
+            for idx_t, tbl in enumerate(tables):
+                if idx_t not in used_tbl:
+                    _emit_table(tbl)
+            for idx_f, fig in enumerate(figures):
+                if idx_f not in used_fig:
+                    _emit_figure(fig)
+        else:
+            for para_text in sec_obj.get("paragraphs", []):
+                _emit_paragraph(para_text)
+            if sec_obj.get("bullets"):
+                _emit_bullets(sec_obj["bullets"])
+            if sec_obj.get("ordered_bullets"):
+                _emit_ordered_bullets(sec_obj["ordered_bullets"])
+            for co in sec_obj.get("callouts", []):
+                _emit_callout(co)
+            for cb in sec_obj.get("code_blocks", []):
+                _emit_code_block(cb)
+            for eq in sec_obj.get("equations", []):
+                _emit_equation(eq)
+            for tbl in sec_obj.get("tables", []):
+                _emit_table(tbl)
+            for fig in sec_obj.get("figures", []):
+                _emit_figure(fig)
         for sub in sec_obj.get("subsections", []):
             _render_section(sub, level + 1)
 
@@ -2051,16 +2464,35 @@ def build_docx(
         _render_section(section, level=1)
 
     if fn_order:
-        _add_styled_heading("注释", level=1)
+        compact_fn = len(fn_order) <= 3
+        fn_h = _add_styled_heading("注释", level=2 if (formal_thesis and compact_fn) else 1)
+        if formal_thesis:
+            if compact_fn:
+                fn_h.alignment = WD_ALIGN_PARAGRAPH.LEFT
+                fn_h.paragraph_format.page_break_before = False
+                fn_h.paragraph_format.space_before = Pt(12)
+                fn_h.paragraph_format.space_after = Pt(4)
+                for r_fn_h in fn_h.runs:
+                    r_fn_h.font.size = Pt(11)
+                    r_fn_h.bold = True
+                    _bind_east_asia_font(r_fn_h, body_en, heading_cn)
+            else:
+                fn_h.alignment = WD_ALIGN_PARAGRAPH.CENTER
+                fn_h.paragraph_format.page_break_before = True
+        elif compact_fn:
+            fn_h.paragraph_format.page_break_before = False
         for idx, fid in enumerate(fn_order, start=1):
             fp_fn = doc.add_paragraph()
             fp_fn.paragraph_format.left_indent = Cm(0.75)
             fp_fn.paragraph_format.first_line_indent = Cm(-0.75)
             fp_fn.paragraph_format.line_spacing = 1.25
             fp_fn.paragraph_format.space_after = Pt(3)
-            r_lbl = fp_fn.add_run(f"[注{idx}] ")
+            r_lbl = fp_fn.add_run(f"[注{idx}]")
             r_lbl.font.size = Pt(9.5)
             _bind_east_asia_font(r_lbl, body_en, body_cn)
+            r_sp = fp_fn.add_run(" ")
+            r_sp.font.size = Pt(9.5)
+            _bind_east_asia_font(r_sp, body_en, body_cn)
             _append_rich_runs(
                 fp_fn,
                 str(footnotes_map[fid]),

@@ -19,7 +19,16 @@ DATA_DIR = SCRIPT_DIR.parent / "data" / "brand"
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from palette import CURATED_PALETTES, build_poster_palette, resolve_theme
+from palette import (
+    CURATED_PALETTES,
+    _parse_hex,
+    build_poster_palette,
+    contrast_ratio,
+    hex_to_oklch,
+    nudge_away_from_tailwind,
+    oklch_to_hex,
+    resolve_theme,
+)
 from qr_svg import generate_qr_svg
 
 DOMAIN_CONFIG: dict[str, dict[str, Any]] = {
@@ -244,6 +253,34 @@ def _extract_monogram(brand: str) -> str:
     return cleaned[:2].upper() if len(cleaned) >= 2 else cleaned[0].upper()
 
 
+def _pick_badge_colors(fill_hex: str, min_ratio: float = 4.6) -> tuple[str, str]:
+    """为徽章底色自动择优选择亮米白 #FAF8F4 或深墨色 #141210；深暖强调色优先亮米白并沿 OKLCH 微调底色明度以确保对比度 >= min_ratio。"""
+    cand_fill = nudge_away_from_tailwind(fill_hex)
+    dark_fg = "#141210"
+    light_fg = "#FAF8F4"
+    cr_dark = contrast_ratio(_parse_hex(dark_fg), _parse_hex(cand_fill))
+    cr_light = contrast_ratio(_parse_hex(light_fg), _parse_hex(cand_fill))
+    L, C, h = hex_to_oklch(cand_fill)
+
+    if cr_light >= min_ratio:
+        return cand_fill, light_fg
+    # 深暖/中高饱和强调色（如 #D2613F）在小尺寸徽标上亮米白远比深墨字锐利，优先沿 OKLCH 微调底色明度使米白字达到 >= min_ratio
+    if cr_light >= 3.2 and L <= 0.68:
+        best_fg = light_fg
+    else:
+        best_fg = dark_fg if cr_dark >= cr_light else light_fg
+        if contrast_ratio(_parse_hex(best_fg), _parse_hex(cand_fill)) >= min_ratio:
+            return cand_fill, best_fg
+
+    step = 0.02 if best_fg == dark_fg else -0.02
+    for _ in range(28):
+        L = max(0.08, min(0.92, L + step))
+        trial = nudge_away_from_tailwind(oklch_to_hex(L, C, h))
+        if contrast_ratio(_parse_hex(best_fg), _parse_hex(trial)) >= min_ratio:
+            return trial, best_fg
+    return cand_fill, best_fg
+
+
 def generate_brand_svg(
     brand: str,
     out_svg: Path,
@@ -252,21 +289,27 @@ def generate_brand_svg(
     palette_name: str = "warm-editorial",
     icon_only: bool = False,
     subtitle: str = "",
+    transparent_bg: bool = False,
+    theme: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """零外部 API 依赖，基于 OKLCH 策展色板生成 5 种精致可编辑几何原语品牌 SVG（支持纯图标与字标横排）。"""
+    """零外部 API 依赖，基于 OKLCH 策展色板生成 5 种精致可编辑几何原语品牌 SVG（支持纯图标、字标横排与透明底）。"""
     style_key = style.strip().lower()
     if style_key not in SVG_STYLES:
         raise ValueError(f"未知品牌 SVG 样式 {style!r}，可选：{', '.join(SVG_STYLES)}")
-    theme = resolve_theme(palette_name=palette_name) or build_poster_palette()
+    resolved_theme = theme or resolve_theme(palette_name=palette_name) or build_poster_palette()
 
-    bg = theme["bg"]
-    ink = theme["ink"]
-    muted = theme["semantic"]["text_secondary"]
-    accent = theme["accent"]
-    accent_dark = theme["accent_scale"]["700"]
-    accent_soft = theme["accent_scale"]["100"]
-    border = theme["semantic"]["border_subtle"]
-    on_accent = "#FFFFFF"
+    bg = resolved_theme["bg"]
+    ink = resolved_theme["ink"]
+    muted = resolved_theme["semantic"]["text_secondary"]
+    accent = resolved_theme["accent"]
+    accent_dark = resolved_theme["accent_scale"]["700"]
+    accent_soft = resolved_theme["accent_scale"]["100"]
+    border = resolved_theme["semantic"]["border_subtle"]
+    badge_fill, on_accent = _pick_badge_colors(accent, min_ratio=4.6)
+    badge_ring = accent_dark if on_accent == "#141210" else accent_soft
+    mono_fg = accent_dark
+    if contrast_ratio(_parse_hex(mono_fg), _parse_hex(accent_soft)) < 4.6:
+        _, mono_fg = _pick_badge_colors(accent_soft, min_ratio=4.6)
 
     esc_brand = html.escape(brand.strip() or "Brand")
     esc_sub = html.escape(subtitle.strip()) if subtitle.strip() else ""
@@ -278,8 +321,8 @@ def generate_brand_svg(
 
     if style_key == "hexagon":
         mark = (
-            f'<polygon points="60,12 102,36 102,84 60,108 18,84 18,36" fill="{accent}"/>'
-            f'<polygon points="60,21 94,40.5 94,79.5 60,99 26,79.5 26,40.5" fill="none" stroke="{accent_soft}" stroke-width="2"/>'
+            f'<polygon points="60,12 102,36 102,84 60,108 18,84 18,36" fill="{badge_fill}"/>'
+            f'<polygon points="60,21 94,40.5 94,79.5 60,99 26,79.5 26,40.5" fill="none" stroke="{badge_ring}" stroke-width="2"/>'
             f'<text x="60" y="62" text-anchor="middle" dominant-baseline="central" font-family="{font_stack}" font-size="{mono_size}" font-weight="700" fill="{on_accent}">{mono}</text>'
         )
     elif style_key == "monogram":
@@ -287,28 +330,28 @@ def generate_brand_svg(
             f'<rect x="14" y="14" width="92" height="92" rx="22" fill="{accent_soft}" stroke="{accent}" stroke-width="3"/>'
             f'<line x1="28" y1="92" x2="92" y2="28" stroke="{border}" stroke-width="2"/>'
             f'<circle cx="90" cy="30" r="5" fill="{accent}"/>'
-            f'<text x="60" y="62" text-anchor="middle" dominant-baseline="central" font-family="{font_stack}" font-size="{mono_size + 2}" font-weight="700" fill="{accent_dark}">{mono}</text>'
+            f'<text x="60" y="62" text-anchor="middle" dominant-baseline="central" font-family="{font_stack}" font-size="{mono_size + 2}" font-weight="700" fill="{mono_fg}">{mono}</text>'
         )
     elif style_key == "circle-badge":
         mark = (
-            f'<circle cx="60" cy="60" r="48" fill="{accent}"/>'
-            f'<circle cx="60" cy="60" r="39" fill="none" stroke="{accent_soft}" stroke-width="2" stroke-dasharray="4 3"/>'
-            f'<line x1="28" y1="60" x2="36" y2="60" stroke="{accent_soft}" stroke-width="2" stroke-linecap="round"/>'
-            f'<line x1="84" y1="60" x2="92" y2="60" stroke="{accent_soft}" stroke-width="2" stroke-linecap="round"/>'
+            f'<circle cx="60" cy="60" r="48" fill="{badge_fill}"/>'
+            f'<circle cx="60" cy="60" r="39" fill="none" stroke="{badge_ring}" stroke-width="2" stroke-dasharray="4 3"/>'
+            f'<line x1="28" y1="60" x2="36" y2="60" stroke="{badge_ring}" stroke-width="2" stroke-linecap="round"/>'
+            f'<line x1="84" y1="60" x2="92" y2="60" stroke="{badge_ring}" stroke-width="2" stroke-linecap="round"/>'
             f'<text x="60" y="62" text-anchor="middle" dominant-baseline="central" font-family="{font_stack}" font-size="{mono_size}" font-weight="700" fill="{on_accent}">{mono}</text>'
         )
     elif style_key == "minimal-grid":
         mark = (
-            f'<rect x="16" y="16" width="40" height="40" rx="9" fill="{accent}"/>'
+            f'<rect x="16" y="16" width="40" height="40" rx="9" fill="{badge_fill}"/>'
             f'<rect x="64" y="16" width="40" height="40" rx="9" fill="{accent_soft}" stroke="{accent}" stroke-width="2"/>'
             f'<rect x="16" y="64" width="40" height="40" rx="9" fill="{accent_dark}"/>'
             f'<circle cx="84" cy="84" r="20" fill="{ink}"/>'
-            f'<text x="36" y="37" text-anchor="middle" dominant-baseline="central" font-family="{font_stack}" font-size="18" font-weight="700" fill="{on_accent}">{mono_first}</text>'
+            f'<text x="36" y="36.5" text-anchor="middle" dominant-baseline="central" font-family="{font_stack}" font-size="24" font-weight="700" fill="{on_accent}">{mono_first}</text>'
         )
     else:  # diamond
         mark = (
             f'<polygon points="60,10 110,60 60,110 10,60" fill="{accent_dark}"/>'
-            f'<polygon points="60,20 100,60 60,100 20,60" fill="{accent}" stroke="{accent_soft}" stroke-width="2"/>'
+            f'<polygon points="60,20 100,60 60,100 20,60" fill="{badge_fill}" stroke="{badge_ring}" stroke-width="2"/>'
             f'<text x="60" y="62" text-anchor="middle" dominant-baseline="central" font-family="{font_stack}" font-size="{mono_size}" font-weight="700" fill="{on_accent}">{mono}</text>'
         )
 
@@ -318,7 +361,7 @@ def generate_brand_svg(
         bg_rect = ""
     else:
         width, height, view_box = 420, 120, "0 0 420 120"
-        bg_rect = f'<rect x="0" y="0" width="420" height="120" rx="16" fill="{bg}"/>'
+        bg_rect = "" if transparent_bg else f'<rect x="0" y="0" width="420" height="120" rx="16" fill="{bg}"/>'
         if esc_sub:
             wordmark = (
                 f'<g id="brand-wordmark">'
@@ -389,6 +432,7 @@ def main(argv: list[str] | None = None) -> int:
     p_svg.add_argument("--style", choices=SVG_STYLES, default="hexagon")
     p_svg.add_argument("--palette", default="warm-editorial")
     p_svg.add_argument("--icon-only", action="store_true", help="仅输出 1:1 图标徽标")
+    p_svg.add_argument("--transparent-bg", action="store_true", help="输出透明底 SVG，避免嵌入海报时出现双层套盒")
     p_svg.add_argument("--subtitle", default="", help="可选副标题/标语")
 
     p_qr = sub.add_parser("generate-qr", help="零外部依赖生成 ISO/IEC 18004 矢量 QR Code SVG")
@@ -422,6 +466,7 @@ def main(argv: list[str] | None = None) -> int:
             palette_name=args.palette,
             icon_only=args.icon_only,
             subtitle=args.subtitle,
+            transparent_bg=args.transparent_bg,
         )
         print(json.dumps(res, ensure_ascii=False, indent=2))
     elif args.cmd == "generate-qr":

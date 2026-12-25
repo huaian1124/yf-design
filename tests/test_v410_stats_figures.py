@@ -416,6 +416,186 @@ class StatsEngineAndFiguresTests(unittest.TestCase):
                 p = Path(out_res["outputs"]["png"])
                 self.assertTrue(p.is_file() and p.stat().st_size > 1000)
 
+    def test_8_v411_diagram_normalized_and_absolute_coords(self) -> None:
+        """回归验证：diagram 归一化 [0, 1] 与绝对 (0..10, 0..6) 坐标均不重叠且中心间距合理。"""
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            norm_spec = {
+                "type": "diagram",
+                "title": "归一化坐标架构图",
+                "nodes": [
+                    {"id": "n1", "label": "数据采集", "x": 0.05, "y": 0.35, "w": 0.22, "h": 0.28, "accent": True},
+                    {"id": "n2", "label": "特征提取", "x": 0.38, "y": 0.35, "w": 0.22, "h": 0.28},
+                    {"id": "n3", "label": "决策输出", "x": 0.72, "y": 0.35, "w": 0.22, "h": 0.28},
+                ],
+                "edges": [
+                    {"from": "n1", "to": "n2", "label": "清洗"},
+                    {"from": "n2", "to": "n3", "label": "推理"},
+                ],
+            }
+            abs_spec = {
+                "type": "diagram",
+                "title": "绝对坐标架构图",
+                "nodes": [
+                    {"id": "a1", "label": "Input", "x": 0.5, "y": 2.2, "w": 2.2, "h": 1.4, "accent": True},
+                    {"id": "a2", "label": "Encoder", "x": 3.8, "y": 2.2, "w": 2.2, "h": 1.4},
+                    {"id": "a3", "label": "Decoder", "x": 7.1, "y": 2.2, "w": 2.2, "h": 1.4},
+                ],
+                "edges": [
+                    {"from": "a1", "to": "a2", "label": "embed"},
+                    {"from": "a2", "to": "a3", "label": "decode"},
+                ],
+            }
+            for tag, spec in (("norm", norm_spec), ("abs", abs_spec)):
+                res = figure_chart.render_figure(spec, root / f"diag_{tag}", formats=("png", "svg"), dpi=150)
+                self.assertTrue(res["ok"])
+                self.assertEqual(len(res["diagram_nodes"]), 1)
+                nodes_map = res["diagram_nodes"][0]
+                node_list = list(nodes_map.values())
+                self.assertEqual(len(node_list), 3)
+                for i in range(len(node_list)):
+                    for j in range(i + 1, len(node_list)):
+                        a, b = node_list[i], node_list[j]
+                        # 中心间距合理（画布宽 10，节点间中心距离应大于 2.0）
+                        dist = math.hypot(a["cx"] - b["cx"], a["cy"] - b["cy"])
+                        self.assertGreater(dist, 2.0, f"{tag} 节点间距过小：{dist}")
+                        # 矩形互不重叠
+                        overlap_x = (a["x"] < b["x"] + b["w"]) and (b["x"] < a["x"] + a["w"])
+                        overlap_y = (a["y"] < b["y"] + b["h"]) and (b["y"] < a["y"] + a["h"])
+                        self.assertFalse(overlap_x and overlap_y, f"{tag} 节点重叠：{a} vs {b}")
+
+    def test_9_v411_bar_show_values_six_brackets_no_overlap_and_compact_ylim(self) -> None:
+        """回归验证：bar 开启 show_values + show_points + 6 对括号时，底层括号严格高于柱顶/散点/标签且 ylim < 155。"""
+        rng = np.random.default_rng(1234)
+        groups = [
+            {"label": "Baseline", "values": np.clip(rng.normal(74.0, 2.5, size=10), 70.0, 80.0).tolist()},
+            {"label": "Method A", "values": np.clip(rng.normal(81.5, 2.2, size=10), 76.0, 87.0).tolist()},
+            {"label": "Method B", "values": np.clip(rng.normal(88.0, 2.0, size=10), 83.0, 93.0).tolist()},
+            {"label": "Ours", "values": np.clip(rng.normal(95.0, 1.8, size=10), 91.0, 99.5).tolist()},
+        ]
+        max_raw = max(max(g["values"]) for g in groups)
+        spec = {
+            "type": "bar",
+            "title": "四组模型准确率对比（含数值标签与散点）",
+            "ylabel": "准确率 (%)",
+            "raw_groups": groups,
+            "error_bar": "sd",
+            "show_points": True,
+            "show_values": True,
+            "stats": {
+                "method": "auto",
+                "pairs": "all",
+                "correction": "holm",
+                "label_format": "stars",
+                "hide_ns": False,
+                "show_omnibus": True,
+            },
+        }
+        with tempfile.TemporaryDirectory() as td:
+            res = figure_chart.render_figure(spec, Path(td) / "bar_compact", formats=("png", "svg"), dpi=150)
+            self.assertTrue(res["ok"])
+            self._assert_brackets_collision_free(res)
+            # 最底层括号 y_base 严格高于所跨各柱顶最大值（含散点与标签留白）
+            group_maxes = [max(g["values"]) for g in groups]
+            for br in res["brackets"]:
+                x1, x2 = int(round(br["x1"])), int(round(br["x2"]))
+                covered_max = max(group_maxes[x1 : x2 + 1])
+                self.assertGreater(br["y_base"], covered_max + 2.0, f"括号 {br} 过低，可能穿透柱顶标签")
+            ylim_hi = res["panel_ylims"][0][1]
+            self.assertLess(ylim_hi, 155.0, f"ylim 上界膨胀过高：{ylim_hi}（max_raw={max_raw}）")
+
+    def test_10_v411_line_publication_enhancements(self) -> None:
+        """验证 line 顶刊增强：smooth=True、direct_labels=True、area_fill=True、ci_low/ci_high、hlines 导出 PNG/SVG/PDF。"""
+        x = [1, 2, 3, 4, 5, 6]
+        y1 = [72.0, 78.5, 83.2, 87.4, 90.1, 92.3]
+        y2 = [68.0, 73.0, 76.8, 80.2, 83.0, 85.1]
+        spec = {
+            "type": "line",
+            "title": "训练收敛与置信带（顶刊增强）",
+            "xlabel": "Epoch",
+            "ylabel": "F1 Score (%)",
+            "x": x,
+            "smooth": True,
+            "direct_labels": True,
+            "area_fill": True,
+            "hlines": [{"y": 90.0, "label": "目标线 90%"}],
+            "vlines": [{"x": 4.0, "label": "微调起点"}],
+            "annotations": [{"x": 6, "y": 92.3, "text": "峰值 92.3", "dx": -42, "dy": -16}],
+            "series": [
+                {
+                    "label": "本文方法",
+                    "y": y1,
+                    "ci_low": [v - 1.8 for v in y1],
+                    "ci_high": [v + 1.8 for v in y1],
+                },
+                {
+                    "label": "强基线",
+                    "y": y2,
+                    "ci_low": [v - 2.1 for v in y2],
+                    "ci_high": [v + 2.1 for v in y2],
+                },
+            ],
+        }
+        with tempfile.TemporaryDirectory() as td:
+            res = figure_chart.render_figure(spec, Path(td) / "line_pub", formats=("png", "svg", "pdf"), dpi=200)
+            self.assertTrue(res["ok"])
+            for fmt in ("png", "svg", "pdf"):
+                p = Path(res["outputs"][fmt])
+                self.assertTrue(p.is_file() and p.stat().st_size > 1000, f"line.{fmt} 生成失败")
+            svg_text = Path(res["outputs"]["svg"]).read_text(encoding="utf-8")
+            self.assertIn("本文方法", svg_text)
+            self.assertIn("目标线 90%", svg_text)
+
+    def test_11_v411_raincloud_and_cli_no_raw_xlabel(self) -> None:
+        """验证 raincloud 云雨图 + stats='auto' + 防重叠括号，以及 CLI --csv --chart-type raincloud 不裸贴英文列名。"""
+        rng = np.random.default_rng(2027)
+        groups = [
+            {"label": "对照组", "values": rng.normal(62.0, 3.0, size=14).tolist()},
+            {"label": "低剂量", "values": rng.normal(70.5, 3.2, size=14).tolist()},
+            {"label": "中剂量", "values": rng.normal(79.0, 2.8, size=14).tolist()},
+            {"label": "高剂量", "values": rng.normal(88.5, 3.1, size=14).tolist()},
+        ]
+        spec = {
+            "type": "raincloud",
+            "title": "四组云雨图分布对比",
+            "ylabel": "评分",
+            "groups": groups,
+            "stats": "auto",
+        }
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            res = figure_chart.render_figure(spec, root / "raincloud_fig", formats=("png", "svg", "pdf"), dpi=200)
+            self.assertTrue(res["ok"])
+            self.assertEqual(len(res["stats_results"]), 1)
+            self._assert_brackets_collision_free(res)
+            for fmt in ("png", "svg", "pdf"):
+                p = Path(res["outputs"][fmt])
+                self.assertTrue(p.is_file() and p.stat().st_size > 1000, f"raincloud.{fmt} 生成失败")
+
+            # CLI --csv --chart-type raincloud 默认不把英文列名印成 X 轴标签
+            csv_path = root / "rain.csv"
+            rows = [("method_col_raw", "metric_val")]
+            for g in groups[:3]:
+                for v in g["values"]:
+                    rows.append((g["label"], f"{v:.3f}"))
+            with csv_path.open("w", encoding="utf-8", newline="") as fh:
+                csv.writer(fh).writerows(rows)
+
+            cli_out = root / "cli_rain"
+            proc = subprocess.run(
+                [
+                    sys.executable, "-X", "utf8", str(SCRIPTS / "figure_chart.py"),
+                    "--csv", str(csv_path), "--group-col", "method_col_raw", "--value-col", "metric_val",
+                    "--chart-type", "raincloud", "--title", "CLI 云雨图", "--ylabel", "得分",
+                    "--formats", "png,svg", "--out", str(cli_out),
+                ],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            svg_text = cli_out.with_suffix(".svg").read_text(encoding="utf-8")
+            self.assertNotIn("method_col_raw", svg_text)
+            self.assertIn("对照组", svg_text)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

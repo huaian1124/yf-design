@@ -12,7 +12,9 @@ from PIL import Image
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from palette import (
     FONT_PRESETS,
+    _parse_hex,
     build_poster_palette,
+    contrast_ratio,
     hex_to_oklch,
     nudge_away_from_tailwind,
     oklch_to_hex,
@@ -67,8 +69,30 @@ def extract_visual_dna(
     else:
         tuned_accent = "#D46B43" if polarity == "dark" else "#B84A27"
     accent_hex = nudge_away_from_tailwind(tuned_accent)
+    if polarity == "dark" and contrast_ratio(_parse_hex(accent_hex), _parse_hex(bg_hex)) < 3.6:
+        ac_L, ac_C, ac_h = hex_to_oklch(accent_hex)
+        for _ in range(18):
+            ac_L = min(0.88, ac_L + 0.025)
+            cand = nudge_away_from_tailwind(oklch_to_hex(ac_L, ac_C, ac_h))
+            accent_hex = cand
+            if contrast_ratio(_parse_hex(cand), _parse_hex(bg_hex)) >= 3.6:
+                break
 
-    pal = build_poster_palette(accent_hex, polarity, bg_hex=bg_hex)
+    extracted_ink: str | None = None
+    if polarity == "dark":
+        light_clusters = [c for c in clusters if c[2] >= 0.78]
+        if light_clusters:
+            light_clusters.sort(key=lambda c: -(c[0] * (1.0 if c[3] <= 0.08 else 0.45)))
+            _, _, hl_L, hl_C, hl_h = light_clusters[0]
+            ink_L = max(0.93, min(0.965, hl_L))
+            ink_C = min(0.024, max(0.006, hl_C))
+            cand_ink = nudge_away_from_tailwind(oklch_to_hex(ink_L, ink_C, hl_h))
+            while contrast_ratio(_parse_hex(cand_ink), _parse_hex(bg_hex)) < 7.0 and ink_L < 0.975:
+                ink_L = min(0.975, ink_L + 0.015)
+                cand_ink = nudge_away_from_tailwind(oklch_to_hex(ink_L, ink_C, hl_h))
+            extracted_ink = cand_ink
+
+    pal = build_poster_palette(accent_hex, polarity, bg_hex=bg_hex, ink_hex=extracted_ink)
     ink_hex = nudge_away_from_tailwind(pal["semantic"]["text_primary"])
     theme = {
         "title": title or image_path.stem,

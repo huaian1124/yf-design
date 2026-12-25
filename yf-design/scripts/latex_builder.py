@@ -123,6 +123,17 @@ _TEX_INLINE_RE = re.compile(
 )
 
 
+_XREF_PREFIX_RULES: dict[str, tuple[str, tuple[str, ...], str]] = {
+    "fig:": ("图", ("图",), "ref"),
+    "tab:": ("表", ("表",), "ref"),
+    "eq:": ("式", ("公式", "式"), "eqref"),
+    "thm:": ("定理", ("定理",), "ref"),
+    "lem:": ("引理", ("引理",), "ref"),
+    "alg:": ("算法", ("算法",), "ref"),
+    "note:": ("说明", ("说明",), "ref"),
+}
+
+
 def _render_tex_inline(
     text: Any,
     *,
@@ -131,6 +142,7 @@ def _render_tex_inline(
     bib_info: dict[str, Any] | None = None,
     bib_style: str = "numeric",
     cite_superscript: bool = False,
+    compress_numeric_cites: bool = False,
 ) -> str:
     """将段落/列表中的 `code`、**bold**、*italic*、[@k1; @k2]、$...$（过滤货币）、@fig:/@tab:/@eq:、[^id] 转为规范 LaTeX，其余走 _esc_tex()。"""
     s = str(text)
@@ -152,6 +164,23 @@ def _render_tex_inline(
                 unknown_keys = [k for k in keys if k not in bib_info.get("key_to_item", {})]
                 if known_keys:
                     parts.append(gbt7714.format_inline_citation(known_keys, bib_info, output_format="latex"))
+                    if unknown_keys:
+                        parts.append(_esc_tex("[" + "; ".join(f"@{u}" for u in unknown_keys) + "]"))
+                else:
+                    parts.append(_esc_tex(raw))
+            elif compress_numeric_cites and bib_info is not None:
+                known_keys = [k for k in keys if k in bib_info.get("key_to_item", {})]
+                unknown_keys = [k for k in keys if k not in bib_info.get("key_to_item", {})]
+                if known_keys:
+                    parts.append(
+                        gbt7714.format_inline_citation(
+                            known_keys,
+                            bib_info,
+                            style="numeric",
+                            superscript=cite_superscript,
+                            output_format="latex",
+                        )
+                    )
                     if unknown_keys:
                         parts.append(_esc_tex("[" + "; ".join(f"@{u}" for u in unknown_keys) + "]"))
                 else:
@@ -180,29 +209,24 @@ def _render_tex_inline(
         elif m.group("bold_tok"):
             inner_b = m.group("bold_tok")[2:-2]
             parts.append(
-                f"\\textbf{{{_render_tex_inline(inner_b, valid_bib_keys=valid_bib_keys, footnotes=footnotes, bib_info=bib_info, bib_style=bib_style, cite_superscript=cite_superscript)}}}"
+                f"\\textbf{{{_render_tex_inline(inner_b, valid_bib_keys=valid_bib_keys, footnotes=footnotes, bib_info=bib_info, bib_style=bib_style, cite_superscript=cite_superscript, compress_numeric_cites=compress_numeric_cites)}}}"
             )
         elif m.group("italic_tok"):
             inner_i = m.group("italic_tok")[1:-1]
             parts.append(
-                f"\\textit{{{_render_tex_inline(inner_i, valid_bib_keys=valid_bib_keys, footnotes=footnotes, bib_info=bib_info, bib_style=bib_style, cite_superscript=cite_superscript)}}}"
+                f"\\textit{{{_render_tex_inline(inner_i, valid_bib_keys=valid_bib_keys, footnotes=footnotes, bib_info=bib_info, bib_style=bib_style, cite_superscript=cite_superscript, compress_numeric_cites=compress_numeric_cites)}}}"
             )
         elif m.group("xref"):
             lbl = m.group("xref")
-            if lbl.startswith("fig:"):
-                parts.append(f"图~\\ref{{{lbl}}}")
-            elif lbl.startswith("tab:"):
-                parts.append(f"表~\\ref{{{lbl}}}")
-            elif lbl.startswith("thm:"):
-                parts.append(f"定理~\\ref{{{lbl}}}")
-            elif lbl.startswith("lem:"):
-                parts.append(f"引理~\\ref{{{lbl}}}")
-            elif lbl.startswith("alg:"):
-                parts.append(f"算法~\\ref{{{lbl}}}")
-            elif lbl.startswith("note:"):
-                parts.append(f"说明~\\ref{{{lbl}}}")
+            prefix_key = next((pk for pk in _XREF_PREFIX_RULES if lbl.startswith(pk)), "eq:")
+            default_cn, dup_endings, ref_cmd = _XREF_PREFIX_RULES[prefix_key]
+            before_stripped = s[: m.start()].rstrip()
+            if any(before_stripped.endswith(end) for end in dup_endings):
+                if parts and parts[-1].endswith(" "):
+                    parts[-1] = parts[-1].rstrip(" ")
+                parts.append(f"~\\{ref_cmd}{{{lbl}}}")
             else:
-                parts.append(f"式~\\eqref{{{lbl}}}")
+                parts.append(f"{default_cn}~\\{ref_cmd}{{{lbl}}}")
         elif m.group("fn_id"):
             fid = m.group("fn_id").strip()
             if footnotes and fid in footnotes:
@@ -213,6 +237,7 @@ def _render_tex_inline(
                     bib_info=bib_info,
                     bib_style=bib_style,
                     cite_superscript=cite_superscript,
+                    compress_numeric_cites=compress_numeric_cites,
                 )
                 parts.append(f"\\footnote{{{fn_rendered}}}")
             else:
@@ -360,6 +385,14 @@ def generate_latex_project(
         else None
     )
 
+    compress_numeric_cites = bool(
+        thesis_meta
+        and thesis_meta.get("formal_thesis_mode")
+        and use_gbt_bib
+        and bib_style_mode == "numeric"
+        and bib_info is not None
+    )
+
     def _inline(val: Any, *, allow_fn: bool = True) -> str:
         return _render_tex_inline(
             val,
@@ -368,6 +401,7 @@ def generate_latex_project(
             bib_info=bib_info,
             bib_style=bib_style_mode,
             cite_superscript=cite_superscript,
+            compress_numeric_cites=compress_numeric_cites,
         )
 
     raw_title = str(spec.get("title", "未命名论文"))
@@ -428,6 +462,11 @@ def generate_latex_project(
                 f"\\renewcommand{{\\thetable}}{{\\arabic{{section}}{sep}\\arabic{{table}}}}\n"
                 f"\\renewcommand{{\\theequation}}{{\\arabic{{section}}{sep}\\arabic{{equation}}}}\n"
             )
+        hyperref_cfg = (
+            "\\hypersetup{hidelinks}\n"
+            if thesis_meta["formal_thesis_mode"]
+            else "\\hypersetup{colorlinks=true,linkcolor=yfAccent,citecolor=yfAccentDark,urlcolor=yfAccent}\n"
+        )
         preamble = (
             "\\documentclass[12pt,a4paper]{ctexart}\n"
             f"\\usepackage[top={m['top']}cm,bottom={m['bottom']}cm,left={m['left']}cm,right={m['right']}cm,headheight=14pt]{{geometry}}\n"
@@ -439,8 +478,8 @@ def generate_latex_project(
             f"\\fancyhead[{hdr_pos}]{{\\small\\color{{yfMuted}}{running_hdr}}}\n"
             "\\fancyfoot[C]{\\small\\thepage}\n"
             "\\renewcommand{\\headrulewidth}{0.4pt}\n"
-            "\\hypersetup{colorlinks=true,linkcolor=yfAccent,citecolor=yfAccentDark,urlcolor=yfAccent}\n"
-            "\\captionsetup{font=small,labelfont=bf}\n"
+            + hyperref_cfg
+            + "\\captionsetup{font=small,labelfont=bf}\n"
             + ctex_cfg
             + num_cfg
         )
@@ -476,13 +515,39 @@ def generate_latex_project(
         preamble += subcap_pkg
     if listings_block:
         preamble += listings_block
+        if tpl.startswith("cn-") or has_cjk:
+            preamble += "\\renewcommand{\\lstlistingname}{代码}\n"
+        if thesis_meta and thesis_meta.get("chapter_numbering"):
+            sep = thesis_meta["number_sep"]
+            preamble += (
+                "\\AtBeginDocument{%\n"
+                "  \\numberwithin{lstlisting}{section}%\n"
+                f"  \\renewcommand{{\\thelstlisting}}{{\\arabic{{section}}{sep}\\arabic{{lstlisting}}}}%\n"
+                "}\n"
+            )
     if has_callout:
+        if thesis_meta and thesis_meta.get("chapter_numbering"):
+            sep = thesis_meta["number_sep"]
+            callout_counters = (
+                "\\newcounter{yfthm}[section]\n"
+                "\\newcounter{yflem}[section]\n"
+                "\\newcounter{yfalg}[section]\n"
+                "\\newcounter{yfnote}[section]\n"
+                f"\\renewcommand{{\\theyfthm}}{{\\arabic{{section}}{sep}\\arabic{{yfthm}}}}\n"
+                f"\\renewcommand{{\\theyflem}}{{\\arabic{{section}}{sep}\\arabic{{yflem}}}}\n"
+                f"\\renewcommand{{\\theyfalg}}{{\\arabic{{section}}{sep}\\arabic{{yfalg}}}}\n"
+                f"\\renewcommand{{\\theyfnote}}{{\\arabic{{section}}{sep}\\arabic{{yfnote}}}}\n"
+            )
+        else:
+            callout_counters = (
+                "\\newcounter{yfthm}\n"
+                "\\newcounter{yflem}\n"
+                "\\newcounter{yfalg}\n"
+                "\\newcounter{yfnote}\n"
+            )
         preamble += (
-            "\\newcounter{yfthm}\n"
-            "\\newcounter{yflem}\n"
-            "\\newcounter{yfalg}\n"
-            "\\newcounter{yfnote}\n"
-            "\\newcommand{\\yfcallout}[2]{%\n"
+            callout_counters
+            + "\\newcommand{\\yfcallout}[2]{%\n"
             "  \\par\\medskip\\noindent\n"
             "  \\colorbox{yfAccentSoft}{%\n"
             "    \\parbox{\\dimexpr\\linewidth-2\\fboxsep\\relax}{%\n"
@@ -508,9 +573,147 @@ def generate_latex_project(
     tbl_idx = 0
     chapter_idx = 0
     _table_supports_header_groups = "header_groups" in inspect.signature(export_academic_table).parameters
+    _callout_meta = {
+        "theorem": ("yfthm", "定理"),
+        "lemma": ("yflem", "引理"),
+        "algorithm": ("yfalg", "算法"),
+        "note": ("yfnote", "说明"),
+    }
+
+    def _emit_paragraph(para: Any) -> None:
+        sections_tex.append(_inline(para) + "\n")
+
+    def _emit_bullets(items_list: list[Any]) -> None:
+        if not items_list:
+            return
+        items = "\n".join(f"  \\item {_inline(b)}" for b in items_list)
+        sections_tex.append(f"\\begin{{itemize}}\n{items}\n\\end{{itemize}}\n")
+
+    def _emit_ordered_bullets(items_list: list[Any]) -> None:
+        if not items_list:
+            return
+        oitems = "\n".join(f"  \\item {_inline(ob)}" for ob in items_list)
+        sections_tex.append(f"\\begin{{enumerate}}\n{oitems}\n\\end{{enumerate}}\n")
+
+    def _emit_callout(co: Any) -> None:
+        if not isinstance(co, dict):
+            return
+        ckind = str(co.get("kind", "note")).strip().lower()
+        ctr_name, cn_name = _callout_meta.get(ckind, ("yfnote", "说明"))
+        ctitle_raw = str(co.get("title") or "").strip()
+        head_tex = f"{cn_name}~\\the{ctr_name}" + (f"（{_esc_tex(ctitle_raw)}）" if ctitle_raw else "")
+        co_lbl = str(co.get("label") or "").strip()
+        lbl_tex = f"\\label{{{co_lbl}}}" if co_lbl else ""
+        body_lines = [ln for ln in str(co.get("body") or "").splitlines() if ln.strip()]
+        body_tex = " \\par ".join(_inline(ln) for ln in body_lines)
+        macro = "\\yfalgorithm" if ckind == "algorithm" else "\\yfcallout"
+        sections_tex.append(f"\\phantomsection\\refstepcounter{{{ctr_name}}}{lbl_tex}\n{macro}{{{head_tex}}}{{{body_tex}}}\n")
+
+    def _emit_code_block(cb: Any) -> None:
+        code_raw = cb.get("code", "") if isinstance(cb, dict) else str(cb)
+        lang_raw = (cb.get("lang") or cb.get("language") or "") if isinstance(cb, dict) else ""
+        mapped_lang = _LISTINGS_LANG_MAP.get(str(lang_raw).strip().lower(), "")
+        cb_cap = _esc_tex(cb.get("caption", "")) if isinstance(cb, dict) and cb.get("caption") else ""
+        cb_lbl = str(cb.get("label", "")).strip() if isinstance(cb, dict) and cb.get("label") else ""
+        opts = ["style=yfcode"]
+        if mapped_lang:
+            opts.append(f"language={mapped_lang}")
+        if cb_cap:
+            opts.append(f"caption={{{cb_cap}}}")
+        if cb_lbl:
+            opts.append(f"label={{{cb_lbl}}}")
+        code_body = str(code_raw).rstrip("\r\n")
+        sections_tex.append(
+            f"\\begin{{lstlisting}}[{','.join(opts)}]\n"
+            f"{code_body}\n"
+            "\\end{lstlisting}\n"
+        )
+
+    def _emit_equation(eq: Any) -> None:
+        expr = eq["expr"] if isinstance(eq, dict) else str(eq)
+        lbl = eq.get("label") if isinstance(eq, dict) else None
+        lbl_tex = f"\n  \\label{{{lbl}}}" if lbl else ""
+        sections_tex.append(f"\\begin{{equation}}\n  {expr}{lbl_tex}\n\\end{{equation}}\n")
+
+    def _emit_table(tbl: Any) -> None:
+        nonlocal tbl_idx
+        tbl_idx += 1
+        raw_note = str(tbl.get("note", "") or "").strip()
+        clean_note = re.sub(r"^(?:注[：:]|Note\s*:)\s*", "", raw_note, flags=re.IGNORECASE)
+        tbl_kwargs: dict[str, Any] = {
+            "caption": tbl.get("caption") or f"表 {tbl_idx}",
+            "label": tbl.get("label") or f"tab:t{tbl_idx}",
+            "note": clean_note,
+            "fmt": "latex",
+        }
+        if _table_supports_header_groups and tbl.get("header_groups"):
+            tbl_kwargs["header_groups"] = tbl["header_groups"]
+        sections_tex.append(export_academic_table(
+            tbl.get("headers", []),
+            tbl.get("rows", []),
+            **tbl_kwargs,
+        ))
+
+    def _emit_figure(fig: Any) -> None:
+        nonlocal fig_idx
+        if not isinstance(fig, dict):
+            return
+        subfigs = fig.get("subfigures") or []
+        if subfigs:
+            valid_subfigs = [
+                sf for sf in subfigs
+                if isinstance(sf, dict) and (sf.get("latex_path") or sf.get("path"))
+            ]
+            if not valid_subfigs:
+                return
+            fig_idx += 1
+            cap = _esc_tex(fig.get("caption") or f"图 {fig_idx}")
+            lbl = fig.get("label") or f"fig:f{fig_idx}"
+            n_sf = len(valid_subfigs)
+            default_sf_w = f"{min(0.48, round(0.92 / max(1, n_sf), 2)):.2f}\\linewidth"
+            sf_blocks: list[str] = []
+            for s_idx, sf in enumerate(valid_subfigs, start=1):
+                sf_path = str(sf.get("latex_path") or sf.get("path")).replace("\\", "/")
+                sf_cap = _esc_tex(sf.get("caption") or f"({chr(ord('a') + s_idx - 1)})")
+                sf_lbl = sf.get("label") or f"{lbl}_{chr(ord('a') + s_idx - 1)}"
+                sf_w = sf.get("width_tex") or default_sf_w
+                sf_blocks.append(
+                    f"  \\begin{{subfigure}}[b]{{{sf_w}}}\n"
+                    "    \\centering\n"
+                    f"    \\includegraphics[width=\\linewidth]{{{sf_path}}}\n"
+                    f"    \\caption{{{sf_cap}}}\n"
+                    f"    \\label{{{sf_lbl}}}\n"
+                    "  \\end{subfigure}"
+                )
+            joined_sf = "\n  \\hfill\n".join(sf_blocks)
+            sections_tex.append(
+                "\\begin{figure}[htbp]\n"
+                "  \\centering\n"
+                f"{joined_sf}\n"
+                f"  \\caption{{{cap}}}\n"
+                f"  \\label{{{lbl}}}\n"
+                "\\end{figure}\n"
+            )
+        else:
+            raw_fig_path = fig.get("latex_path") or fig.get("path")
+            if not raw_fig_path:
+                return
+            fig_idx += 1
+            cap = _esc_tex(fig.get("caption") or f"图 {fig_idx}")
+            lbl = fig.get("label") or f"fig:f{fig_idx}"
+            fig_path = str(raw_fig_path).replace("\\", "/")
+            width = fig.get("width_tex", r"0.86\linewidth")
+            sections_tex.append(
+                "\\begin{figure}[htbp]\n"
+                "  \\centering\n"
+                f"  \\includegraphics[width={width}]{{{fig_path}}}\n"
+                f"  \\caption{{{cap}}}\n"
+                f"  \\label{{{lbl}}}\n"
+                "\\end{figure}\n"
+            )
 
     def _emit_sec(sec: dict[str, Any], level: int = 1) -> None:
-        nonlocal fig_idx, tbl_idx, chapter_idx
+        nonlocal chapter_idx
         cmd = {1: "section", 2: "subsection", 3: "subsubsection"}.get(level, "paragraph")
         if level == 1:
             chapter_idx += 1
@@ -520,129 +723,119 @@ def generate_latex_project(
                 raw_heading = strip_chapter_prefix(raw_heading)
                 if chapter_idx > 1:
                     sections_tex.append("\\clearpage\n")
+            elif level in (2, 3):
+                cleaned_h = re.sub(r"^\d+(?:\.\d+)+\s*", "", raw_heading).strip()
+                if cleaned_h:
+                    raw_heading = cleaned_h
             sections_tex.append(f"\\{cmd}{{{_esc_tex(raw_heading)}}}\n")
-        for para in sec.get("paragraphs", []):
-            sections_tex.append(_inline(para) + "\n")
-        if sec.get("bullets"):
-            items = "\n".join(f"  \\item {_inline(b)}" for b in sec["bullets"])
-            sections_tex.append(f"\\begin{{itemize}}\n{items}\n\\end{{itemize}}\n")
-        if sec.get("ordered_bullets"):
-            oitems = "\n".join(f"  \\item {_inline(ob)}" for ob in sec["ordered_bullets"])
-            sections_tex.append(f"\\begin{{enumerate}}\n{oitems}\n\\end{{enumerate}}\n")
-        _callout_meta = {
-            "theorem": ("yfthm", "定理"),
-            "lemma": ("yflem", "引理"),
-            "algorithm": ("yfalg", "算法"),
-            "note": ("yfnote", "说明"),
-        }
-        for co in sec.get("callouts", []):
-            if not isinstance(co, dict):
-                continue
-            ckind = str(co.get("kind", "note")).strip().lower()
-            ctr_name, cn_name = _callout_meta.get(ckind, ("yfnote", "说明"))
-            ctitle_raw = str(co.get("title") or "").strip()
-            head_tex = f"{cn_name}~\\arabic{{{ctr_name}}}" + (f"（{_esc_tex(ctitle_raw)}）" if ctitle_raw else "")
-            co_lbl = str(co.get("label") or "").strip()
-            lbl_tex = f"\\label{{{co_lbl}}}" if co_lbl else ""
-            body_lines = [ln for ln in str(co.get("body") or "").splitlines() if ln.strip()]
-            body_tex = " \\par ".join(_inline(ln) for ln in body_lines)
-            macro = "\\yfalgorithm" if ckind == "algorithm" else "\\yfcallout"
-            sections_tex.append(f"\\phantomsection\\refstepcounter{{{ctr_name}}}{lbl_tex}\n{macro}{{{head_tex}}}{{{body_tex}}}\n")
-        for cb in sec.get("code_blocks", []):
-            code_raw = cb.get("code", "") if isinstance(cb, dict) else str(cb)
-            lang_raw = (cb.get("lang") or cb.get("language") or "") if isinstance(cb, dict) else ""
-            mapped_lang = _LISTINGS_LANG_MAP.get(str(lang_raw).strip().lower(), "")
-            cb_cap = _esc_tex(cb.get("caption", "")) if isinstance(cb, dict) and cb.get("caption") else ""
-            cb_lbl = str(cb.get("label", "")).strip() if isinstance(cb, dict) and cb.get("label") else ""
-            opts = ["style=yfcode"]
-            if mapped_lang:
-                opts.append(f"language={mapped_lang}")
-            if cb_cap:
-                opts.append(f"caption={{{cb_cap}}}")
-            if cb_lbl:
-                opts.append(f"label={{{cb_lbl}}}")
-            code_body = str(code_raw).rstrip("\r\n")
-            sections_tex.append(
-                f"\\begin{{lstlisting}}[{','.join(opts)}]\n"
-                f"{code_body}\n"
-                "\\end{lstlisting}\n"
-            )
-        for eq in sec.get("equations", []):
-            expr = eq["expr"] if isinstance(eq, dict) else str(eq)
-            lbl = eq.get("label") if isinstance(eq, dict) else None
-            lbl_tex = f"\n  \\label{{{lbl}}}" if lbl else ""
-            sections_tex.append(f"\\begin{{equation}}\n  {expr}{lbl_tex}\n\\end{{equation}}\n")
-        for tbl in sec.get("tables", []):
-            tbl_idx += 1
-            tbl_kwargs: dict[str, Any] = {
-                "caption": tbl.get("caption") or f"表 {tbl_idx}",
-                "label": tbl.get("label") or f"tab:t{tbl_idx}",
-                "note": tbl.get("note", ""),
-                "fmt": "latex",
+
+        blocks = sec.get("blocks")
+        if isinstance(blocks, list) and blocks:
+            paras = sec.get("paragraphs", [])
+            bullets = sec.get("bullets", [])
+            obullets = sec.get("ordered_bullets", [])
+            callouts = sec.get("callouts", [])
+            code_blocks = sec.get("code_blocks", [])
+            equations = sec.get("equations", [])
+            tables = sec.get("tables", [])
+            figures = sec.get("figures", [])
+
+            used_para: set[int] = set()
+            used_bullets: set[int] = set()
+            used_obullets: set[int] = set()
+            used_callouts: set[int] = set()
+            used_code: set[int] = set()
+            used_eq: set[int] = set()
+            used_tbl: set[int] = set()
+            used_fig: set[int] = set()
+
+            single_dispatch = {
+                "paragraph": (paras, used_para, _emit_paragraph),
+                "callout": (callouts, used_callouts, _emit_callout),
+                "code": (code_blocks, used_code, _emit_code_block),
+                "equation": (equations, used_eq, _emit_equation),
+                "table": (tables, used_tbl, _emit_table),
+                "figure": (figures, used_fig, _emit_figure),
             }
-            if _table_supports_header_groups and tbl.get("header_groups"):
-                tbl_kwargs["header_groups"] = tbl["header_groups"]
-            sections_tex.append(export_academic_table(
-                tbl.get("headers", []),
-                tbl.get("rows", []),
-                **tbl_kwargs,
-            ))
-        for fig in sec.get("figures", []):
-            if not isinstance(fig, dict):
-                continue
-            subfigs = fig.get("subfigures") or []
-            if subfigs:
-                valid_subfigs = [
-                    sf for sf in subfigs
-                    if isinstance(sf, dict) and (sf.get("latex_path") or sf.get("path"))
-                ]
-                if not valid_subfigs:
+
+            for blk in blocks:
+                if not isinstance(blk, dict):
                     continue
-                fig_idx += 1
-                cap = _esc_tex(fig.get("caption") or f"图 {fig_idx}")
-                lbl = fig.get("label") or f"fig:f{fig_idx}"
-                n_sf = len(valid_subfigs)
-                default_sf_w = f"{min(0.48, round(0.92 / max(1, n_sf), 2)):.2f}\\linewidth"
-                sf_blocks: list[str] = []
-                for s_idx, sf in enumerate(valid_subfigs, start=1):
-                    sf_path = str(sf.get("latex_path") or sf.get("path")).replace("\\", "/")
-                    sf_cap = _esc_tex(sf.get("caption") or f"({chr(ord('a') + s_idx - 1)})")
-                    sf_lbl = sf.get("label") or f"{lbl}_{chr(ord('a') + s_idx - 1)}"
-                    sf_w = sf.get("width_tex") or default_sf_w
-                    sf_blocks.append(
-                        f"  \\begin{{subfigure}}[b]{{{sf_w}}}\n"
-                        "    \\centering\n"
-                        f"    \\includegraphics[width=\\linewidth]{{{sf_path}}}\n"
-                        f"    \\caption{{{sf_cap}}}\n"
-                        f"    \\label{{{sf_lbl}}}\n"
-                        "  \\end{subfigure}"
-                    )
-                joined_sf = "\n  \\hfill\n".join(sf_blocks)
-                sections_tex.append(
-                    "\\begin{figure}[htbp]\n"
-                    "  \\centering\n"
-                    f"{joined_sf}\n"
-                    f"  \\caption{{{cap}}}\n"
-                    f"  \\label{{{lbl}}}\n"
-                    "\\end{figure}\n"
-                )
-            else:
-                raw_fig_path = fig.get("latex_path") or fig.get("path")
-                if not raw_fig_path:
-                    continue
-                fig_idx += 1
-                cap = _esc_tex(fig.get("caption") or f"图 {fig_idx}")
-                lbl = fig.get("label") or f"fig:f{fig_idx}"
-                fig_path = str(raw_fig_path).replace("\\", "/")
-                width = fig.get("width_tex", r"0.86\linewidth")
-                sections_tex.append(
-                    "\\begin{figure}[htbp]\n"
-                    "  \\centering\n"
-                    f"  \\includegraphics[width={width}]{{{fig_path}}}\n"
-                    f"  \\caption{{{cap}}}\n"
-                    f"  \\label{{{lbl}}}\n"
-                    "\\end{figure}\n"
-                )
+                btype = str(blk.get("type") or "").strip().lower()
+                if btype in single_dispatch:
+                    arr, used_set, fn = single_dispatch[btype]
+                    bidx = blk.get("index")
+                    if isinstance(bidx, int) and 0 <= bidx < len(arr) and bidx not in used_set:
+                        used_set.add(bidx)
+                        fn(arr[bidx])
+                elif btype == "bullets":
+                    if "start" in blk and "end" in blk:
+                        s_i = max(0, int(blk["start"]))
+                        e_i = min(len(bullets), int(blk["end"]))
+                        chunk = [bullets[k] for k in range(s_i, e_i) if k not in used_bullets]
+                        used_bullets.update(range(s_i, e_i))
+                        _emit_bullets(chunk)
+                    elif isinstance(blk.get("index"), int):
+                        bidx = blk["index"]
+                        if 0 <= bidx < len(bullets) and bidx not in used_bullets:
+                            used_bullets.add(bidx)
+                            _emit_bullets([bullets[bidx]])
+                elif btype == "ordered_bullets":
+                    if "start" in blk and "end" in blk:
+                        s_i = max(0, int(blk["start"]))
+                        e_i = min(len(obullets), int(blk["end"]))
+                        chunk = [obullets[k] for k in range(s_i, e_i) if k not in used_obullets]
+                        used_obullets.update(range(s_i, e_i))
+                        _emit_ordered_bullets(chunk)
+                    elif isinstance(blk.get("index"), int):
+                        bidx = blk["index"]
+                        if 0 <= bidx < len(obullets) and bidx not in used_obullets:
+                            used_obullets.add(bidx)
+                            _emit_ordered_bullets([obullets[bidx]])
+
+            # 兜底渲染未在 blocks 中声明的附加元素，确保零遗漏
+            for idx_p, para in enumerate(paras):
+                if idx_p not in used_para:
+                    _emit_paragraph(para)
+            rem_bullets = [b for idx_b, b in enumerate(bullets) if idx_b not in used_bullets]
+            if rem_bullets:
+                _emit_bullets(rem_bullets)
+            rem_obullets = [ob for idx_ob, ob in enumerate(obullets) if idx_ob not in used_obullets]
+            if rem_obullets:
+                _emit_ordered_bullets(rem_obullets)
+            for idx_co, co in enumerate(callouts):
+                if idx_co not in used_callouts:
+                    _emit_callout(co)
+            for idx_cb, cb in enumerate(code_blocks):
+                if idx_cb not in used_code:
+                    _emit_code_block(cb)
+            for idx_eq, eq in enumerate(equations):
+                if idx_eq not in used_eq:
+                    _emit_equation(eq)
+            for idx_t, tbl in enumerate(tables):
+                if idx_t not in used_tbl:
+                    _emit_table(tbl)
+            for idx_f, fig in enumerate(figures):
+                if idx_f not in used_fig:
+                    _emit_figure(fig)
+        else:
+            for para in sec.get("paragraphs", []):
+                _emit_paragraph(para)
+            if sec.get("bullets"):
+                _emit_bullets(sec["bullets"])
+            if sec.get("ordered_bullets"):
+                _emit_ordered_bullets(sec["ordered_bullets"])
+            for co in sec.get("callouts", []):
+                _emit_callout(co)
+            for cb in sec.get("code_blocks", []):
+                _emit_code_block(cb)
+            for eq in sec.get("equations", []):
+                _emit_equation(eq)
+            for tbl in sec.get("tables", []):
+                _emit_table(tbl)
+            for fig in sec.get("figures", []):
+                _emit_figure(fig)
+
         for sub in sec.get("subsections", []):
             _emit_sec(sub, level + 1)
 
@@ -720,7 +913,8 @@ def generate_latex_project(
                     "\\par\\vspace{1.2cm}\\noindent 作者签名：\\underline{\\makebox[4cm]{}} \\hfill 日期：\\underline{\\makebox[3.5cm]{}}\\par\\vspace{1.6cm}",
                     "\\section*{学位论文版权使用授权书}",
                     _esc_tex(DEFAULT_DECLARATION_COPYRIGHT),
-                    "\\par\\vspace{1.2cm}\\noindent 作者签名：\\underline{\\makebox[4cm]{}} \\hfill 导师签名：\\underline{\\makebox[4cm]{}}\\par\\clearpage",
+                    "\\par\\vspace{1.2cm}\\noindent 作者签名：\\underline{\\makebox[4cm]{}} \\hfill 导师签名：\\underline{\\makebox[4cm]{}}\\par",
+                    "\\vspace{0.8cm}\\noindent 日期：\\underline{\\makebox[3.2cm][c]{}} 年 \\underline{\\makebox[1.4cm][c]{}} 月 \\underline{\\makebox[1.4cm][c]{}} 日\\par\\clearpage",
                 ])
         else:
             doc_lines.extend([
@@ -746,8 +940,9 @@ def generate_latex_project(
                 "\\clearpage",
             ])
         if abstract_en:
+            abs_en_title = "\\section*{\\bfseries\\Large Abstract}" if thesis_meta["formal_thesis_mode"] else "\\section*{Abstract}"
             doc_lines.extend([
-                "\\section*{Abstract}",
+                abs_en_title,
                 abstract_en,
                 f"\\par\\medskip\\noindent\\textbf{{Keywords: }}{keywords_en}\\par" if keywords_en else "",
                 "\\clearpage",

@@ -3,10 +3,10 @@ name: yf-design
 description: 统一视觉设计与学术文档出版技能（融合 yf-image v2.1.0、yf-aesthetic v1.4.0 与品牌设计体系）。支持网页与应用 UI 静态+浅/深色真浏览器渲染审美审查、海报 5 模板/参考图一键套色/离线可视化调参器及 2K PNG/JPG/PDF/分层 PSD、位图抠图分层、品牌 Logo/CIP/零 API 几何 SVG/ISO V1–V10 矢量 QR 码/Banner、单文件离线双模式交付审阅看板、存量 Word/PDF 反向导入与国内高校学位论文（清华/北大/浙大）+ GB/T 7714-2015 双体制参考文献 DOCX/PDF/LaTeX 8 模板真编译、XLSX 动态公式与反向抽三线表，以及 AI 生图、科研统计自动检验显著性标注与 300/600 DPI 配图。
 license: MIT
 metadata:
-  version: "4.1.0"
+  version: "4.1.1"
 ---
 
-# yf-design v4.1.0
+# yf-design v4.1.1
 
 > **统一总入口**：所有能力均可通过 `scripts/yf_design.py <子命令>` 统一调用（22 项：`paper`/`docx`/`pdf`/`latex`/`bib`/`table`/`figure`/`stats`/`poster`/`factory`/`studio`/`cutout`/`brand`/`qr`/`image-gen`/`palette`/`extract-palette`/`audit-image`/`ui-audit`/`review`/`doctor`/`showcase`），亦 100% 兼容各子脚本直调。
 
