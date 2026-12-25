@@ -125,9 +125,9 @@ class V360QrSvgTests(unittest.TestCase):
             hexes = re.findall(r"#[0-9A-Fa-f]{6}", svg_text)
             self.assertEqual(palette.detect_tailwind_hexes(hexes), [])
 
-            # 超长输入（>200 字节）必须抛出清晰 ValueError
+            # 超长输入（>271 字节，超出 V10-L 上限）必须抛出清晰 ValueError
             with self.assertRaises(ValueError):
-                qr_svg.encode_qr_matrix("x" * 210, ec_level="L")
+                qr_svg.encode_qr_matrix("x" * 280, ec_level="L")
             with self.assertRaises(ValueError):
                 brand_kit.generate_qr_svg("超长中文测试" * 40, Path(td) / "too_long.svg", ec_level="M")
 

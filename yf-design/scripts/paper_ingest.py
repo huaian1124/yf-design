@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import copy
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -302,6 +303,7 @@ def parse_markdown_paper(md_text: str) -> dict[str, Any]:
     in_refs = False
     pending_caption: str | None = None
     pending_label: str | None = None
+    pending_note: str | None = None
     eq_counter = 0
 
     def ensure_sec(default_heading: str = "正文") -> dict[str, Any]:
@@ -400,6 +402,38 @@ def parse_markdown_paper(md_text: str) -> dict[str, Any]:
                 ensure_sec().setdefault("figures", []).append(fig_obj)
             continue
 
+        # 围栏学术框 :::theorem / :::lemma / :::algorithm / :::note ... :::
+        m_callout = re.match(r"^:::(theorem|lemma|algorithm|note)(?:\s+(.*))?$", stripped, re.IGNORECASE)
+        if m_callout:
+            c_kind = m_callout.group(1).lower()
+            c_attr_str = m_callout.group(2) or ""
+            c_attrs: dict[str, str] = {}
+            for am in re.finditer(r'([A-Za-z_][A-Za-z0-9_\-]*)\s*=\s*(?:"([^"]*)"|\'([^\']*)\'|(\S+))', c_attr_str):
+                val = am.group(2) if am.group(2) is not None else (am.group(3) if am.group(3) is not None else am.group(4))
+                c_attrs[am.group(1).lower()] = val
+            c_title_raw = c_attrs.get("title") or pending_caption or ""
+            c_title, title_lbl = _strip_tail_label(c_title_raw)
+            c_lbl = c_attrs.get("label") or title_lbl or pending_label
+            pending_caption = None
+            pending_label = None
+            i += 1
+            c_body_lines: list[str] = []
+            while i < len(lines):
+                c_line = lines[i].rstrip()
+                if c_line.strip() == ":::":
+                    i += 1
+                    break
+                c_body_lines.append(c_line)
+                i += 1
+            callout_obj: dict[str, Any] = {
+                "kind": c_kind,
+                "title": c_title,
+                "label": c_lbl or "",
+                "body": "\n".join(c_body_lines).strip(),
+            }
+            ensure_sec().setdefault("callouts", []).append(callout_obj)
+            continue
+
         # 表注/图注注释或加粗表题
         m_subfigs = re.match(r"^<!--\s*subfigures(?:\s*:\s*(.*?))?\s*-->$", stripped, re.IGNORECASE)
         if m_subfigs:
@@ -430,6 +464,11 @@ def parse_markdown_paper(md_text: str) -> dict[str, Any]:
                 if sf_lbl:
                     fig_obj["label"] = sf_lbl
                 ensure_sec().setdefault("figures", []).append(fig_obj)
+            continue
+        m_note_comment = re.match(r"^<!--\s*note\s*:\s*(.+?)\s*-->$", stripped, re.IGNORECASE)
+        if m_note_comment:
+            pending_note = m_note_comment.group(1).strip()
+            i += 1
             continue
         m_lbl_comment = re.match(r"^<!--\s*label\s*:\s*([A-Za-z0-9_:\-]+)\s*-->$", stripped, re.IGNORECASE)
         if m_lbl_comment:
@@ -550,9 +589,30 @@ def parse_markdown_paper(md_text: str) -> dict[str, Any]:
             }
             if pending_label:
                 tbl_obj["label"] = pending_label
+            if pending_note:
+                tbl_obj["note"] = pending_note
+                pending_note = None
+            # 支持紧跟表格后的 <!-- note: ... --> 表底注脚
+            peek = i
+            while peek < len(lines) and not lines[peek].strip():
+                peek += 1
+            if peek < len(lines):
+                m_after_note = re.match(r"^<!--\s*note\s*:\s*(.+?)\s*-->$", lines[peek].strip(), re.IGNORECASE)
+                if m_after_note:
+                    tbl_obj["note"] = m_after_note.group(1).strip()
+                    i = peek + 1
             ensure_sec().setdefault("tables", []).append(tbl_obj)
             pending_caption = None
             pending_label = None
+            continue
+
+        # 有序列表项
+        if re.match(r"^\d+\.\s+", stripped):
+            obullets: list[str] = []
+            while i < len(lines) and re.match(r"^\s*\d+\.\s+", lines[i]):
+                obullets.append(re.sub(r"^\s*\d+\.\s+", "", lines[i]).strip())
+                i += 1
+            ensure_sec().setdefault("ordered_bullets", []).extend(obullets)
             continue
 
         # 无序列表项
@@ -569,7 +629,12 @@ def parse_markdown_paper(md_text: str) -> dict[str, Any]:
         i += 1
         while i < len(lines):
             nxt = lines[i].strip()
-            if not nxt or nxt.startswith(("#", "$$", "![", "<!--", "- ", "* ", "```", "[^", ":::")) or ("|" in nxt and i + 1 < len(lines) and "---" in lines[i + 1]):
+            if (
+                not nxt
+                or nxt.startswith(("#", "$$", "![", "<!--", "- ", "* ", "```", "[^", ":::"))
+                or bool(re.match(r"^\d+\.\s+", nxt))
+                or ("|" in nxt and i + 1 < len(lines) and "---" in lines[i + 1])
+            ):
                 break
             para_lines.append(nxt)
             i += 1
@@ -640,6 +705,12 @@ def compile_markdown_paper(
                     _scan_text_cites(p)
                 for b in sec_obj.get("bullets", []):
                     _scan_text_cites(b)
+                for ob in sec_obj.get("ordered_bullets", []):
+                    _scan_text_cites(ob)
+                for co in sec_obj.get("callouts", []):
+                    if isinstance(co, dict):
+                        _scan_text_cites(co.get("title"))
+                        _scan_text_cites(co.get("body"))
                 for fig in sec_obj.get("figures", []):
                     _scan_text_cites(fig.get("caption"))
                     for sf in fig.get("subfigures", []):
@@ -806,6 +877,454 @@ def compile_markdown_paper(
     return results
 
 
+def _yaml_scalar(value: str) -> str:
+    """安全格式化 YAML 标量值，避免特殊字符破坏轻量 frontmatter 解析。"""
+    clean = re.sub(r"\s+", " ", str(value)).strip()
+    if not clean:
+        return '""'
+    if any(ch in clean for ch in (":", "#", '"', "'", "[", "]")):
+        escaped = clean.replace("\\", "\\\\").replace('"', '\\"')
+        return f'"{escaped}"'
+    return clean
+
+
+def _build_import_frontmatter(
+    title: str,
+    *,
+    author: str = "",
+    template: str = "cn-paper",
+    latex_template: str = "cn-article",
+    palette: str = "academic-paper",
+) -> str:
+    lines = [
+        "---",
+        f"title: {_yaml_scalar(title)}",
+    ]
+    if author.strip():
+        lines.append("authors:")
+        lines.append(f"  - {_yaml_scalar(author)}")
+    lines.extend([
+        f"template: {template}",
+        f"latex_template: {latex_template}",
+        f"palette: {palette}",
+        "---",
+    ])
+    return "\n".join(lines)
+
+
+def import_docx_to_markdown(
+    src_docx: Path,
+    out_md: Path,
+    *,
+    assets_dir: Path | None = None,
+) -> dict[str, Any]:
+    """按文档真实块顺序将存量 .docx 反向导入为带 YAML frontmatter 的规范 Markdown（含公式、表格与图片抽出）。"""
+    from docx import Document
+    from docx.text.paragraph import Paragraph
+
+    src_docx = Path(src_docx)
+    out_md = Path(out_md)
+    out_md.parent.mkdir(parents=True, exist_ok=True)
+    resolved_assets = Path(assets_dir) if assets_dir is not None else (out_md.parent / "assets")
+
+    w_ns = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+    m_ns = "http://schemas.openxmlformats.org/officeDocument/2006/math"
+    a_ns = "http://schemas.openxmlformats.org/drawingml/2006/main"
+    r_ns = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+
+    tag_p = f"{{{w_ns}}}p"
+    tag_tbl = f"{{{w_ns}}}tbl"
+    tag_r = f"{{{w_ns}}}r"
+    tag_t = f"{{{w_ns}}}t"
+    tag_br = f"{{{w_ns}}}br"
+    tag_tab = f"{{{w_ns}}}tab"
+    tag_hyperlink = f"{{{w_ns}}}hyperlink"
+    tag_omath = f"{{{m_ns}}}oMath"
+    tag_omath_para = f"{{{m_ns}}}oMathPara"
+    tag_mt = f"{{{m_ns}}}t"
+    tag_blip = f"{{{a_ns}}}blip"
+    attr_embed = f"{{{r_ns}}}embed"
+    tag_tr = f"{{{w_ns}}}tr"
+    tag_tc = f"{{{w_ns}}}tc"
+
+    doc = Document(str(src_docx))
+    title = (doc.core_properties.title or "").strip()
+    author = (doc.core_properties.author or "").strip()
+
+    heading_re = re.compile(r"^(?:Heading|标题)\s*([1-3])$", re.IGNORECASE)
+    exported_assets: list[str] = []
+    rid_map: dict[str, tuple[int, str]] = {}
+    fig_counter = 0
+    sections_count = 0
+    tables_count = 0
+    equations_count = 0
+
+    def _export_blip(rid: str) -> tuple[int, str] | None:
+        nonlocal fig_counter
+        if not rid:
+            return None
+        if rid in rid_map:
+            return rid_map[rid]
+        rel_parts = doc.part.related_parts
+        if rid not in rel_parts:
+            return None
+        part = rel_parts[rid]
+        ext = Path(str(getattr(part, "partname", ""))).suffix.lower()
+        if ext not in (".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".svg"):
+            ct = str(getattr(part, "content_type", "")).lower()
+            ext = ".jpg" if "jpeg" in ct else ".png"
+        resolved_assets.mkdir(parents=True, exist_ok=True)
+        fig_counter += 1
+        dst = resolved_assets / f"docx_fig_{fig_counter:03d}{ext}"
+        dst.write_bytes(part.blob)
+        rel_str = os.path.relpath(dst, out_md.parent).replace("\\", "/")
+        rid_map[rid] = (fig_counter, rel_str)
+        exported_assets.append(str(dst))
+        return rid_map[rid]
+
+    def _extract_omath_text(node) -> str:
+        return "".join(mt.text for mt in node.findall(f".//{tag_mt}") if mt.text).strip()
+
+    def _extract_run_text_and_blips(r_el, blips_out: list[str]) -> str:
+        chunks: list[str] = []
+        for sub in r_el:
+            if sub.tag == tag_t and sub.text:
+                chunks.append(sub.text)
+            elif sub.tag == tag_tab:
+                chunks.append("\t")
+            elif sub.tag == tag_br:
+                chunks.append(" ")
+        for blip in r_el.findall(f".//{tag_blip}"):
+            rid = blip.get(attr_embed)
+            if rid and rid not in blips_out:
+                blips_out.append(rid)
+        return "".join(chunks)
+
+    def _extract_paragraph_content(p_el) -> tuple[str, list[str], int]:
+        parts: list[str] = []
+        blips: list[str] = []
+        eq_hits = 0
+        for child in p_el:
+            if child.tag == tag_r:
+                parts.append(_extract_run_text_and_blips(child, blips))
+            elif child.tag == tag_omath:
+                mt_txt = _extract_omath_text(child)
+                if mt_txt:
+                    parts.append(f"${mt_txt}$")
+                    eq_hits += 1
+            elif child.tag == tag_omath_para:
+                omaths = child.findall(tag_omath)
+                if omaths:
+                    for om in omaths:
+                        mt_txt = _extract_omath_text(om)
+                        if mt_txt:
+                            parts.append(f"${mt_txt}$")
+                            eq_hits += 1
+                else:
+                    mt_txt = _extract_omath_text(child)
+                    if mt_txt:
+                        parts.append(f"${mt_txt}$")
+                        eq_hits += 1
+            elif child.tag == tag_hyperlink:
+                for sub_r in child.findall(tag_r):
+                    parts.append(_extract_run_text_and_blips(sub_r, blips))
+        return "".join(parts).strip(), blips, eq_hits
+
+    blocks: list[tuple[str, str]] = []  # (block_kind, content)
+    seen_heading = False
+    list_num_idx = 0
+
+    for child in doc.element.body:
+        if child.tag == tag_p:
+            p_obj = Paragraph(child, doc)
+            style_name = (p_obj.style.name if p_obj.style and p_obj.style.name else "").strip()
+            p_text, p_blips, eq_hits = _extract_paragraph_content(child)
+            equations_count += eq_hits
+
+            for rid in p_blips:
+                exp = _export_blip(rid)
+                if exp is not None:
+                    f_num, rel_p = exp
+                    blocks.append(("image", f"![图 {f_num}]({rel_p})"))
+                    list_num_idx = 0
+
+            if not p_text:
+                continue
+
+            m_h = heading_re.match(style_name)
+            if m_h:
+                lvl = int(m_h.group(1))
+                hashes = "#" * (lvl + 1)
+                blocks.append(("heading", f"{hashes} {p_text}"))
+                sections_count += 1
+                seen_heading = True
+                list_num_idx = 0
+                continue
+
+            if not title and not seen_heading and not blocks and len(p_text) <= 120:
+                title = p_text
+                continue
+
+            low_style = style_name.lower()
+            if low_style.startswith("list number") or style_name.startswith("列表编号"):
+                list_num_idx += 1
+                blocks.append(("olist", f"{list_num_idx}. {p_text}"))
+                continue
+            if low_style.startswith("list bullet") or style_name.startswith("列表项目符号"):
+                list_num_idx = 0
+                blocks.append(("ulist", f"- {p_text}"))
+                continue
+
+            list_num_idx = 0
+            blocks.append(("para", p_text))
+
+        elif child.tag == tag_tbl:
+            list_num_idx = 0
+            trs = child.findall(tag_tr)
+            if not trs:
+                continue
+
+            # 识别 2 列公式编号表（含 <m:oMath>），还原为块级 $$...$$
+            if len(trs) == 1:
+                first_tcs = trs[0].findall(tag_tc)
+                if len(first_tcs) == 2 and first_tcs[0].find(f".//{tag_omath}") is not None:
+                    eq_txt = _extract_omath_text(first_tcs[0])
+                    if eq_txt:
+                        blocks.append(("equation", f"$$\n{eq_txt}\n$$"))
+                        equations_count += 1
+                        continue
+
+            # 抽取普通表格（按行内唯一 <w:tc> 去重防合并单元格重复）
+            raw_rows: list[list[str]] = []
+            tbl_blips: list[str] = []
+            for tr in trs:
+                seen_tc_ids: set[int] = set()
+                row_vals: list[str] = []
+                for tc in tr.findall(tag_tc):
+                    if id(tc) in seen_tc_ids:
+                        continue
+                    seen_tc_ids.add(id(tc))
+                    cell_parts: list[str] = []
+                    for cp in tc.findall(tag_p):
+                        ctext, cblips, ceq = _extract_paragraph_content(cp)
+                        equations_count += ceq
+                        for rid in cblips:
+                            if rid not in tbl_blips:
+                                tbl_blips.append(rid)
+                        if ctext:
+                            cell_parts.append(ctext)
+                    cell_str = " ".join(cell_parts).replace("\r", " ").replace("\n", " ").replace("|", r"\|").strip()
+                    row_vals.append(cell_str)
+                if row_vals:
+                    raw_rows.append(row_vals)
+
+            for rid in tbl_blips:
+                exp = _export_blip(rid)
+                if exp is not None:
+                    f_num, rel_p = exp
+                    blocks.append(("image", f"![图 {f_num}]({rel_p})"))
+
+            if not raw_rows:
+                continue
+            # 若整表仅承载图片且文字全空，跳过空 Markdown 表
+            if tbl_blips and all(all(not cell for cell in r) for r in raw_rows):
+                continue
+
+            max_cols = max(len(r) for r in raw_rows)
+            norm_rows = [r + [""] * (max_cols - len(r)) for r in raw_rows]
+            header_line = "| " + " | ".join(norm_rows[0]) + " |"
+            sep_line = "| " + " | ".join(["---"] * max_cols) + " |"
+            data_lines = ["| " + " | ".join(r) + " |" for r in norm_rows[1:]]
+            md_tbl = "\n".join([header_line, sep_line, *data_lines])
+            blocks.append(("table", md_tbl))
+            tables_count += 1
+
+    final_title = title or src_docx.stem
+    out_parts: list[str] = [_build_import_frontmatter(final_title, author=author)]
+    idx_b = 0
+    while idx_b < len(blocks):
+        bkind, bcontent = blocks[idx_b]
+        if bkind in ("ulist", "olist"):
+            grp = [bcontent]
+            idx_b += 1
+            while idx_b < len(blocks) and blocks[idx_b][0] == bkind:
+                grp.append(blocks[idx_b][1])
+                idx_b += 1
+            out_parts.append("\n".join(grp))
+        else:
+            out_parts.append(bcontent)
+            idx_b += 1
+
+    out_md.write_text("\n\n".join(out_parts) + "\n", encoding="utf-8")
+    return {
+        "ok": True,
+        "source": str(src_docx),
+        "output": str(out_md),
+        "assets": exported_assets,
+        "sections": sections_count,
+        "tables": tables_count,
+        "equations": equations_count,
+    }
+
+
+def import_pdf_to_markdown(
+    src_pdf: Path,
+    out_md: Path,
+    *,
+    assets_dir: Path | None = None,
+) -> dict[str, Any]:
+    """用 PyMuPDF 分析字号分布与图片，将存量 PDF 反向导入为带 YAML frontmatter 的规范 Markdown。"""
+    import pymupdf
+
+    src_pdf = Path(src_pdf)
+    out_md = Path(out_md)
+    out_md.parent.mkdir(parents=True, exist_ok=True)
+    resolved_assets = Path(assets_dir) if assets_dir is not None else (out_md.parent / "assets")
+
+    page_num_re = re.compile(
+        r"^(?:\d+|\d+\s*/\s*\d+|第\s*\d+\s*页(?:\s*/\s*共\s*\d+\s*页)?|Page\s+\d+(?:\s+of\s+\d+)?|-\s*\d+\s*-)$",
+        re.IGNORECASE,
+    )
+
+    with pymupdf.open(src_pdf) as doc:
+        page_count = len(doc)
+        meta_title = str((doc.metadata or {}).get("title") or "").strip()
+        meta_author = str((doc.metadata or {}).get("author") or "").strip()
+
+        # Pass 1: 统计所有非空 span 字号的字符加权中位数作为 body_size
+        size_weights: list[tuple[float, int]] = []
+        pages_dict: list[dict[str, Any]] = []
+        for page in doc:
+            pdict = page.get_text("dict")
+            pages_dict.append(pdict)
+            for blk in pdict.get("blocks", []):
+                if blk.get("type") != 0:
+                    continue
+                for line in blk.get("lines", []):
+                    for sp in line.get("spans", []):
+                        stxt = str(sp.get("text", "")).strip()
+                        if stxt:
+                            size_weights.append((round(float(sp.get("size", 10.5)), 2), len(stxt)))
+
+        if size_weights:
+            size_weights.sort(key=lambda x: x[0])
+            total_w = sum(w for _, w in size_weights)
+            acc = 0
+            body_size = size_weights[0][0]
+            for sz, w in size_weights:
+                acc += w
+                if acc >= total_w / 2:
+                    body_size = sz
+                    break
+        else:
+            body_size = 10.5
+
+        heading_thresh = body_size * 1.18
+
+        # 探测首页最大字号短行作为 title
+        detected_title = ""
+        title_line_key: tuple[int, int, int] | None = None
+        if pages_dict:
+            best_sz = 0.0
+            for b_idx, blk in enumerate(pages_dict[0].get("blocks", [])):
+                if blk.get("type") != 0:
+                    continue
+                for l_idx, line in enumerate(blk.get("lines", [])):
+                    spans = [sp for sp in line.get("spans", []) if str(sp.get("text", "")).strip()]
+                    if not spans:
+                        continue
+                    l_txt = "".join(str(sp.get("text", "")) for sp in spans).strip()
+                    if not l_txt or page_num_re.match(l_txt) or len(l_txt) > 60:
+                        continue
+                    l_sz = max(float(sp.get("size", 0.0)) for sp in spans)
+                    if l_sz >= heading_thresh and l_sz > best_sz:
+                        best_sz = l_sz
+                        detected_title = l_txt
+                        title_line_key = (0, b_idx, l_idx)
+
+        final_title = detected_title or meta_title or src_pdf.stem
+
+        # Pass 2: 逐页抽取标题、正文段落与有效图片
+        md_blocks: list[str] = []
+        exported_assets: list[str] = []
+        seen_xrefs: set[int] = set()
+        fig_counter = 0
+        has_h2 = False
+
+        for p_idx, (page, pdict) in enumerate(zip(doc, pages_dict)):
+            for b_idx, blk in enumerate(pdict.get("blocks", [])):
+                if blk.get("type") != 0:
+                    continue
+                para_buf: list[str] = []
+
+                def _flush_para() -> None:
+                    if para_buf:
+                        md_blocks.append(" ".join(para_buf).strip())
+                        para_buf.clear()
+
+                for l_idx, line in enumerate(blk.get("lines", [])):
+                    if title_line_key == (p_idx, b_idx, l_idx):
+                        continue
+                    spans = [sp for sp in line.get("spans", []) if str(sp.get("text", "")).strip()]
+                    if not spans:
+                        continue
+                    l_txt = "".join(str(sp.get("text", "")) for sp in spans).strip()
+                    if not l_txt or page_num_re.match(l_txt):
+                        continue
+                    total_c = sum(len(str(sp.get("text", "")).strip()) for sp in spans)
+                    avg_sz = sum(float(sp.get("size", body_size)) * len(str(sp.get("text", "")).strip()) for sp in spans) / max(1, total_c)
+                    if avg_sz >= heading_thresh and len(l_txt) <= 60:
+                        _flush_para()
+                        if not has_h2 or avg_sz >= body_size * 1.18:
+                            prefix = "##" if (not has_h2 or avg_sz >= body_size * 1.18) else "###"
+                            # 若存在更小一层大字号子标题（已出现过大字号标题且当前明显小于标题字号）
+                            if has_h2 and detected_title and avg_sz < body_size * 1.25 and avg_sz < heading_thresh * 1.05:
+                                prefix = "###"
+                            else:
+                                prefix = "##"
+                                has_h2 = True
+                            md_blocks.append(f"{prefix} {l_txt}")
+                    else:
+                        para_buf.append(l_txt)
+                _flush_para()
+
+            for img_info in page.get_images(full=True):
+                xref = int(img_info[0])
+                if xref in seen_xrefs:
+                    continue
+                seen_xrefs.add(xref)
+                img_dict = doc.extract_image(xref)
+                if not img_dict:
+                    continue
+                w = int(img_dict.get("width", 0))
+                h = int(img_dict.get("height", 0))
+                if w < 40 or h < 40:
+                    continue
+                ext = str(img_dict.get("ext", "png")).lower() or "png"
+                img_bytes = img_dict.get("image")
+                if not img_bytes:
+                    continue
+                resolved_assets.mkdir(parents=True, exist_ok=True)
+                fig_counter += 1
+                dst = resolved_assets / f"pdf_fig_{fig_counter:03d}.{ext}"
+                dst.write_bytes(img_bytes)
+                rel_str = os.path.relpath(dst, out_md.parent).replace("\\", "/")
+                exported_assets.append(str(dst))
+                md_blocks.append(f"![图 {fig_counter}]({rel_str})")
+
+    frontmatter = _build_import_frontmatter(final_title, author=meta_author)
+    out_text = frontmatter + ("\n\n" + "\n\n".join(md_blocks) if md_blocks else "") + "\n"
+    out_md.write_text(out_text, encoding="utf-8")
+    return {
+        "ok": True,
+        "source": str(src_pdf),
+        "output": str(out_md),
+        "pages": page_count,
+        "body_size": round(body_size, 2),
+        "assets": exported_assets,
+    }
+
+
 def init_paper_project(out_dir: Path, *, template: str = "cn-article") -> dict[str, Any]:
     """在 out_dir 一键生成开箱即可 compile 的单源 Markdown 论文脚手架（manuscript.md + refs.bib + fig1.chart.json）。"""
     tpl = template.strip().lower()
@@ -951,6 +1470,16 @@ def main(argv: list[str] | None = None) -> int:
     p_cmp.add_argument("--template-docx", type=Path, help="可选：复用已有高校/期刊 .docx 样式模板")
     p_cmp.add_argument("--visual-audit", action="store_true", help="对 DOCX(经LibreOffice) 与 PDF 开启视觉灰度审计")
 
+    p_imp_docx = sub.add_parser("import-docx", help="将存量 .docx 反向导入为带 YAML frontmatter 的规范 Markdown")
+    p_imp_docx.add_argument("source", type=Path, help="源 .docx 路径")
+    p_imp_docx.add_argument("--out", type=Path, required=True, help="输出 .md 路径")
+    p_imp_docx.add_argument("--assets-dir", type=Path, help="可选：抽出图片存放目录（默认 <out同级>/assets）")
+
+    p_imp_pdf = sub.add_parser("import-pdf", help="将存量 .pdf 反向导入为带 YAML frontmatter 的规范 Markdown")
+    p_imp_pdf.add_argument("source", type=Path, help="源 .pdf 路径")
+    p_imp_pdf.add_argument("--out", type=Path, required=True, help="输出 .md 路径")
+    p_imp_pdf.add_argument("--assets-dir", type=Path, help="可选：抽出图片存放目录（默认 <out同级>/assets）")
+
     args = parser.parse_args(argv)
     if args.cmd == "init":
         res = init_paper_project(args.out_dir, template=args.template)
@@ -974,6 +1503,14 @@ def main(argv: list[str] | None = None) -> int:
             template_docx=args.template_docx,
             visual_audit=args.visual_audit,
         )
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0 if res["ok"] else 1
+    if args.cmd == "import-docx":
+        res = import_docx_to_markdown(args.source, args.out, assets_dir=args.assets_dir)
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0 if res["ok"] else 1
+    if args.cmd == "import-pdf":
+        res = import_pdf_to_markdown(args.source, args.out, assets_dir=args.assets_dir)
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return 0 if res["ok"] else 1
     return 0

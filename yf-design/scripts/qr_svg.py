@@ -1,4 +1,4 @@
-"""零第三方依赖 ISO/IEC 18004 标准 QR Code 编码与矢量 SVG 生成引擎（支持 Version 1–6、EC L/M 与 OKLCH 对比度保护）。"""
+"""零第三方依赖 ISO/IEC 18004 标准 QR Code 编码与矢量 SVG 生成引擎（支持 Version 1–10、EC L/M 与 OKLCH 对比度保护）。"""
 from __future__ import annotations
 
 import html
@@ -13,21 +13,29 @@ from palette import (
     resolve_theme,
 )
 
-# ISO/IEC 18004 Version 1–6 (L, M) 容量与块划分表:
-# (version, ec_level) -> (total_data_codewords, ec_per_block, num_blocks, data_per_block)
-_VERSION_SPECS: dict[tuple[int, str], tuple[int, int, int, int]] = {
-    (1, "L"): (19, 7, 1, 19),
-    (1, "M"): (16, 10, 1, 16),
-    (2, "L"): (34, 10, 1, 34),
-    (2, "M"): (28, 16, 1, 28),
-    (3, "L"): (55, 15, 1, 55),
-    (3, "M"): (44, 26, 1, 44),
-    (4, "L"): (80, 20, 1, 80),
-    (4, "M"): (64, 18, 2, 32),
-    (5, "L"): (108, 26, 1, 108),
-    (5, "M"): (86, 24, 2, 43),
-    (6, "L"): (136, 18, 2, 68),
-    (6, "M"): (108, 16, 4, 27),
+# ISO/IEC 18004 Version 1–10 (L, M) 容量与 Group 1 + Group 2 块划分表:
+# (version, ec_level) -> (total_data_codewords, ec_per_block, g1_blocks, g1_data_cw, g2_blocks, g2_data_cw)
+_VERSION_SPECS: dict[tuple[int, str], tuple[int, int, int, int, int, int]] = {
+    (1, "L"): (19, 7, 1, 19, 0, 0),
+    (1, "M"): (16, 10, 1, 16, 0, 0),
+    (2, "L"): (34, 10, 1, 34, 0, 0),
+    (2, "M"): (28, 16, 1, 28, 0, 0),
+    (3, "L"): (55, 15, 1, 55, 0, 0),
+    (3, "M"): (44, 26, 1, 44, 0, 0),
+    (4, "L"): (80, 20, 1, 80, 0, 0),
+    (4, "M"): (64, 18, 2, 32, 0, 0),
+    (5, "L"): (108, 26, 1, 108, 0, 0),
+    (5, "M"): (86, 24, 2, 43, 0, 0),
+    (6, "L"): (136, 18, 2, 68, 0, 0),
+    (6, "M"): (108, 16, 4, 27, 0, 0),
+    (7, "L"): (156, 20, 2, 78, 0, 0),
+    (7, "M"): (124, 18, 4, 31, 0, 0),
+    (8, "L"): (194, 24, 2, 97, 0, 0),
+    (8, "M"): (154, 22, 2, 38, 2, 39),
+    (9, "L"): (232, 30, 2, 116, 0, 0),
+    (9, "M"): (182, 22, 3, 36, 2, 37),
+    (10, "L"): (274, 18, 2, 68, 2, 69),
+    (10, "M"): (216, 26, 4, 43, 1, 44),
 }
 
 _ALIGNMENT_CENTERS: dict[int, tuple[int, ...]] = {
@@ -37,6 +45,10 @@ _ALIGNMENT_CENTERS: dict[int, tuple[int, ...]] = {
     4: (6, 26),
     5: (6, 30),
     6: (6, 34),
+    7: (6, 22, 38),
+    8: (6, 24, 42),
+    9: (6, 26, 46),
+    10: (6, 28, 50),
 }
 
 _EC_FORMAT_BITS: dict[str, int] = {
@@ -98,12 +110,19 @@ def _append_bits(bits: list[int], value: int, width: int) -> None:
         bits.append((value >> shift) & 1)
 
 
+def _max_byte_capacity(version: int, ec_level: str) -> int:
+    total_data = _VERSION_SPECS[(version, ec_level)][0]
+    # Byte mode: V1–V9 为 4+8=12 bits (上限 total_data - 2)；V10 为 4+16=20 bits (上限 total_data - 3)
+    return total_data - (2 if version <= 9 else 3)
+
+
 def _encode_codewords(raw: bytes, version: int, ec_level: str) -> list[int]:
-    total_data, ec_per_block, num_blocks, data_per_block = _VERSION_SPECS[(version, ec_level)]
+    total_data, ec_per_block, g1_blocks, g1_data_cw, g2_blocks, g2_data_cw = _VERSION_SPECS[(version, ec_level)]
     bits: list[int] = []
-    # Byte mode (0100) + 8-bit character count (Versions 1–9)
+    # Byte mode (0100) + 字符计数位宽（V1–V9: 8-bit; V10: 16-bit）
+    count_bits = 8 if version <= 9 else 16
     _append_bits(bits, 0b0100, 4)
-    _append_bits(bits, len(raw), 8)
+    _append_bits(bits, len(raw), count_bits)
     for b in raw:
         _append_bits(bits, b, 8)
 
@@ -126,22 +145,39 @@ def _encode_codewords(raw: bytes, version: int, ec_level: str) -> list[int]:
         data_cw.append(pad_bytes[pad_idx & 1])
         pad_idx += 1
 
-    # 切分为数据块并计算各自 RS 纠错码字
-    data_blocks = [
-        data_cw[i * data_per_block : (i + 1) * data_per_block]
-        for i in range(num_blocks)
-    ]
+    # 按 Group 1 + Group 2 顺序切分为数据块并计算各自 RS 纠错码字
+    data_blocks: list[list[int]] = []
+    offset = 0
+    for _ in range(g1_blocks):
+        data_blocks.append(data_cw[offset : offset + g1_data_cw])
+        offset += g1_data_cw
+    for _ in range(g2_blocks):
+        data_blocks.append(data_cw[offset : offset + g2_data_cw])
+        offset += g2_data_cw
     ec_blocks = [_rs_encode(blk, ec_per_block) for blk in data_blocks]
 
-    # 交错输出数据码字 + 交错输出 EC 码字
+    # 交错输出数据码字（兼容不等长块） + 交错输出 EC 码字
+    max_data_len = max(len(blk) for blk in data_blocks)
     interleaved: list[int] = []
-    for i in range(data_per_block):
+    for i in range(max_data_len):
         for blk in data_blocks:
-            interleaved.append(blk[i])
+            if i < len(blk):
+                interleaved.append(blk[i])
     for i in range(ec_per_block):
         for ec in ec_blocks:
             interleaved.append(ec[i])
     return interleaved
+
+
+def _version_info_bits(version: int) -> int:
+    """计算 ISO/IEC 18004 18-bit BCH(18,6) Version Information（生成多项式 0x1F25，仅 version >= 7）。"""
+    if version < 7:
+        return 0
+    rem = version << 12
+    for i in range(17, 11, -1):
+        if (rem >> i) & 1:
+            rem ^= 0x1F25 << (i - 12)
+    return (version << 12) | rem
 
 
 def _format_bits(ec_level: str, mask_id: int) -> int:
@@ -260,7 +296,7 @@ def _penalty_score(matrix: list[list[bool]]) -> int:
 
 
 def encode_qr_matrix(data: str, *, ec_level: str = "M") -> tuple[list[list[bool]], int]:
-    """将 UTF-8 字符串按 ISO/IEC 18004 Byte mode 编码为 QR 布尔矩阵与版本号（Version 1–6）。"""
+    """将 UTF-8 字符串按 ISO/IEC 18004 Byte mode 编码为 QR 布尔矩阵与版本号（Version 1–10）。"""
     if not isinstance(data, str) or not data:
         raise ValueError("QR 编码内容必须为非空字符串。")
     ec = str(ec_level or "M").strip().upper()
@@ -269,15 +305,14 @@ def encode_qr_matrix(data: str, *, ec_level: str = "M") -> tuple[list[list[bool]
 
     raw = data.encode("utf-8")
     version: int | None = None
-    for v in range(1, 7):
-        total_data = _VERSION_SPECS[(v, ec)][0]
-        if len(raw) <= total_data - 2:
+    for v in range(1, 11):
+        if len(raw) <= _max_byte_capacity(v, ec):
             version = v
             break
     if version is None:
-        max_bytes = _VERSION_SPECS[(6, ec)][0] - 2
+        max_bytes = _max_byte_capacity(10, ec)
         raise ValueError(
-            f"输入内容过长（{len(raw)} 字节），超出 QR Version 6 (EC={ec}) 最大容量 {max_bytes} 字节。"
+            f"输入内容过长（{len(raw)} 字节），超出 QR Version 10 (EC={ec}) 最大容量 {max_bytes} 字节。"
         )
 
     codewords = _encode_codewords(raw, version, ec)
@@ -322,7 +357,7 @@ def encode_qr_matrix(data: str, *, ec_level: str = "M") -> tuple[list[list[bool]
         is_func[r][8] = True
     set_func(4 * version + 9, 8, True)
 
-    # 4. Version 2–6 Alignment patterns（避开 3 个 Finder 区域）
+    # 4. Version 2–10 Alignment patterns（避开 3 个 Finder 区域）
     centers = _ALIGNMENT_CENTERS[version]
     for cr in centers:
         for cc in centers:
@@ -331,6 +366,16 @@ def encode_qr_matrix(data: str, *, ec_level: str = "M") -> tuple[list[list[bool]
             for dr in range(-2, 3):
                 for dc in range(-2, 3):
                     set_func(cr + dr, cc + dc, max(abs(dr), abs(dc)) != 1)
+
+    # 4.5 Version >= 7 双区域 18-bit BCH(18,6) Version Information（须在数据填充与掩码前写入）
+    if version >= 7:
+        vbits = _version_info_bits(version)
+        for i in range(18):
+            bit = bool((vbits >> i) & 1)
+            r_tr = i // 3
+            c_tr = n - 11 + (i % 3)
+            set_func(r_tr, c_tr, bit)
+            set_func(c_tr, r_tr, bit)
 
     # 5. 标准蛇形两列数据填充（跳过第 6 列，上行/下行交替）
     bit_idx = 0

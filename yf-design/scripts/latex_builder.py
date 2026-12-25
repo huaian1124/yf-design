@@ -59,6 +59,16 @@ def _spec_feature_flags(spec: dict[str, Any]) -> tuple[bool, bool]:
     return has_code, has_subfig
 
 
+def _spec_has_callouts(spec: dict[str, Any]) -> bool:
+    """递归扫描章节树，判断是否包含学术定理/引理/算法/提示框。"""
+    def _walk(sec: dict[str, Any]) -> bool:
+        if sec.get("callouts"):
+            return True
+        return any(_walk(sub) for sub in sec.get("subsections", []) if isinstance(sub, dict))
+
+    return any(_walk(sec) for sec in spec.get("sections", []) if isinstance(sec, dict))
+
+
 def _esc_tex(text: Any) -> str:
     s = str(text)
     repl = (
@@ -82,7 +92,7 @@ _TEX_INLINE_RE = re.compile(
     r"(?P<md_cite>\[@[A-Za-z0-9_:\-.;\s@]+\])"
     r"|(?P<math>\$(?!\s)[^$\n]+?(?<!\s)\$)"
     r"|(?P<tex_cmd>\\(?:cite[a-zA-Z*]*|ref|eqref|pageref|autoref|label|textbf|textit|emph|texttt)\{[^}]+\})"
-    r"|@(?P<xref>(?:fig|tab|eq):[A-Za-z0-9_:\-]+)"
+    r"|@(?P<xref>(?:fig|tab|eq|thm|lem|alg|note):[A-Za-z0-9_:\-]+)"
     r"|\[\^(?P<fn_id>[^\]]+)\]"
 )
 
@@ -127,6 +137,14 @@ def _render_tex_inline(
                 parts.append(f"图~\\ref{{{lbl}}}")
             elif lbl.startswith("tab:"):
                 parts.append(f"表~\\ref{{{lbl}}}")
+            elif lbl.startswith("thm:"):
+                parts.append(f"定理~\\ref{{{lbl}}}")
+            elif lbl.startswith("lem:"):
+                parts.append(f"引理~\\ref{{{lbl}}}")
+            elif lbl.startswith("alg:"):
+                parts.append(f"算法~\\ref{{{lbl}}}")
+            elif lbl.startswith("note:"):
+                parts.append(f"说明~\\ref{{{lbl}}}")
             else:
                 parts.append(f"式~\\eqref{{{lbl}}}")
         elif m.group("fn_id"):
@@ -198,6 +216,7 @@ def generate_latex_project(
 
     has_cjk = _spec_has_cjk(spec)
     has_code, has_subfig = _spec_feature_flags(spec)
+    has_callout = _spec_has_callouts(spec)
     cjk_pkg = "\\usepackage[heading=false]{ctex}\n" if has_cjk else ""
     subcap_pkg = ""
     if has_subfig:
@@ -296,6 +315,32 @@ def generate_latex_project(
         preamble += subcap_pkg
     if listings_block:
         preamble += listings_block
+    if has_callout:
+        preamble += (
+            "\\newcounter{yfthm}\n"
+            "\\newcounter{yflem}\n"
+            "\\newcounter{yfalg}\n"
+            "\\newcounter{yfnote}\n"
+            "\\newcommand{\\yfcallout}[2]{%\n"
+            "  \\par\\medskip\\noindent\n"
+            "  \\colorbox{yfAccentSoft}{%\n"
+            "    \\parbox{\\dimexpr\\linewidth-2\\fboxsep\\relax}{%\n"
+            "      {\\bfseries\\color{yfAccent}#1}\\par\\smallskip\n"
+            "      #2%\n"
+            "    }%\n"
+            "  }\\par\\medskip\n"
+            "}\n"
+            "\\newcommand{\\yfalgorithm}[2]{%\n"
+            "  \\par\\medskip\\noindent\n"
+            "  \\begin{minipage}{\\linewidth}\n"
+            "    \\hrule height 1.1pt\\vspace{3pt}\n"
+            "    {\\bfseries\\color{yfAccent}#1}\\par\\vspace{3pt}\n"
+            "    \\hrule height 0.5pt\\vspace{4pt}\n"
+            "    #2\\par\\vspace{4pt}\n"
+            "    \\hrule height 1.1pt\n"
+            "  \\end{minipage}\\par\\medskip\n"
+            "}\n"
+        )
 
     sections_tex: list[str] = []
     fig_idx = 0
@@ -317,6 +362,34 @@ def generate_latex_project(
                 for b in sec["bullets"]
             )
             sections_tex.append(f"\\begin{{itemize}}\n{items}\n\\end{{itemize}}\n")
+        if sec.get("ordered_bullets"):
+            oitems = "\n".join(
+                f"  \\item {_render_tex_inline(ob, valid_bib_keys=bib_key_set, footnotes=footnotes_map)}"
+                for ob in sec["ordered_bullets"]
+            )
+            sections_tex.append(f"\\begin{{enumerate}}\n{oitems}\n\\end{{enumerate}}\n")
+        _callout_meta = {
+            "theorem": ("yfthm", "定理"),
+            "lemma": ("yflem", "引理"),
+            "algorithm": ("yfalg", "算法"),
+            "note": ("yfnote", "说明"),
+        }
+        for co in sec.get("callouts", []):
+            if not isinstance(co, dict):
+                continue
+            ckind = str(co.get("kind", "note")).strip().lower()
+            ctr_name, cn_name = _callout_meta.get(ckind, ("yfnote", "说明"))
+            ctitle_raw = str(co.get("title") or "").strip()
+            head_tex = f"{cn_name}~\\arabic{{{ctr_name}}}" + (f"（{_esc_tex(ctitle_raw)}）" if ctitle_raw else "")
+            co_lbl = str(co.get("label") or "").strip()
+            lbl_tex = f"\\label{{{co_lbl}}}" if co_lbl else ""
+            body_lines = [ln for ln in str(co.get("body") or "").splitlines() if ln.strip()]
+            body_tex = " \\par ".join(
+                _render_tex_inline(ln, valid_bib_keys=bib_key_set, footnotes=footnotes_map)
+                for ln in body_lines
+            )
+            macro = "\\yfalgorithm" if ckind == "algorithm" else "\\yfcallout"
+            sections_tex.append(f"\\phantomsection\\refstepcounter{{{ctr_name}}}{lbl_tex}\n{macro}{{{head_tex}}}{{{body_tex}}}\n")
         for cb in sec.get("code_blocks", []):
             code_raw = cb.get("code", "") if isinstance(cb, dict) else str(cb)
             lang_raw = (cb.get("lang") or cb.get("language") or "") if isinstance(cb, dict) else ""

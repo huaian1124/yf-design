@@ -224,9 +224,23 @@ _INLINE_HTML_RE = re.compile(
     r"|(?P<bold_tok>\*\*[^*\n]+?\*\*)"
     r"|(?P<italic_tok>(?<!\*)\*[^*\n]+?\*(?!\*))"
     r"|(?P<cite_tok>\[@[A-Za-z0-9_:\-.;\s@]+\])"
-    r"|@(?P<xref_tok>(?:fig|tab|eq):[A-Za-z0-9_:\-]+)"
+    r"|@(?P<xref_tok>(?:fig|tab|eq|thm|lem|alg|note):[A-Za-z0-9_:\-]+)"
     r"|\[\^(?P<fn_id>[^\]]+)\]"
 )
+
+_CALLOUT_CN_NAMES: dict[str, str] = {
+    "theorem": "定理",
+    "lemma": "引理",
+    "algorithm": "算法",
+    "note": "说明",
+}
+
+_XREF_PREFIX_CN: dict[str, str] = {
+    "thm": "定理",
+    "lem": "引理",
+    "alg": "算法",
+    "note": "说明",
+}
 
 
 def _safe_xref_id(label: str) -> str:
@@ -376,9 +390,21 @@ def render_paper_html(
     _pre_fig = 0
     _pre_tbl = 0
     _pre_eq = 0
+    _pre_callout: dict[str, int] = {"theorem": 0, "lemma": 0, "algorithm": 0, "note": 0}
 
     def _prescan_xrefs(sec_obj: dict[str, Any]) -> None:
         nonlocal _pre_fig, _pre_tbl, _pre_eq
+        for co in sec_obj.get("callouts", []):
+            if isinstance(co, dict):
+                ckind = str(co.get("kind", "note")).strip().lower()
+                if ckind not in _pre_callout:
+                    ckind = "note"
+                _pre_callout[ckind] += 1
+                if co.get("label"):
+                    lbl = str(co["label"]).strip()
+                    pref = lbl.split(":", 1)[0].lower() if ":" in lbl else ""
+                    cn_lbl = _XREF_PREFIX_CN.get(pref, _CALLOUT_CN_NAMES.get(ckind, "说明"))
+                    xref_map[lbl] = (f"{cn_lbl} {_pre_callout[ckind]}", _safe_xref_id(lbl))
         for eq in sec_obj.get("equations", []):
             _pre_eq += 1
             if isinstance(eq, dict) and eq.get("label"):
@@ -412,6 +438,7 @@ def render_paper_html(
         str(k).strip(): str(v) for k, v in (spec.get("footnotes") or {}).items()
     }
     fn_order: list[str] = []
+    callout_counts: dict[str, int] = {"theorem": 0, "lemma": 0, "algorithm": 0, "note": 0}
 
     def _emit_section(sec: dict[str, Any], level: int = 2) -> None:
         nonlocal fig_idx, tbl_idx, eq_idx
@@ -428,6 +455,34 @@ def render_paper_html(
                 for b in sec["bullets"]
             )
             body_parts.append(f"<ul>{items}</ul>")
+        if sec.get("ordered_bullets"):
+            oitems = "".join(
+                f"<li>{_render_inline_html(str(ob), cite_map=cite_map, xref_map=xref_map, footnotes=footnotes_map, fn_order=fn_order)}</li>"
+                for ob in sec["ordered_bullets"]
+            )
+            body_parts.append(f"<ol>{oitems}</ol>")
+        for co in sec.get("callouts", []):
+            if not isinstance(co, dict):
+                continue
+            ckind = str(co.get("kind", "note")).strip().lower()
+            if ckind not in callout_counts:
+                ckind = "note"
+            callout_counts[ckind] += 1
+            cn_name = _CALLOUT_CN_NAMES.get(ckind, "说明")
+            ctitle = str(co.get("title") or "").strip()
+            head_txt = f"{cn_name} {callout_counts[ckind]}" + (f"（{ctitle}）" if ctitle else "")
+            co_lbl = str(co.get("label") or "").strip()
+            co_id_attr = f' id="xref-{_safe_xref_id(co_lbl)}"' if co_lbl else ""
+            body_lines = [ln for ln in str(co.get("body") or "").splitlines() if ln.strip()]
+            co_body_html = "".join(
+                f"<p>{_render_inline_html(ln, cite_map=cite_map, xref_map=xref_map, footnotes=footnotes_map, fn_order=fn_order)}</p>"
+                for ln in body_lines
+            )
+            body_parts.append(
+                f'<div class="callout-box" data-kind="{html.escape(ckind)}"{co_id_attr}>'
+                f'<div class="callout-title">{html.escape(head_txt)}</div>'
+                f'<div class="callout-body">{co_body_html}</div></div>'
+            )
         for cb in sec.get("code_blocks", []):
             code_str = cb.get("code", "") if isinstance(cb, dict) else str(cb)
             lang = cb.get("lang", "") if isinstance(cb, dict) else ""
@@ -474,9 +529,14 @@ def render_paper_html(
                     for v in r
                 )
                 trs.append(f"<tr>{tds}</tr>")
+            tbl_note_raw = str(tbl.get("note") or "").strip()
+            note_html = ""
+            if tbl_note_raw:
+                note_str = tbl_note_raw if re.match(r"^(?:注[：:]|Note\s*:)", tbl_note_raw, re.IGNORECASE) else f"注：{tbl_note_raw}"
+                note_html = f'<div class="tbl-note">{html.escape(note_str)}</div>'
             body_parts.append(
                 f'<figure class="tbl-block"{tbl_id_attr}><figcaption>{cap}</figcaption>'
-                f'<table><thead>{group_tr}<tr>{ths}</tr></thead><tbody>{"".join(trs)}</tbody></table></figure>'
+                f'<table><thead>{group_tr}<tr>{ths}</tr></thead><tbody>{"".join(trs)}</tbody></table>{note_html}</figure>'
             )
         for fig in sec.get("figures", []):
             fig_idx += 1
@@ -646,8 +706,51 @@ p {{
   orphans: 3;
   widows: 3;
 }}
-ul {{ margin: 4pt 0 8pt; padding-left: 1.4em; }}
+ul, ol {{ margin: 4pt 0 8pt; padding-left: 1.5em; }}
 li {{ margin-bottom: 3pt; }}
+.callout-box {{
+  margin: 9pt 0;
+  padding: 8pt 11pt;
+  background: var(--accent-soft);
+  border-left: 2.5pt solid var(--accent);
+  break-inside: avoid;
+  page-break-inside: avoid;
+}}
+.callout-box[data-kind="algorithm"] {{
+  background: transparent;
+  border-left: none;
+  border-top: 1.4pt solid var(--accent);
+  border-bottom: 1.4pt solid var(--accent);
+  padding: 6pt 4pt;
+}}
+.callout-title {{
+  font-family: 'Noto Sans SC', 'SimHei', 'Microsoft YaHei', sans-serif;
+  font-weight: 700;
+  font-size: 9.8pt;
+  color: var(--accent);
+  margin-bottom: 4pt;
+}}
+.callout-box[data-kind="algorithm"] .callout-title {{
+  border-bottom: 0.7pt solid var(--accent);
+  padding-bottom: 3.5pt;
+  margin-bottom: 5pt;
+}}
+.callout-body p {{
+  margin: 0 0 3pt;
+  text-indent: 0;
+  font-size: 9.5pt;
+  line-height: 1.52;
+}}
+.callout-body p:last-child {{
+  margin-bottom: 0;
+}}
+.tbl-note {{
+  margin-top: 4pt;
+  font-size: 8.4pt;
+  line-height: 1.4;
+  color: var(--muted);
+  text-align: left;
+}}
 .eq-row {{
   display: flex;
   align-items: center;

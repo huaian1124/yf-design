@@ -181,9 +181,23 @@ _INLINE_RICH_RE = re.compile(
     r"|(?P<bold_tok>\*\*[^*\n]+?\*\*)"
     r"|(?P<italic_tok>(?<!\*)\*[^*\n]+?\*(?!\*))"
     r"|(?P<cite_tok>\[@[A-Za-z0-9_:\-.;\s@]+\])"
-    r"|@(?P<xref_tok>(?:fig|tab|eq):[A-Za-z0-9_:\-]+)"
+    r"|@(?P<xref_tok>(?:fig|tab|eq|thm|lem|alg|note):[A-Za-z0-9_:\-]+)"
     r"|\[\^(?P<fn_id>[^\]]+)\]"
 )
+
+_CALLOUT_CN_NAMES: dict[str, str] = {
+    "theorem": "定理",
+    "lemma": "引理",
+    "algorithm": "算法",
+    "note": "说明",
+}
+
+_XREF_PREFIX_CN: dict[str, str] = {
+    "thm": "定理",
+    "lem": "引理",
+    "alg": "算法",
+    "note": "说明",
+}
 
 
 def _format_cite_token_docx(raw_token: str, cite_map: dict[str, int] | None) -> str:
@@ -366,6 +380,120 @@ def _add_code_block(
         _bind_east_asia_font(cr, "Consolas", body_cn)
 
 
+def _add_callout_box(
+    doc,
+    kind: str,
+    title: str,
+    body: str,
+    *,
+    number: int = 1,
+    accent_hex: str = "1F4E79",
+    bg_hex: str = "F4F7FA",
+    ink_hex: str = "1A1C20",
+    body_en: str = "Times New Roman",
+    body_cn: str = "SimSun",
+    heading_cn: str = "SimHei",
+    cite_map: dict[str, int] | None = None,
+    xref_map: dict[str, str] | None = None,
+    footnotes: dict[str, str] | None = None,
+    fn_order: list[str] | None = None,
+) -> None:
+    """渲染学术定理/引理/算法/提示框：algorithm 采用三线算法框，其余采用左侧强调色粗边+柔和底纹卡片。"""
+    from docx.enum.table import WD_TABLE_ALIGNMENT
+    from docx.shared import Pt, RGBColor
+
+    k = kind.strip().lower()
+    cn_name = _CALLOUT_CN_NAMES.get(k, "说明")
+    header_txt = f"{cn_name} {number}" + (f"（{title}）" if title.strip() else "")
+    accent_rgb = RGBColor(*_rgb_tuple(accent_hex))
+    ink_rgb = RGBColor(*_rgb_tuple(ink_hex))
+
+    if k == "algorithm":
+        tbl = doc.add_table(rows=2, cols=1)
+        tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
+        tbl.autofit = True
+        top_rule = {"val": "single", "sz": 12, "color": _hex6(accent_hex)}
+        mid_rule = {"val": "single", "sz": 6, "color": _hex6(accent_hex)}
+        bot_rule = {"val": "single", "sz": 12, "color": _hex6(accent_hex)}
+
+        c_head = tbl.cell(0, 0)
+        _set_cell_borders(c_head, top=top_rule, bottom=mid_rule)
+        _set_cell_margins(c_head, top=60, bottom=60, left=100, right=100)
+        hp = c_head.paragraphs[0]
+        hp.paragraph_format.space_before = Pt(0)
+        hp.paragraph_format.space_after = Pt(0)
+        hr = hp.add_run(header_txt)
+        hr.bold = True
+        hr.font.size = Pt(10.5)
+        hr.font.color.rgb = accent_rgb
+        _bind_east_asia_font(hr, body_en, heading_cn)
+
+        c_body = tbl.cell(1, 0)
+        _set_cell_borders(c_body, bottom=bot_rule)
+        _set_cell_margins(c_body, top=70, bottom=70, left=100, right=100)
+        body_lines = [ln for ln in body.splitlines() if ln.strip()] or [""]
+        for idx, ln in enumerate(body_lines):
+            bp = c_body.paragraphs[0] if idx == 0 else c_body.add_paragraph()
+            bp.paragraph_format.space_before = Pt(0)
+            bp.paragraph_format.space_after = Pt(2)
+            bp.paragraph_format.line_spacing = 1.25
+            _append_rich_runs(
+                bp,
+                ln,
+                body_en=body_en,
+                body_cn=body_cn,
+                cite_map=cite_map,
+                xref_map=xref_map,
+                footnotes=footnotes,
+                fn_order=fn_order,
+            )
+            for r in bp.runs:
+                if r.font.size is None:
+                    r.font.size = Pt(9.8)
+                if r.font.color.rgb is None:
+                    r.font.color.rgb = ink_rgb
+    else:
+        tbl = doc.add_table(rows=1, cols=1)
+        tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
+        tbl.autofit = True
+        cell = tbl.cell(0, 0)
+        thick_left = {"val": "single", "sz": 18, "color": _hex6(accent_hex)}
+        _set_cell_borders(cell, left=thick_left)
+        _set_cell_margins(cell, top=80, bottom=80, left=140, right=120)
+        _set_cell_shading(cell, bg_hex)
+
+        hp = cell.paragraphs[0]
+        hp.paragraph_format.space_before = Pt(0)
+        hp.paragraph_format.space_after = Pt(4)
+        hr = hp.add_run(header_txt)
+        hr.bold = True
+        hr.font.size = Pt(10.5)
+        hr.font.color.rgb = accent_rgb
+        _bind_east_asia_font(hr, body_en, heading_cn)
+
+        body_lines = [ln for ln in body.splitlines() if ln.strip()] or [""]
+        for ln in body_lines:
+            bp = cell.add_paragraph()
+            bp.paragraph_format.space_before = Pt(0)
+            bp.paragraph_format.space_after = Pt(2)
+            bp.paragraph_format.line_spacing = 1.3
+            _append_rich_runs(
+                bp,
+                ln,
+                body_en=body_en,
+                body_cn=body_cn,
+                cite_map=cite_map,
+                xref_map=xref_map,
+                footnotes=footnotes,
+                fn_order=fn_order,
+            )
+            for r in bp.runs:
+                if r.font.size is None:
+                    r.font.size = Pt(10)
+                if r.font.color.rgb is None:
+                    r.font.color.rgb = ink_rgb
+
+
 def _add_booktabs_table(
     doc,
     headers: list[str],
@@ -378,6 +506,8 @@ def _add_booktabs_table(
     body_en: str = "Times New Roman",
     zebra_hex: str | None = None,
     header_groups: list[dict[str, Any]] | None = None,
+    note: str | None = None,
+    muted_hex: str = "5A6270",
 ) -> None:
     from docx.enum.table import WD_TABLE_ALIGNMENT
     from docx.enum.text import WD_ALIGN_PARAGRAPH
@@ -471,6 +601,17 @@ def _add_booktabs_table(
             r.font.size = Pt(10)
             r.font.color.rgb = RGBColor(*_rgb_tuple(ink_hex))
             _bind_east_asia_font(r, body_en, body_cn)
+
+    if note and str(note).strip():
+        note_raw = str(note).strip()
+        note_str = note_raw if re.match(r"^(?:注[：:]|Note\s*:)", note_raw, re.IGNORECASE) else f"注：{note_raw}"
+        np = doc.add_paragraph()
+        np.paragraph_format.space_before = Pt(3)
+        np.paragraph_format.space_after = Pt(8)
+        nr = np.add_run(note_str)
+        nr.font.size = Pt(8.5)
+        nr.font.color.rgb = RGBColor(*_rgb_tuple(muted_hex))
+        _bind_east_asia_font(nr, body_en, body_cn)
 
 
 def _add_subfigures_block(
@@ -666,6 +807,123 @@ def visual_audit_docx(docx_path: Path) -> dict[str, Any]:
     }
 
 
+def _find_and_split_span_in_paragraph(p, target_text: str):
+    """在 <w:p> 中跨连续纯文本 <w:r> 精确定位 target_text，仅在首尾边界拆分 run，返回 (insert_idx, matched_runs, template_rpr)。"""
+    from lxml import etree
+
+    if not target_text:
+        return None
+
+    xml_space_attr = "{http://www.w3.org/XML/1998/namespace}space"
+    tag_r = f"{{{W_NS}}}r"
+    tag_t = f"{{{W_NS}}}t"
+    tag_rpr = f"{{{W_NS}}}rPr"
+
+    def _is_pure_text_run(el) -> bool:
+        if el.tag != tag_r:
+            return False
+        t_nodes = [c for c in el if c.tag == tag_t]
+        if len(t_nodes) != 1:
+            return False
+        for c in el:
+            if c.tag not in (tag_rpr, tag_t):
+                return False
+        return bool(t_nodes[0].text)
+
+    def _make_text_run(txt: str, rpr):
+        el = etree.Element(tag_r)
+        if rpr is not None:
+            el.append(copy.deepcopy(rpr))
+        t_el = etree.SubElement(el, tag_t)
+        t_el.set(xml_space_attr, "preserve")
+        t_el.text = txt
+        return el
+
+    # 将连续纯文本 <w:r> 划为段；遇到 <w:del>/<w:ins>/<m:oMath>/超链接/含换行或图片等非纯文本 run 时断开段
+    segments: list[list[Any]] = []
+    cur_seg: list[Any] = []
+    for child in list(p):
+        if _is_pure_text_run(child):
+            cur_seg.append(child)
+        else:
+            if cur_seg:
+                segments.append(cur_seg)
+                cur_seg = []
+    if cur_seg:
+        segments.append(cur_seg)
+
+    for seg in segments:
+        offsets: list[tuple[Any, int, int]] = []
+        buf: list[str] = []
+        cursor = 0
+        for r_el in seg:
+            txt = r_el.find(tag_t).text or ""
+            offsets.append((r_el, cursor, cursor + len(txt)))
+            buf.append(txt)
+            cursor += len(txt)
+        full_seg = "".join(buf)
+        hit_start = full_seg.find(target_text)
+        if hit_start == -1:
+            continue
+        hit_end = hit_start + len(target_text)
+
+        overlapping = [(r_el, s, e) for (r_el, s, e) in offsets if e > hit_start and s < hit_end]
+        if not overlapping:
+            continue
+
+        first_r, f_start, _f_end = overlapping[0]
+        last_r, l_start, _l_end = overlapping[-1]
+        first_rpr = first_r.find(tag_rpr)
+        template_rpr = copy.deepcopy(first_rpr) if first_rpr is not None else None
+
+        if first_r is last_r:
+            orig_txt = first_r.find(tag_t).text or ""
+            cut_s = hit_start - f_start
+            cut_e = hit_end - f_start
+            before = orig_txt[:cut_s]
+            mid = orig_txt[cut_s:cut_e]
+            after = orig_txt[cut_e:]
+            idx = list(p).index(first_r)
+            if before or after:
+                p.remove(first_r)
+                pos = idx
+                if before:
+                    p.insert(pos, _make_text_run(before, first_rpr))
+                    pos += 1
+                mid_run = _make_text_run(mid, first_rpr)
+                p.insert(pos, mid_run)
+                if after:
+                    p.insert(pos + 1, _make_text_run(after, first_rpr))
+                return pos, [mid_run], template_rpr
+            return idx, [first_r], template_rpr
+
+        # 跨多个 <w:r>：仅在首尾边界拆分，中间 run 完整保留原样与样式
+        cut_f = hit_start - f_start
+        if cut_f > 0:
+            f_t = first_r.find(tag_t)
+            f_txt = f_t.text or ""
+            before_run = _make_text_run(f_txt[:cut_f], first_rpr)
+            p.insert(list(p).index(first_r), before_run)
+            f_t.set(xml_space_attr, "preserve")
+            f_t.text = f_txt[cut_f:]
+
+        cut_l = hit_end - l_start
+        l_t = last_r.find(tag_t)
+        l_txt = l_t.text or ""
+        if cut_l < len(l_txt):
+            last_rpr = last_r.find(tag_rpr)
+            after_run = _make_text_run(l_txt[cut_l:], last_rpr)
+            l_t.set(xml_space_attr, "preserve")
+            l_t.text = l_txt[:cut_l]
+            p.insert(list(p).index(last_r) + 1, after_run)
+
+        matched_runs = [r_el for r_el, _, _ in overlapping]
+        insert_idx = list(p).index(matched_runs[0])
+        return insert_idx, matched_runs, template_rpr
+
+    return None
+
+
 def patch_docx_with_revision(
     src_docx: Path,
     out_docx: Path,
@@ -673,13 +931,14 @@ def patch_docx_with_revision(
     *,
     author: str = "yf-design",
 ) -> dict[str, Any]:
-    """在副本上以原生 OOXML 修订模式（w:del + w:ins）执行定向改稿，绝不覆盖原文件。"""
+    """在副本上以原生 OOXML 修订模式（w:del + w:ins）执行定向改稿（支持跨 <w:r> 命中），绝不覆盖原文件。"""
     from lxml import etree
 
     if src_docx.resolve() == out_docx.resolve():
         raise ValueError("修订改稿须输出到新副本路径，严禁覆盖原文件。")
     out_docx.parent.mkdir(parents=True, exist_ok=True)
     now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    xml_space_attr = "{http://www.w3.org/XML/1998/namespace}space"
     rev_id = 100
     applied = 0
 
@@ -689,58 +948,45 @@ def patch_docx_with_revision(
             if item.filename == "word/document.xml":
                 root = etree.fromstring(raw)
                 for p in root.findall(f".//{{{W_NS}}}p"):
-                    for r in list(p.findall(f"{{{W_NS}}}r")):
-                        t = r.find(f"{{{W_NS}}}t")
-                        if t is None or not t.text:
+                    for old_txt, new_txt in replacements.items():
+                        if not old_txt:
                             continue
-                        for old_txt, new_txt in replacements.items():
-                            if old_txt in t.text:
-                                idx = list(p).index(r)
-                                rpr = r.find(f"{{{W_NS}}}rPr")
-                                before, _, after = t.text.partition(old_txt)
-                                p.remove(r)
-                                insert_pos = idx
-                                if before:
-                                    rb = etree.Element(f"{{{W_NS}}}r")
-                                    if rpr is not None:
-                                        rb.append(etree.fromstring(etree.tostring(rpr)))
-                                    tb = etree.SubElement(rb, f"{{{W_NS}}}t")
-                                    tb.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
-                                    tb.text = before
-                                    p.insert(insert_pos, rb)
-                                    insert_pos += 1
-                                rev_id += 1
-                                w_del = etree.Element(f"{{{W_NS}}}del", {f"{{{W_NS}}}id": str(rev_id), f"{{{W_NS}}}author": author, f"{{{W_NS}}}date": now_iso})
-                                rd = etree.SubElement(w_del, f"{{{W_NS}}}r")
-                                if rpr is not None:
-                                    rd.append(etree.fromstring(etree.tostring(rpr)))
-                                dt = etree.SubElement(rd, f"{{{W_NS}}}delText")
-                                dt.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
-                                dt.text = old_txt
-                                p.insert(insert_pos, w_del)
-                                insert_pos += 1
-
-                                rev_id += 1
-                                w_ins = etree.Element(f"{{{W_NS}}}ins", {f"{{{W_NS}}}id": str(rev_id), f"{{{W_NS}}}author": author, f"{{{W_NS}}}date": now_iso})
-                                ri = etree.SubElement(w_ins, f"{{{W_NS}}}r")
-                                if rpr is not None:
-                                    ri.append(etree.fromstring(etree.tostring(rpr)))
-                                it = etree.SubElement(ri, f"{{{W_NS}}}t")
-                                it.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
-                                it.text = new_txt
-                                p.insert(insert_pos, w_ins)
-                                insert_pos += 1
-
-                                if after:
-                                    ra = etree.Element(f"{{{W_NS}}}r")
-                                    if rpr is not None:
-                                        ra.append(etree.fromstring(etree.tostring(rpr)))
-                                    ta = etree.SubElement(ra, f"{{{W_NS}}}t")
-                                    ta.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
-                                    ta.text = after
-                                    p.insert(insert_pos, ra)
-                                applied += 1
+                        while True:
+                            hit = _find_and_split_span_in_paragraph(p, old_txt)
+                            if hit is None:
                                 break
+                            insert_idx, matched_runs, template_rpr = hit
+                            rev_id += 1
+                            w_del = etree.Element(
+                                f"{{{W_NS}}}del",
+                                {f"{{{W_NS}}}id": str(rev_id), f"{{{W_NS}}}author": author, f"{{{W_NS}}}date": now_iso},
+                            )
+                            for mr in matched_runs:
+                                mr_rpr = mr.find(f"{{{W_NS}}}rPr")
+                                mr_t = mr.find(f"{{{W_NS}}}t")
+                                rd = etree.SubElement(w_del, f"{{{W_NS}}}r")
+                                if mr_rpr is not None:
+                                    rd.append(copy.deepcopy(mr_rpr))
+                                dt = etree.SubElement(rd, f"{{{W_NS}}}delText")
+                                dt.set(xml_space_attr, "preserve")
+                                dt.text = (mr_t.text or "") if mr_t is not None else ""
+                                p.remove(mr)
+
+                            p.insert(insert_idx, w_del)
+
+                            rev_id += 1
+                            w_ins = etree.Element(
+                                f"{{{W_NS}}}ins",
+                                {f"{{{W_NS}}}id": str(rev_id), f"{{{W_NS}}}author": author, f"{{{W_NS}}}date": now_iso},
+                            )
+                            ri = etree.SubElement(w_ins, f"{{{W_NS}}}r")
+                            if template_rpr is not None:
+                                ri.append(copy.deepcopy(template_rpr))
+                            it = etree.SubElement(ri, f"{{{W_NS}}}t")
+                            it.set(xml_space_attr, "preserve")
+                            it.text = new_txt
+                            p.insert(insert_idx + 1, w_ins)
+                            applied += 1
                 raw = etree.tostring(root, xml_declaration=True, encoding="UTF-8", standalone=True)
             zout.writestr(item, raw)
 
@@ -756,7 +1002,7 @@ def add_docx_comments(
     author: str = "yf-design",
     initials: str = "YF",
 ) -> dict[str, Any]:
-    """在副本上向命中文本插入 Word 原生审阅批注（w:comment），支持增量追加，绝不覆盖原文件。"""
+    """在副本上向命中文本插入 Word 原生审阅批注（w:comment，支持跨 <w:r> 命中并完整保留原格式），绝不覆盖原文件。"""
     from lxml import etree
 
     src_docx = Path(src_docx)
@@ -791,87 +1037,47 @@ def add_docx_comments(
         for target_txt, comment_txt in comment_pairs:
             if not target_txt:
                 continue
-            matched_once = False
             for p in doc_root.findall(f".//{{{W_NS}}}p"):
-                for r in list(p.findall(f"{{{W_NS}}}r")):
-                    t = r.find(f"{{{W_NS}}}t")
-                    if t is None or not t.text or target_txt not in t.text:
-                        continue
-                    idx = list(p).index(r)
-                    rpr = r.find(f"{{{W_NS}}}rPr")
-                    before, matched, after = t.text.partition(target_txt)
-                    p.remove(r)
-                    insert_pos = idx
+                hit = _find_and_split_span_in_paragraph(p, target_txt)
+                if hit is None:
+                    continue
+                insert_idx, matched_runs, _template_rpr = hit
+                cid = str(next_id)
+                next_id += 1
 
-                    if before:
-                        rb = etree.Element(f"{{{W_NS}}}r")
-                        if rpr is not None:
-                            rb.append(copy.deepcopy(rpr))
-                        tb = etree.SubElement(rb, f"{{{W_NS}}}t")
-                        tb.set(xml_space_attr, "preserve")
-                        tb.text = before
-                        p.insert(insert_pos, rb)
-                        insert_pos += 1
+                c_start = etree.Element(f"{{{W_NS}}}commentRangeStart", {f"{{{W_NS}}}id": cid})
+                p.insert(insert_idx, c_start)
 
-                    cid = str(next_id)
-                    next_id += 1
+                end_pos = list(p).index(matched_runs[-1]) + 1
+                c_end = etree.Element(f"{{{W_NS}}}commentRangeEnd", {f"{{{W_NS}}}id": cid})
+                p.insert(end_pos, c_end)
 
-                    c_start = etree.Element(f"{{{W_NS}}}commentRangeStart", {f"{{{W_NS}}}id": cid})
-                    p.insert(insert_pos, c_start)
-                    insert_pos += 1
+                r_ref = etree.Element(f"{{{W_NS}}}r")
+                r_ref_pr = etree.SubElement(r_ref, f"{{{W_NS}}}rPr")
+                r_ref_style = etree.SubElement(r_ref_pr, f"{{{W_NS}}}rStyle")
+                r_ref_style.set(f"{{{W_NS}}}val", "CommentReference")
+                c_ref = etree.SubElement(r_ref, f"{{{W_NS}}}commentReference")
+                c_ref.set(f"{{{W_NS}}}id", cid)
+                p.insert(end_pos + 1, r_ref)
 
-                    rt = etree.Element(f"{{{W_NS}}}r")
-                    if rpr is not None:
-                        rt.append(copy.deepcopy(rpr))
-                    tt = etree.SubElement(rt, f"{{{W_NS}}}t")
-                    tt.set(xml_space_attr, "preserve")
-                    tt.text = matched
-                    p.insert(insert_pos, rt)
-                    insert_pos += 1
+                c_el = etree.SubElement(
+                    comments_root,
+                    f"{{{W_NS}}}comment",
+                    {
+                        f"{{{W_NS}}}id": cid,
+                        f"{{{W_NS}}}author": author,
+                        f"{{{W_NS}}}date": now_iso,
+                        f"{{{W_NS}}}initials": initials,
+                    },
+                )
+                c_p = etree.SubElement(c_el, f"{{{W_NS}}}p")
+                c_r = etree.SubElement(c_p, f"{{{W_NS}}}r")
+                c_t = etree.SubElement(c_r, f"{{{W_NS}}}t")
+                c_t.set(xml_space_attr, "preserve")
+                c_t.text = comment_txt
 
-                    c_end = etree.Element(f"{{{W_NS}}}commentRangeEnd", {f"{{{W_NS}}}id": cid})
-                    p.insert(insert_pos, c_end)
-                    insert_pos += 1
-
-                    r_ref = etree.Element(f"{{{W_NS}}}r")
-                    r_ref_pr = etree.SubElement(r_ref, f"{{{W_NS}}}rPr")
-                    r_ref_style = etree.SubElement(r_ref_pr, f"{{{W_NS}}}rStyle")
-                    r_ref_style.set(f"{{{W_NS}}}val", "CommentReference")
-                    c_ref = etree.SubElement(r_ref, f"{{{W_NS}}}commentReference")
-                    c_ref.set(f"{{{W_NS}}}id", cid)
-                    p.insert(insert_pos, r_ref)
-                    insert_pos += 1
-
-                    if after:
-                        ra = etree.Element(f"{{{W_NS}}}r")
-                        if rpr is not None:
-                            ra.append(copy.deepcopy(rpr))
-                        ta = etree.SubElement(ra, f"{{{W_NS}}}t")
-                        ta.set(xml_space_attr, "preserve")
-                        ta.text = after
-                        p.insert(insert_pos, ra)
-
-                    c_el = etree.SubElement(
-                        comments_root,
-                        f"{{{W_NS}}}comment",
-                        {
-                            f"{{{W_NS}}}id": cid,
-                            f"{{{W_NS}}}author": author,
-                            f"{{{W_NS}}}date": now_iso,
-                            f"{{{W_NS}}}initials": initials,
-                        },
-                    )
-                    c_p = etree.SubElement(c_el, f"{{{W_NS}}}p")
-                    c_r = etree.SubElement(c_p, f"{{{W_NS}}}r")
-                    c_t = etree.SubElement(c_r, f"{{{W_NS}}}t")
-                    c_t.set(xml_space_attr, "preserve")
-                    c_t.text = comment_txt
-
-                    applied += 1
-                    matched_once = True
-                    break
-                if matched_once:
-                    break
+                applied += 1
+                break
 
         comments_bytes = etree.tostring(comments_root, xml_declaration=True, encoding="UTF-8", standalone=True)
         doc_bytes = etree.tostring(doc_root, xml_declaration=True, encoding="UTF-8", standalone=True)
@@ -1275,9 +1481,21 @@ def build_docx(
     _pre_fig = 0
     _pre_tbl = 0
     _pre_eq = 0
+    _pre_callout: dict[str, int] = {"theorem": 0, "lemma": 0, "algorithm": 0, "note": 0}
 
     def _prescan_xrefs(sec_obj: dict[str, Any]) -> None:
         nonlocal _pre_fig, _pre_tbl, _pre_eq
+        for co in sec_obj.get("callouts", []):
+            if isinstance(co, dict):
+                ckind = str(co.get("kind", "note")).strip().lower()
+                if ckind not in _pre_callout:
+                    ckind = "note"
+                _pre_callout[ckind] += 1
+                if co.get("label"):
+                    lbl = str(co["label"]).strip()
+                    pref = lbl.split(":", 1)[0].lower() if ":" in lbl else ""
+                    cn_lbl = _XREF_PREFIX_CN.get(pref, _CALLOUT_CN_NAMES.get(ckind, "说明"))
+                    xref_map[lbl] = f"{cn_lbl} {_pre_callout[ckind]}"
         for eq in sec_obj.get("equations", []):
             _pre_eq += 1
             if isinstance(eq, dict):
@@ -1312,6 +1530,7 @@ def build_docx(
     fig_count = 0
     tbl_count = 0
     eq_count = 0
+    callout_counts: dict[str, int] = {"theorem": 0, "lemma": 0, "algorithm": 0, "note": 0}
     root_dir = base_dir or out_path.parent
     cite_map: dict[str, int] = {}
     for _c_idx, _ref in enumerate(spec.get("references", []), start=1):
@@ -1343,6 +1562,42 @@ def build_docx(
                 str(bullet),
                 body_en=body_en,
                 body_cn=body_cn,
+                cite_map=cite_map,
+                xref_map=xref_map,
+                footnotes=footnotes_map,
+                fn_order=fn_order,
+            )
+        for obullet in sec_obj.get("ordered_bullets", []):
+            obp = doc.add_paragraph(style="List Number")
+            _append_rich_runs(
+                obp,
+                str(obullet),
+                body_en=body_en,
+                body_cn=body_cn,
+                cite_map=cite_map,
+                xref_map=xref_map,
+                footnotes=footnotes_map,
+                fn_order=fn_order,
+            )
+        for co in sec_obj.get("callouts", []):
+            if not isinstance(co, dict):
+                continue
+            ckind = str(co.get("kind", "note")).strip().lower()
+            if ckind not in callout_counts:
+                ckind = "note"
+            callout_counts[ckind] += 1
+            _add_callout_box(
+                doc,
+                ckind,
+                str(co.get("title") or ""),
+                str(co.get("body") or ""),
+                number=callout_counts[ckind],
+                accent_hex=theme["accent"],
+                bg_hex=theme["accent_scale"]["50"],
+                ink_hex=theme["ink"],
+                body_en=body_en,
+                body_cn=body_cn,
+                heading_cn=heading_cn,
                 cite_map=cite_map,
                 xref_map=xref_map,
                 footnotes=footnotes_map,
@@ -1382,6 +1637,8 @@ def build_docx(
                 body_en=body_en,
                 zebra_hex=theme["neutral_scale"]["50"] if not is_cn_academic else None,
                 header_groups=tbl.get("header_groups"),
+                note=tbl.get("note"),
+                muted_hex=theme["semantic"]["text_secondary"],
             )
         for fig in sec_obj.get("figures", []):
             fig_count += 1
