@@ -66,7 +66,11 @@ def _human_size(num_bytes: int) -> str:
 
 
 def _rel_href(target: Path, base_dir: Path) -> str:
-    rel = os.path.relpath(str(target.resolve()), str(base_dir.resolve()))
+    resolved_target = target.resolve()
+    try:
+        rel = os.path.relpath(str(resolved_target), str(base_dir.resolve()))
+    except ValueError:
+        return resolved_target.as_uri()
     posix = Path(rel).as_posix()
     return quote(posix, safe="/:@!$&'()*+,;=-._~")
 

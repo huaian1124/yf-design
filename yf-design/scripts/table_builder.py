@@ -19,6 +19,20 @@ from palette import ALL_PALETTES, _parse_hex, resolve_theme
 
 FORMULA_ERROR_TOKENS = ("#REF!", "#DIV/0!", "#VALUE!", "#NAME?", "#N/A", "#NUM!")
 
+_TEX_ESC_MAP: dict[str, str] = {
+    "\\": r"\textbackslash{}",
+    "&": r"\&",
+    "%": r"\%",
+    "$": r"\$",
+    "#": r"\#",
+    "_": r"\_",
+    "{": r"\{",
+    "}": r"\}",
+    "~": r"\textasciitilde{}",
+    "^": r"\textasciicircum{}",
+}
+_TEX_ESC_RE = re.compile(r"[\\&%$#_{}~^]")
+
 
 def _display_width(text: Any) -> float:
     """估算中英文混排单元格显示宽度（中文/全角按 2.0 字符计）。"""
@@ -329,45 +343,48 @@ def audit_xlsx(path: Path) -> dict[str, Any]:
     from openpyxl import load_workbook
 
     wb = load_workbook(path, data_only=False)
-    sheet_names = set(wb.sheetnames)
-    issues: list[dict[str, Any]] = []
-    formulas = 0
-    cross_sheet_refs = 0
-    for ws in wb.worksheets:
-        if ws.max_row == 0 or ws.max_column == 0:
-            issues.append({"sheet": ws.title, "code": "empty-sheet", "detail": "工作表无内容"})
-            continue
-        for row in ws.iter_rows(values_only=False):
-            for cell in row:
-                v = cell.value
-                if isinstance(v, str):
-                    if v.startswith("="):
-                        formulas += 1
-                        for m in re.finditer(r"(?:'([^']+)'|([A-Za-z0-9_\u4e00-\u9fff]+))!", v):
-                            ref_sheet = m.group(1) or m.group(2)
-                            cross_sheet_refs += 1
-                            if ref_sheet not in sheet_names:
+    try:
+        sheet_names = set(wb.sheetnames)
+        issues: list[dict[str, Any]] = []
+        formulas = 0
+        cross_sheet_refs = 0
+        for ws in wb.worksheets:
+            if ws.max_row == 0 or ws.max_column == 0:
+                issues.append({"sheet": ws.title, "code": "empty-sheet", "detail": "工作表无内容"})
+                continue
+            for row in ws.iter_rows(values_only=False):
+                for cell in row:
+                    v = cell.value
+                    if isinstance(v, str):
+                        if v.startswith("="):
+                            formulas += 1
+                            for m in re.finditer(r"(?:'([^']+)'|([A-Za-z0-9_\u4e00-\u9fff]+))!", v):
+                                ref_sheet = m.group(1) or m.group(2)
+                                cross_sheet_refs += 1
+                                if ref_sheet not in sheet_names:
+                                    issues.append({
+                                        "sheet": ws.title,
+                                        "cell": cell.coordinate,
+                                        "code": "broken-sheet-ref",
+                                        "detail": f"公式引用了不存在的工作表 {ref_sheet!r}",
+                                    })
+                        for err in FORMULA_ERROR_TOKENS:
+                            if err in v:
                                 issues.append({
                                     "sheet": ws.title,
                                     "cell": cell.coordinate,
-                                    "code": "broken-sheet-ref",
-                                    "detail": f"公式引用了不存在的工作表 {ref_sheet!r}",
+                                    "code": "formula-error",
+                                    "detail": f"检测到错误标记 {err}",
                                 })
-                    for err in FORMULA_ERROR_TOKENS:
-                        if err in v:
-                            issues.append({
-                                "sheet": ws.title,
-                                "cell": cell.coordinate,
-                                "code": "formula-error",
-                                "detail": f"检测到错误标记 {err}",
-                            })
-    return {
-        "ok": len(issues) == 0,
-        "sheets": len(wb.worksheets),
-        "formulas": formulas,
-        "cross_sheet_refs": cross_sheet_refs,
-        "issues": issues,
-    }
+        return {
+            "ok": len(issues) == 0,
+            "sheets": len(wb.worksheets),
+            "formulas": formulas,
+            "cross_sheet_refs": cross_sheet_refs,
+            "issues": issues,
+        }
+    finally:
+        wb.close()
 
 
 def export_academic_table(
@@ -381,6 +398,8 @@ def export_academic_table(
     header_groups: list[dict[str, Any]] | None = None,
 ) -> str:
     """将数据导出为符合出版规范的学术三线表（LaTeX booktabs / Markdown / HTML）。"""
+    if not headers:
+        raise ValueError("表头 headers 不能为空")
     groups = _validate_header_groups(header_groups, len(headers))
     fmt = fmt.lower()
     if fmt in ("markdown", "md"):
@@ -413,11 +432,7 @@ def export_academic_table(
 
     if fmt in ("latex", "tex"):
         def esc(s: Any) -> str:
-            t = str(s)
-            for k, v in (("\\", r"\textbackslash{}"), ("&", r"\&"), ("%", r"\%"), ("$", r"\$"),
-                         ("#", r"\#"), ("_", r"\_"), ("{", r"\{"), ("}", r"\}")):
-                t = t.replace(k, v)
-            return t
+            return _TEX_ESC_RE.sub(lambda m: _TEX_ESC_MAP[m.group(0)], str(s))
 
         col_spec = []
         for idx in range(len(headers)):
@@ -495,9 +510,11 @@ def _load_xlsx_sheet(path: Path, sheet_name: str | None = None) -> dict[str, Any
     """从 .xlsx 工作表反向抽取表头、数据与可选标题，对未缓存公式自动回退至原始表达式。"""
     from openpyxl import load_workbook
 
-    wb_val = load_workbook(path, data_only=True)
-    wb_raw = load_workbook(path, data_only=False)
+    wb_val = None
+    wb_raw = None
     try:
+        wb_val = load_workbook(path, data_only=True)
+        wb_raw = load_workbook(path, data_only=False)
         if sheet_name is not None:
             if sheet_name not in wb_val.sheetnames:
                 raise ValueError(f"工作表不存在：{sheet_name}（可选：{', '.join(wb_val.sheetnames)}）")
@@ -523,8 +540,10 @@ def _load_xlsx_sheet(path: Path, sheet_name: str | None = None) -> dict[str, Any
                     row_vals.append(v_val)
             grid.append(row_vals)
     finally:
-        wb_val.close()
-        wb_raw.close()
+        if wb_val is not None:
+            wb_val.close()
+        if wb_raw is not None:
+            wb_raw.close()
 
     # 跳过全空前导/尾部行
     while grid and all(_is_empty_cell(v) for v in grid[0]):

@@ -1,4 +1,4 @@
-"""yf-design v3.8.0 全量并发与按依赖路由测试调度器。"""
+"""yf-design v4.0.0 全量并发与按依赖路由测试调度器。"""
 from __future__ import annotations
 
 import argparse
@@ -104,6 +104,8 @@ def main(argv: list[str] | None = None) -> int:
         "test_v370_poster_factory_hygiene.py": {"playwright", "psd_tools"},
         "test_v380_roundtrip_blocks_crossrun.py": {"playwright", "docx", "pymupdf", "matplotlib"},
         "test_v380_qr_v10_review_board.py": {"playwright", "cv2"},
+        "test_v400_audit_fixes_docs.py": {"playwright", "docx", "openpyxl", "pymupdf", "matplotlib"},
+        "test_v400_cli_showcase_hardening.py": {"playwright", "docx", "openpyxl", "pymupdf", "matplotlib", "cv2"},
     }
     split_targets = {
         "test_poster.py": [
@@ -128,13 +130,14 @@ def main(argv: list[str] | None = None) -> int:
             jobs.append((path.stem, [chosen, "-X", "utf8", "-B", "-m", "unittest", f"tests.{path.stem}"]))
 
     heavy_priority = {
-        "test_v200_aesthetics_and_2k": 0, "test_v380_roundtrip_blocks_crossrun": 1,
-        "test_v370_poster_factory_hygiene": 2, "test_v380_qr_v10_review_board": 3,
-        "test_v360_xref_footnotes_layout": 4, "test_v350_paper_pipeline": 5,
-        "test_v340_latex_viz_brand": 6, "test_pdf_and_latex": 7, "test_v340_doc_pdf": 8,
-        "test_v350_table_ui_doctor": 9, "test_poster.psd_clip": 10, "test_poster.batch": 11,
-        "test_poster.psd_core": 12, "test_poster.psd_preview": 13, "test_poster.json_cli": 14,
-        "test_image_to_psd": 15,
+        "test_v400_cli_showcase_hardening": 0, "test_v400_audit_fixes_docs": 1,
+        "test_v200_aesthetics_and_2k": 2, "test_v380_roundtrip_blocks_crossrun": 3,
+        "test_v370_poster_factory_hygiene": 4, "test_v380_qr_v10_review_board": 5,
+        "test_v360_xref_footnotes_layout": 6, "test_v350_paper_pipeline": 7,
+        "test_v340_latex_viz_brand": 8, "test_pdf_and_latex": 9, "test_v340_doc_pdf": 10,
+        "test_v350_table_ui_doctor": 11, "test_poster.psd_clip": 12, "test_poster.batch": 13,
+        "test_poster.psd_core": 14, "test_poster.psd_preview": 15, "test_poster.json_cli": 16,
+        "test_image_to_psd": 17,
     }
     if not args.serial:
         jobs.sort(key=lambda item: (heavy_priority.get(item[0], 50), item[0]))

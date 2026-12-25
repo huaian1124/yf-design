@@ -1209,6 +1209,43 @@ def inspect_template_docx(template_path: Path) -> dict[str, Any]:
     }
 
 
+def _add_list_paragraph(
+    doc,
+    *,
+    ordered: bool,
+    index: int,
+    body_en: str = "Times New Roman",
+    body_cn: str = "SimSun",
+):
+    """安全创建列表段落：优先探测母版可用列表样式，缺失时回退普通段落 + 悬挂缩进 + 前缀，绝不抛 KeyError。"""
+    from docx.enum.style import WD_STYLE_TYPE
+    from docx.shared import Cm
+
+    candidates = (
+        ("List Number", "列出编号", "列表编号")
+        if ordered
+        else ("List Bullet", "列出项目符号", "列表项目符号")
+    )
+    available = {
+        st.name: st.name
+        for st in doc.styles
+        if st.type == WD_STYLE_TYPE.PARAGRAPH and st.name
+    }
+    available_lower = {k.strip().lower(): k for k in available}
+    for cand in candidates:
+        matched = available.get(cand) or available_lower.get(cand.lower())
+        if matched:
+            return doc.add_paragraph(style=matched)
+
+    p = doc.add_paragraph()
+    p.paragraph_format.left_indent = Cm(0.75)
+    p.paragraph_format.first_line_indent = Cm(-0.45)
+    prefix = f"{index}. " if ordered else "• "
+    r_pref = p.add_run(prefix)
+    _bind_east_asia_font(r_pref, body_en, body_cn)
+    return p
+
+
 def build_docx(
     spec: dict[str, Any],
     out_path: Path,
@@ -1386,6 +1423,61 @@ def build_docx(
         ffp.alignment = WD_ALIGN_PARAGRAPH.CENTER
         _add_field(ffp, "PAGE", font_size_pt=9)
 
+    # 预扫描章节树构建交叉引用映射 xref_map、文献引用映射 cite_map 与脚注表（提前至摘要渲染前以支持摘要行内引用与公式）
+    xref_map: dict[str, str] = {}
+    _pre_fig = 0
+    _pre_tbl = 0
+    _pre_eq = 0
+    _pre_callout: dict[str, int] = {"theorem": 0, "lemma": 0, "algorithm": 0, "note": 0}
+
+    def _prescan_xrefs(sec_obj: dict[str, Any]) -> None:
+        nonlocal _pre_fig, _pre_tbl, _pre_eq
+        for co in sec_obj.get("callouts", []):
+            if isinstance(co, dict):
+                ckind = str(co.get("kind", "note")).strip().lower()
+                if ckind not in _pre_callout:
+                    ckind = "note"
+                _pre_callout[ckind] += 1
+                if co.get("label"):
+                    lbl = str(co["label"]).strip()
+                    pref = lbl.split(":", 1)[0].lower() if ":" in lbl else ""
+                    cn_lbl = _XREF_PREFIX_CN.get(pref, _CALLOUT_CN_NAMES.get(ckind, "说明"))
+                    xref_map[lbl] = f"{cn_lbl} {_pre_callout[ckind]}"
+        for eq in sec_obj.get("equations", []):
+            _pre_eq += 1
+            if isinstance(eq, dict):
+                num = str(eq.get("number", str(_pre_eq))).strip().strip("()")
+                if eq.get("label"):
+                    xref_map[str(eq["label"]).strip()] = f"式 ({num})"
+        for tbl in sec_obj.get("tables", []):
+            _pre_tbl += 1
+            if isinstance(tbl, dict) and tbl.get("label"):
+                xref_map[str(tbl["label"]).strip()] = f"表 {_pre_tbl}"
+        for fig in sec_obj.get("figures", []):
+            _pre_fig += 1
+            if isinstance(fig, dict):
+                if fig.get("label"):
+                    xref_map[str(fig["label"]).strip()] = f"图 {_pre_fig}"
+                for j, sf in enumerate(fig.get("subfigures") or []):
+                    if isinstance(sf, dict) and sf.get("label"):
+                        xref_map[str(sf["label"]).strip()] = f"图 {_pre_fig}({chr(97 + j)})"
+        for sub in sec_obj.get("subsections", []):
+            if isinstance(sub, dict):
+                _prescan_xrefs(sub)
+
+    for _sec in spec.get("sections", []):
+        if isinstance(_sec, dict):
+            _prescan_xrefs(_sec)
+
+    footnotes_map: dict[str, str] = {
+        str(k).strip(): str(v) for k, v in (spec.get("footnotes") or {}).items()
+    }
+    fn_order: list[str] = []
+    cite_map: dict[str, int] = {}
+    for _c_idx, _ref in enumerate(spec.get("references", []), start=1):
+        if isinstance(_ref, dict) and _ref.get("key"):
+            cite_map[str(_ref["key"]).strip()] = _c_idx
+
     # 中文摘要与关键词
     if spec.get("abstract"):
         ab = doc.add_paragraph()
@@ -1396,8 +1488,16 @@ def build_docx(
         ab_lbl.bold = True
         ab_lbl.font.color.rgb = accent_rgb
         _bind_east_asia_font(ab_lbl, body_en, heading_cn)
-        ab_txt = ab.add_run(spec["abstract"])
-        _bind_east_asia_font(ab_txt, body_en, body_cn)
+        _append_rich_runs(
+            ab,
+            str(spec["abstract"]),
+            body_en=body_en,
+            body_cn=body_cn,
+            cite_map=cite_map,
+            xref_map=xref_map,
+            footnotes=footnotes_map,
+            fn_order=fn_order,
+        )
 
     if spec.get("keywords"):
         kp = doc.add_paragraph()
@@ -1422,8 +1522,16 @@ def build_docx(
         ab_en_lbl.bold = True
         ab_en_lbl.font.color.rgb = accent_rgb
         _bind_east_asia_font(ab_en_lbl, body_en, heading_cn)
-        ab_en_txt = ab_en.add_run(str(spec["abstract_en"]))
-        _bind_east_asia_font(ab_en_txt, body_en, body_cn)
+        _append_rich_runs(
+            ab_en,
+            str(spec["abstract_en"]),
+            body_en=body_en,
+            body_cn=body_cn,
+            cite_map=cite_map,
+            xref_map=xref_map,
+            footnotes=footnotes_map,
+            fn_order=fn_order,
+        )
 
     if spec.get("keywords_en"):
         kp_en = doc.add_paragraph()
@@ -1476,66 +1584,11 @@ def build_docx(
         cols_el.set(qn("w:num"), "2")
         cols_el.set(qn("w:space"), "420")
 
-    # 预扫描章节树构建交叉引用映射 xref_map
-    xref_map: dict[str, str] = {}
-    _pre_fig = 0
-    _pre_tbl = 0
-    _pre_eq = 0
-    _pre_callout: dict[str, int] = {"theorem": 0, "lemma": 0, "algorithm": 0, "note": 0}
-
-    def _prescan_xrefs(sec_obj: dict[str, Any]) -> None:
-        nonlocal _pre_fig, _pre_tbl, _pre_eq
-        for co in sec_obj.get("callouts", []):
-            if isinstance(co, dict):
-                ckind = str(co.get("kind", "note")).strip().lower()
-                if ckind not in _pre_callout:
-                    ckind = "note"
-                _pre_callout[ckind] += 1
-                if co.get("label"):
-                    lbl = str(co["label"]).strip()
-                    pref = lbl.split(":", 1)[0].lower() if ":" in lbl else ""
-                    cn_lbl = _XREF_PREFIX_CN.get(pref, _CALLOUT_CN_NAMES.get(ckind, "说明"))
-                    xref_map[lbl] = f"{cn_lbl} {_pre_callout[ckind]}"
-        for eq in sec_obj.get("equations", []):
-            _pre_eq += 1
-            if isinstance(eq, dict):
-                num = str(eq.get("number", str(_pre_eq))).strip().strip("()")
-                if eq.get("label"):
-                    xref_map[str(eq["label"]).strip()] = f"式 ({num})"
-        for tbl in sec_obj.get("tables", []):
-            _pre_tbl += 1
-            if isinstance(tbl, dict) and tbl.get("label"):
-                xref_map[str(tbl["label"]).strip()] = f"表 {_pre_tbl}"
-        for fig in sec_obj.get("figures", []):
-            _pre_fig += 1
-            if isinstance(fig, dict):
-                if fig.get("label"):
-                    xref_map[str(fig["label"]).strip()] = f"图 {_pre_fig}"
-                for j, sf in enumerate(fig.get("subfigures") or []):
-                    if isinstance(sf, dict) and sf.get("label"):
-                        xref_map[str(sf["label"]).strip()] = f"图 {_pre_fig}({chr(97 + j)})"
-        for sub in sec_obj.get("subsections", []):
-            if isinstance(sub, dict):
-                _prescan_xrefs(sub)
-
-    for _sec in spec.get("sections", []):
-        if isinstance(_sec, dict):
-            _prescan_xrefs(_sec)
-
-    footnotes_map: dict[str, str] = {
-        str(k).strip(): str(v) for k, v in (spec.get("footnotes") or {}).items()
-    }
-    fn_order: list[str] = []
-
     fig_count = 0
     tbl_count = 0
     eq_count = 0
     callout_counts: dict[str, int] = {"theorem": 0, "lemma": 0, "algorithm": 0, "note": 0}
     root_dir = base_dir or out_path.parent
-    cite_map: dict[str, int] = {}
-    for _c_idx, _ref in enumerate(spec.get("references", []), start=1):
-        if isinstance(_ref, dict) and _ref.get("key"):
-            cite_map[str(_ref["key"]).strip()] = _c_idx
 
     def _render_section(sec_obj: dict[str, Any], level: int = 1) -> None:
         nonlocal fig_count, tbl_count, eq_count
@@ -1555,8 +1608,8 @@ def build_docx(
                 footnotes=footnotes_map,
                 fn_order=fn_order,
             )
-        for bullet in sec_obj.get("bullets", []):
-            bp = doc.add_paragraph(style="List Bullet")
+        for b_idx, bullet in enumerate(sec_obj.get("bullets", []), start=1):
+            bp = _add_list_paragraph(doc, ordered=False, index=b_idx, body_en=body_en, body_cn=body_cn)
             _append_rich_runs(
                 bp,
                 str(bullet),
@@ -1567,8 +1620,8 @@ def build_docx(
                 footnotes=footnotes_map,
                 fn_order=fn_order,
             )
-        for obullet in sec_obj.get("ordered_bullets", []):
-            obp = doc.add_paragraph(style="List Number")
+        for ob_idx, obullet in enumerate(sec_obj.get("ordered_bullets", []), start=1):
+            obp = _add_list_paragraph(doc, ordered=True, index=ob_idx, body_en=body_en, body_cn=body_cn)
             _append_rich_runs(
                 obp,
                 str(obullet),
@@ -1605,7 +1658,7 @@ def build_docx(
             )
         for cb in sec_obj.get("code_blocks", []):
             code_str = cb.get("code", "") if isinstance(cb, dict) else str(cb)
-            lang = cb.get("lang", "") if isinstance(cb, dict) else ""
+            lang = str(cb.get("lang") or cb.get("language") or "") if isinstance(cb, dict) else ""
             cap = cb.get("caption", "") if isinstance(cb, dict) else ""
             _add_code_block(
                 doc,
@@ -1641,14 +1694,19 @@ def build_docx(
                 muted_hex=theme["semantic"]["text_secondary"],
             )
         for fig in sec_obj.get("figures", []):
-            fig_count += 1
+            if not isinstance(fig, dict):
+                continue
             subfigs = fig.get("subfigures") or []
             if subfigs:
-                ncols = int(fig.get("ncols", min(2, len(subfigs))))
+                valid_subfigs = [sf for sf in subfigs if isinstance(sf, dict) and sf.get("path")]
+                if not valid_subfigs:
+                    continue
+                fig_count += 1
+                ncols = int(fig.get("ncols", min(2, len(valid_subfigs))))
                 default_sf_w = 3.0 if is_two_col else 5.8
                 _add_subfigures_block(
                     doc,
-                    subfigs,
+                    valid_subfigs,
                     caption=fig.get("caption") or f"图 {fig_count}",
                     root_dir=root_dir,
                     ncols=ncols,
@@ -1658,7 +1716,11 @@ def build_docx(
                     muted_rgb=muted_rgb,
                 )
             else:
-                img_path = Path(fig["path"])
+                raw_path = fig.get("path")
+                if not raw_path:
+                    continue
+                fig_count += 1
+                img_path = Path(raw_path)
                 if not img_path.is_absolute():
                     img_path = (root_dir / img_path).resolve()
                 if not img_path.is_file():
@@ -1717,7 +1779,24 @@ def build_docx(
             rp.paragraph_format.line_spacing = 1.25
             rp.paragraph_format.space_after = Pt(3)
             if isinstance(ref_text, dict):
-                formatted = f"{ref_text.get('author', '')}. {ref_text.get('title', '')}. {ref_text.get('booktitle') or ref_text.get('journal') or ''}, {ref_text.get('year', '')}."
+                ref_parts: list[str] = []
+                r_author = str(ref_text.get("author") or "").strip().rstrip(".")
+                r_title = str(ref_text.get("title") or "").strip().rstrip(".")
+                r_venue = str(
+                    ref_text.get("booktitle") or ref_text.get("journal") or ref_text.get("publisher") or ""
+                ).strip().rstrip(".")
+                r_year = str(ref_text.get("year") or "").strip().rstrip(".")
+                if r_author:
+                    ref_parts.append(f"{r_author}.")
+                if r_title:
+                    ref_parts.append(f"{r_title}.")
+                if r_venue and r_year:
+                    ref_parts.append(f"{r_venue}, {r_year}.")
+                elif r_venue:
+                    ref_parts.append(f"{r_venue}.")
+                elif r_year:
+                    ref_parts.append(f"{r_year}.")
+                formatted = " ".join(ref_parts) if ref_parts else str(ref_text.get("key") or "")
             else:
                 formatted = str(ref_text).strip()
             prefix = "" if re.match(r"^\[\d+\]", formatted) else f"[{idx}] "

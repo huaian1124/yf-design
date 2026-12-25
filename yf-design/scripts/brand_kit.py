@@ -6,11 +6,13 @@ import csv
 import html
 import json
 import math
+import os
 import re
 import sys
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 DATA_DIR = SCRIPT_DIR.parent / "data" / "brand"
@@ -169,12 +171,19 @@ def render_brand_gallery(
     theme = resolve_theme(palette_name=palette_name) or build_poster_palette()
     exts = {".png", ".jpg", ".jpeg", ".webp", ".svg"}
     assets = sorted(p for p in image_dir.iterdir() if p.is_file() and p.suffix.lower() in exts) if image_dir.is_dir() else []
+    out_html = Path(out_html)
+    out_parent = out_html.resolve().parent
     cards = []
     for asset in assets:
-        rel = asset.name
+        resolved_asset = asset.resolve()
+        try:
+            rel_raw = os.path.relpath(str(resolved_asset), str(out_parent))
+            rel = quote(Path(rel_raw).as_posix(), safe="/:@!$&'()*+,;=-._~")
+        except ValueError:
+            rel = resolved_asset.as_uri()
         label = html.escape(asset.stem.replace("-", " ").replace("_", " "))
         cards.append(
-            f'<figure class="card"><div class="frame"><img src="{html.escape(rel)}" alt="{label}" loading="lazy"/></div>'
+            f'<figure class="card"><div class="frame"><img src="{html.escape(rel, quote=True)}" alt="{label}" loading="lazy"/></div>'
             f'<figcaption>{label}</figcaption></figure>'
         )
     swatches = "".join(

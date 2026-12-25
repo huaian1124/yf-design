@@ -252,8 +252,12 @@ def _parse_frontmatter(text: str) -> tuple[dict[str, Any], str]:
 
 def _parse_md_table(lines: list[str]) -> tuple[list[str], list[list[Any]]]:
     def split_row(row: str) -> list[str]:
-        s = row.strip().strip("|")
-        return [c.strip() for c in s.split("|")]
+        s = row.strip()
+        if s.startswith("|"):
+            s = s[1:]
+        if s.endswith("|") and not s.endswith(r"\|"):
+            s = s[:-1]
+        return [c.strip().replace(r"\|", "|") for c in re.split(r"(?<!\\)\|", s)]
 
     headers = split_row(lines[0])
     rows: list[list[Any]] = []
@@ -299,6 +303,7 @@ def parse_markdown_paper(md_text: str) -> dict[str, Any]:
 
     lines = body.splitlines()
     i = 0
+    current_h2: dict[str, Any] | None = None
     current_sec: dict[str, Any] | None = None
     in_refs = False
     pending_caption: str | None = None
@@ -307,10 +312,11 @@ def parse_markdown_paper(md_text: str) -> dict[str, Any]:
     eq_counter = 0
 
     def ensure_sec(default_heading: str = "正文") -> dict[str, Any]:
-        nonlocal current_sec
+        nonlocal current_h2, current_sec
         if current_sec is None:
-            current_sec = {"heading": default_heading, "paragraphs": []}
-            spec["sections"].append(current_sec)
+            current_h2 = {"heading": default_heading, "paragraphs": []}
+            spec["sections"].append(current_h2)
+            current_sec = current_h2
         return current_sec
 
     while i < len(lines):
@@ -338,12 +344,15 @@ def parse_markdown_paper(md_text: str) -> dict[str, Any]:
                 continue
             in_refs = False
             if lvl == 2:
-                current_sec = {"heading": heading, "paragraphs": []}
-                spec["sections"].append(current_sec)
+                current_h2 = {"heading": heading, "paragraphs": []}
+                spec["sections"].append(current_h2)
+                current_sec = current_h2
             else:
-                parent = ensure_sec()
+                if current_h2 is None:
+                    current_h2 = {"heading": "正文", "paragraphs": []}
+                    spec["sections"].append(current_h2)
                 sub = {"heading": heading, "paragraphs": []}
-                parent.setdefault("subsections", []).append(sub)
+                current_h2.setdefault("subsections", []).append(sub)
                 current_sec = sub
             i += 1
             continue
@@ -834,7 +843,10 @@ def compile_markdown_paper(
         tex_dir = out_dir / "latex"
         tex_dir.mkdir(parents=True, exist_ok=True)
         latex_spec = copy.deepcopy(spec)
-        # 将 Markdown 中引用的本地图片（含子图）复制到 latex 工程目录以保证 \includegraphics 可独立编译（优先矢量 latex_path）
+        # 将 Markdown 中引用的本地图片（含子图）复制到 latex 工程目录以保证 \includegraphics 可独立编译（优先矢量 latex_path，同名冲突自动编号不覆盖）
+        copied_by_src: dict[str, str] = {}
+        used_dst_names: set[str] = set()
+
         def _copy_fig_file(item: dict[str, Any]) -> None:
             raw_path = item.get("latex_path") or item.get("path")
             if not raw_path:
@@ -842,13 +854,28 @@ def compile_markdown_paper(
             src_fig = Path(raw_path)
             if not src_fig.is_absolute():
                 src_fig = (base_dir / src_fig).resolve()
+            else:
+                src_fig = src_fig.resolve()
             if src_fig.is_file():
-                dst_fig = tex_dir / src_fig.name
-                dst_fig.write_bytes(src_fig.read_bytes())
-                if item.get("latex_path"):
-                    item["latex_path"] = src_fig.name
+                src_key = str(src_fig)
+                if src_key in copied_by_src:
+                    dst_name = copied_by_src[src_key]
                 else:
-                    item["path"] = src_fig.name
+                    stem = src_fig.stem
+                    suffix = src_fig.suffix
+                    dst_name = src_fig.name
+                    idx = 2
+                    while dst_name.lower() in used_dst_names:
+                        dst_name = f"{stem}_{idx}{suffix}"
+                        idx += 1
+                    used_dst_names.add(dst_name.lower())
+                    copied_by_src[src_key] = dst_name
+                    dst_fig = tex_dir / dst_name
+                    dst_fig.write_bytes(src_fig.read_bytes())
+                if item.get("latex_path"):
+                    item["latex_path"] = dst_name
+                else:
+                    item["path"] = dst_name
 
         def _copy_sec_figs(sec_obj: dict[str, Any]) -> None:
             for fig in sec_obj.get("figures", []):
@@ -870,6 +897,7 @@ def compile_markdown_paper(
             Path(gen_res["tex"]),
             spec_path=spec_path,
             fallback_pdf=True,
+            visual_audit=visual_audit,
         )
         results["outputs"]["latex"] = {"generate": gen_res, "build": build_res}
         results["ok"] = results["ok"] and gen_res["ok"] and build_res["ok"]
@@ -977,7 +1005,10 @@ def import_docx_to_markdown(
         fig_counter += 1
         dst = resolved_assets / f"docx_fig_{fig_counter:03d}{ext}"
         dst.write_bytes(part.blob)
-        rel_str = os.path.relpath(dst, out_md.parent).replace("\\", "/")
+        try:
+            rel_str = os.path.relpath(dst, out_md.parent).replace("\\", "/")
+        except ValueError:
+            rel_str = dst.resolve().as_posix()
         rid_map[rid] = (fig_counter, rel_str)
         exported_assets.append(str(dst))
         return rid_map[rid]
@@ -1308,7 +1339,10 @@ def import_pdf_to_markdown(
                 fig_counter += 1
                 dst = resolved_assets / f"pdf_fig_{fig_counter:03d}.{ext}"
                 dst.write_bytes(img_bytes)
-                rel_str = os.path.relpath(dst, out_md.parent).replace("\\", "/")
+                try:
+                    rel_str = os.path.relpath(dst, out_md.parent).replace("\\", "/")
+                except ValueError:
+                    rel_str = dst.resolve().as_posix()
                 exported_assets.append(str(dst))
                 md_blocks.append(f"![图 {fig_counter}]({rel_str})")
 
@@ -1425,8 +1459,8 @@ def train_step(loss_val: float, lr: float = 0.01) -> float:
         "xlabel": "Epoch",
         "ylabel": "Loss",
         "series": [
-            {"name": "Train", "x": [1, 2, 3, 4, 5], "y": [1.38, 0.89, 0.58, 0.41, 0.29]},
-            {"name": "Val", "x": [1, 2, 3, 4, 5], "y": [1.46, 0.97, 0.67, 0.51, 0.42]},
+            {"label": "Train", "x": [1, 2, 3, 4, 5], "y": [1.38, 0.89, 0.58, 0.41, 0.29]},
+            {"label": "Val", "x": [1, 2, 3, 4, 5], "y": [1.46, 0.97, 0.67, 0.51, 0.42]},
         ],
     }
 

@@ -89,24 +89,28 @@ def install_tectonic(bin_dir: Path) -> Path:
         raise RuntimeError(f"未在 Tectonic Release 找到适配资产：{needle}")
 
     archive = bin_dir / Path(asset_url).name
-    urllib.request.urlretrieve(asset_url, archive)
-    if archive.suffix == ".zip":
-        with zipfile.ZipFile(archive, "r") as zf:
-            for name in zf.namelist():
-                if name.endswith("tectonic.exe"):
-                    target.write_bytes(zf.read(name))
-                    break
-    else:
-        import tarfile
-        with tarfile.open(archive, "r:gz") as tf:
-            for member in tf.getmembers():
-                if member.name.endswith("tectonic") and member.isfile():
-                    extracted = tf.extractfile(member)
-                    if extracted is not None:
-                        target.write_bytes(extracted.read())
-                        target.chmod(0o755)
+    dl_req = urllib.request.Request(asset_url, headers={"User-Agent": "yf-design-setup"})
+    try:
+        with urllib.request.urlopen(dl_req, timeout=60) as resp, archive.open("wb") as out_f:
+            shutil.copyfileobj(resp, out_f)
+        if archive.suffix == ".zip":
+            with zipfile.ZipFile(archive, "r") as zf:
+                for name in zf.namelist():
+                    if name.endswith("tectonic.exe"):
+                        target.write_bytes(zf.read(name))
                         break
-    archive.unlink(missing_ok=True)
+        else:
+            import tarfile
+            with tarfile.open(archive, "r:gz") as tf:
+                for member in tf.getmembers():
+                    if member.name.endswith("tectonic") and member.isfile():
+                        extracted = tf.extractfile(member)
+                        if extracted is not None:
+                            target.write_bytes(extracted.read())
+                            target.chmod(0o755)
+                            break
+    finally:
+        archive.unlink(missing_ok=True)
     if not target.is_file():
         raise RuntimeError("解压 Tectonic 失败，未找到可执行文件。")
     return target

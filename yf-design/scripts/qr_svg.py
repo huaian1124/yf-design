@@ -1,9 +1,16 @@
 """零第三方依赖 ISO/IEC 18004 标准 QR Code 编码与矢量 SVG 生成引擎（支持 Version 1–10、EC L/M 与 OKLCH 对比度保护）。"""
 from __future__ import annotations
 
+import argparse
 import html
+import json
 from pathlib import Path
+import sys
 from typing import Any
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
 
 from palette import (
     _parse_hex,
@@ -514,3 +521,39 @@ def generate_qr_svg(
         "inverted_warning": inverted_warning,
         "warnings": warnings,
     }
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="yf-design 纯标准库 ISO/IEC 18004 矢量 QR Code SVG 生成器")
+    parser.add_argument("data", help="待编码文本或 URL（UTF-8）")
+    parser.add_argument("--out", type=Path, required=True, help="输出 .svg 文件路径")
+    parser.add_argument("--fg", default=None, help="可选前景色 #RRGGBB")
+    parser.add_argument("--bg", default=None, help="可选背景色 #RRGGBB")
+    parser.add_argument("--palette", default="warm-editorial", help="OKLCH 预设色板名")
+    parser.add_argument("--ec", choices=("L", "M"), default="M", help="纠错等级（L/M，默认 M）")
+    parser.add_argument("--quiet-zone", type=int, default=4, help="静区模块数（默认 4）")
+    parser.add_argument("--module-px", type=int, default=8, help="单模块输出像素宽度（默认 8）")
+    parser.add_argument("--json", dest="as_json", action="store_true", help="以 JSON 格式输出结果")
+    args = parser.parse_args(argv)
+
+    res = generate_qr_svg(
+        args.data,
+        args.out,
+        fg=args.fg,
+        bg=args.bg,
+        palette_name=args.palette,
+        ec_level=args.ec,
+        quiet_zone=args.quiet_zone,
+        module_px=args.module_px,
+    )
+    if args.as_json:
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+    else:
+        print(
+            f"已生成 QR SVG：{res['output']}（V{res['version']} / EC={res['ec_level']} / 对比度 {res['contrast_ratio']:.2f}:1）"
+        )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

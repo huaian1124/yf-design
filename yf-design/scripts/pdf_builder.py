@@ -355,6 +355,29 @@ def _inline_image_data_uri(img_path: Path) -> str:
     return f"data:{mime};base64,{b64}"
 
 
+_PAGE_SIZE_RE = re.compile(
+    r"^(A[3-5]|Letter|Legal|\d+(?:\.\d+)?mm\s+\d+(?:\.\d+)?mm)(?:\s+(portrait|landscape))?$",
+    re.IGNORECASE,
+)
+
+
+def _sanitize_page_size(raw: Any) -> str:
+    """严格校验 CSS @page size 白名单/正则，阻断样式注入，不合法时回退 A4。"""
+    s = str(raw or "A4").strip()
+    if _PAGE_SIZE_RE.fullmatch(s):
+        return s
+    return "A4"
+
+
+def _esc_css_string(text: Any) -> str:
+    """专门转义 CSS content 双引号字符串，剔除换行并拦截 </style，避免 html.escape 把 & 印成 &amp;。"""
+    s = str(text or "")
+    s = s.replace("\r", " ").replace("\n", " ")
+    s = s.replace("\\", "\\\\").replace('"', '\\"')
+    s = re.sub(r"</style", r"<\\/style", s, flags=re.IGNORECASE)
+    return s
+
+
 def render_paper_html(
     spec: dict[str, Any],
     *,
@@ -367,13 +390,13 @@ def render_paper_html(
     assert theme is not None
 
     columns = int(spec.get("columns", 1))
-    page_size = str(spec.get("page_size", "A4"))
+    page_size = _sanitize_page_size(spec.get("page_size", "A4"))
     title = html.escape(spec.get("title", "未命名论文"))
     subtitle = html.escape(spec.get("subtitle", "")) if spec.get("subtitle") else ""
     authors_raw = spec.get("authors", [])
     authors = "，".join(authors_raw) if isinstance(authors_raw, list) else str(authors_raw)
     meta_line = " · ".join(x for x in (spec.get("affiliation"), spec.get("date")) if x)
-    running_header = html.escape((spec.get("running_header") or spec.get("title", ""))[:44])
+    running_header = _esc_css_string(str(spec.get("running_header") or spec.get("title", ""))[:44])
     root_dir = base_dir or Path.cwd()
 
     fig_idx = 0
@@ -440,6 +463,43 @@ def render_paper_html(
     fn_order: list[str] = []
     callout_counts: dict[str, int] = {"theorem": 0, "lemma": 0, "algorithm": 0, "note": 0}
 
+    abstract_blocks: list[str] = []
+    if spec.get("abstract") or spec.get("keywords"):
+        kw_raw = spec.get("keywords")
+        kw_str = "；".join(str(k) for k in kw_raw) if isinstance(kw_raw, list) else str(kw_raw or "")
+        blk = '<section class="abstract">'
+        if spec.get("abstract"):
+            abs_html = _render_inline_html(
+                str(spec["abstract"]),
+                cite_map=cite_map,
+                xref_map=xref_map,
+                footnotes=footnotes_map,
+                fn_order=fn_order,
+            )
+            blk += f"<p><strong>摘要：</strong>{abs_html}</p>"
+        if kw_str:
+            blk += f'<p class="keywords"><strong>关键词：</strong>{html.escape(kw_str)}</p>'
+        blk += "</section>"
+        abstract_blocks.append(blk)
+    if spec.get("abstract_en") or spec.get("keywords_en"):
+        kw_en_raw = spec.get("keywords_en")
+        kw_en_str = "; ".join(str(k) for k in kw_en_raw) if isinstance(kw_en_raw, list) else str(kw_en_raw or "")
+        blk_en = '<section class="abstract abstract-en">'
+        if spec.get("abstract_en"):
+            abs_en_html = _render_inline_html(
+                str(spec["abstract_en"]),
+                cite_map=cite_map,
+                xref_map=xref_map,
+                footnotes=footnotes_map,
+                fn_order=fn_order,
+            )
+            blk_en += f"<p><strong>Abstract: </strong>{abs_en_html}</p>"
+        if kw_en_str:
+            blk_en += f'<p class="keywords"><strong>Keywords: </strong>{html.escape(kw_en_str)}</p>'
+        blk_en += "</section>"
+        abstract_blocks.append(blk_en)
+    abstract_html = "\n".join(abstract_blocks)
+
     def _emit_section(sec: dict[str, Any], level: int = 2) -> None:
         nonlocal fig_idx, tbl_idx, eq_idx
         tag = f"h{min(4, level)}"
@@ -485,7 +545,7 @@ def render_paper_html(
             )
         for cb in sec.get("code_blocks", []):
             code_str = cb.get("code", "") if isinstance(cb, dict) else str(cb)
-            lang = cb.get("lang", "") if isinstance(cb, dict) else ""
+            lang = str(cb.get("lang") or cb.get("language") or "") if isinstance(cb, dict) else ""
             cap = cb.get("caption", "") if isinstance(cb, dict) else ""
             header_parts = [p for p in (lang.upper() if lang else "", cap) if p]
             head_html = f'<div class="code-head">{html.escape(" · ".join(header_parts))}</div>' if header_parts else ""
@@ -539,15 +599,20 @@ def render_paper_html(
                 f'<table><thead>{group_tr}<tr>{ths}</tr></thead><tbody>{"".join(trs)}</tbody></table>{note_html}</figure>'
             )
         for fig in sec.get("figures", []):
-            fig_idx += 1
-            cap = html.escape(fig.get("caption") or f"图 {fig_idx}")
-            fig_lbl = fig.get("label")
-            fig_id_attr = f' id="xref-{_safe_xref_id(str(fig_lbl))}"' if fig_lbl else ""
+            if not isinstance(fig, dict):
+                continue
             subfigs = fig.get("subfigures") or []
             if subfigs:
-                ncols = max(1, int(fig.get("ncols", min(2, len(subfigs)))))
+                valid_subfigs = [sf for sf in subfigs if isinstance(sf, dict) and sf.get("path")]
+                if not valid_subfigs:
+                    continue
+                fig_idx += 1
+                cap = html.escape(fig.get("caption") or f"图 {fig_idx}")
+                fig_lbl = fig.get("label")
+                fig_id_attr = f' id="xref-{_safe_xref_id(str(fig_lbl))}"' if fig_lbl else ""
+                ncols = max(1, int(fig.get("ncols", min(2, len(valid_subfigs)))))
                 sf_items: list[str] = []
-                for s_idx, sf in enumerate(subfigs):
+                for s_idx, sf in enumerate(valid_subfigs):
                     sf_path = Path(sf["path"])
                     if not sf_path.is_absolute():
                         sf_path = (root_dir / sf_path).resolve()
@@ -572,7 +637,14 @@ def render_paper_html(
                     f'{"".join(sf_items)}</div><figcaption>{cap}</figcaption></figure>'
                 )
             else:
-                img_path = Path(fig["path"])
+                raw_path = fig.get("path")
+                if not raw_path:
+                    continue
+                fig_idx += 1
+                cap = html.escape(fig.get("caption") or f"图 {fig_idx}")
+                fig_lbl = fig.get("label")
+                fig_id_attr = f' id="xref-{_safe_xref_id(str(fig_lbl))}"' if fig_lbl else ""
+                img_path = Path(raw_path)
                 if not img_path.is_absolute():
                     img_path = (root_dir / img_path).resolve()
                 if not img_path.is_file():
@@ -608,17 +680,6 @@ def render_paper_html(
             pref = "" if re.match(r"^\[\d+\]", t) else f"[{idx}] "
             ref_items.append(f'<li id="ref-{idx}">{html.escape(pref + t)}</li>')
         body_parts.append(f'<section class="refs"><h2>参考文献</h2><ol class="ref-list">{"".join(ref_items)}</ol></section>')
-
-    abstract_html = ""
-    if spec.get("abstract") or spec.get("keywords"):
-        kw_raw = spec.get("keywords")
-        kw_str = "；".join(kw_raw) if isinstance(kw_raw, list) else (kw_raw or "")
-        abstract_html = '<section class="abstract">'
-        if spec.get("abstract"):
-            abstract_html += f'<p><strong>摘要：</strong>{html.escape(spec["abstract"])}</p>'
-        if kw_str:
-            abstract_html += f'<p class="keywords"><strong>关键词：</strong>{html.escape(kw_str)}</p>'
-        abstract_html += "</section>"
 
     col_css = "column-count: 2; column-gap: 7mm;" if columns == 2 else ""
     return f"""<!doctype html>

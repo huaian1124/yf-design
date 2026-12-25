@@ -158,6 +158,37 @@ def _normalize_meta(raw_meta: Any, defaults: list[dict[str, str]]) -> list[dict[
     return out or defaults
 
 
+def _normalize_metric_item(item: Any, default_val: str = "", default_lbl: str = "") -> dict[str, str]:
+    if isinstance(item, dict):
+        return {
+            "value": str(item.get("value") or default_val).strip(),
+            "label": str(item.get("label") or default_lbl).strip(),
+        }
+    txt = str(item or "").strip()
+    if not txt:
+        return {"value": default_val, "label": default_lbl}
+    for sep in ("：", ":", "|", " - ", " — "):
+        if sep in txt:
+            left, right = txt.split(sep, 1)
+            return {"value": left.strip(), "label": right.strip()}
+    parts = txt.split(None, 1)
+    if len(parts) == 2:
+        return {"value": parts[0].strip(), "label": parts[1].strip()}
+    return {"value": txt, "label": ""}
+
+
+def _normalize_metrics(raw_metrics: Any, defaults: list[dict[str, str]]) -> list[dict[str, str]]:
+    if not raw_metrics:
+        return defaults
+    items = [raw_metrics] if isinstance(raw_metrics, (str, dict)) else list(raw_metrics)
+    out = [
+        _normalize_metric_item(item)
+        for item in items
+        if isinstance(item, dict) or str(item or "").strip()
+    ]
+    return out or defaults
+
+
 def _base_document(
     *,
     page_title: str,
@@ -441,7 +472,7 @@ def _render_academic_poster(spec: dict[str, Any], palette_name: str, font_style:
         {"value": "-14.2 dB", "label": "最低可用信噪比"},
         {"value": "3.8 ms", "label": "单帧边缘推理耗时"},
     ]
-    metrics = spec.get("metrics") or default_metrics
+    metrics = _normalize_metrics(spec.get("metrics"), default_metrics)
     default_sections = [
         {
             "title": "01 研究背景",
@@ -674,7 +705,7 @@ def _render_product_launch(spec: dict[str, Any], palette_name: str, font_style: 
         {"value": "124 dB", "label": "动态范围信噪比"},
         {"value": "1.2 ms", "label": "超低延迟总线"},
     ]
-    metrics = spec.get("metrics") or default_metrics
+    metrics = _normalize_metrics(spec.get("metrics"), default_metrics)
     default_features = [
         "双麦克风近场自适应房间驻波消除",
         "支持 USB-C 与平衡卡农双链路直连",
@@ -841,9 +872,13 @@ def _render_social_cover(spec: dict[str, Any], palette_name: str, font_style: st
     title = str(spec.get("title") or "用感知色板与容器查询\n重塑多端封面体系").strip()
     subtitle = str(spec.get("subtitle") or "一套源稿自适应公众号横幅、小红书竖图与开源项目卡片。").strip()
     cta = str(spec.get("cta") or "阅读完整指南").strip()
-    metric_obj = spec.get("metric") or {"value": "7 大平台", "label": "同源响应式尺寸覆盖"}
-    metric_val = str(metric_obj.get("value") or "7 大平台").strip()
-    metric_lbl = str(metric_obj.get("label") or "同源响应式尺寸覆盖").strip()
+    metric_item = _normalize_metric_item(
+        spec.get("metric"),
+        default_val="7 大平台",
+        default_lbl="同源响应式尺寸覆盖",
+    )
+    metric_val = metric_item["value"] or "7 大平台"
+    metric_lbl = metric_item["label"]
     brand_name = str(spec.get("brand") or "").strip()
     brand_style = str(spec.get("brand_style") or "minimal-grid").strip()
 

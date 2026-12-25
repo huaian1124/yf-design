@@ -69,29 +69,46 @@ def _spec_has_callouts(spec: dict[str, Any]) -> bool:
     return any(_walk(sec) for sec in spec.get("sections", []) if isinstance(sec, dict))
 
 
+_TEX_ESC_MAP: dict[str, str] = {
+    "\\": r"\textbackslash{}",
+    "&": r"\&",
+    "%": r"\%",
+    "$": r"\$",
+    "#": r"\#",
+    "_": r"\_",
+    "{": r"\{",
+    "}": r"\}",
+    "~": r"\textasciitilde{}",
+    "^": r"\textasciicircum{}",
+}
+_TEX_ESC_RE = re.compile(r"[\\&%$#_{}~^]")
+
+
 def _esc_tex(text: Any) -> str:
-    s = str(text)
-    repl = (
-        ("\\", r"\textbackslash{}"),
-        ("&", r"\&"),
-        ("%", r"\%"),
-        ("$", r"\$"),
-        ("#", r"\#"),
-        ("_", r"\_"),
-        ("{", r"\{"),
-        ("}", r"\}"),
-        ("~", r"\textasciitilde{}"),
-        ("^", r"\textasciicircum{}"),
-    )
-    for k, v in repl:
-        s = s.replace(k, v)
-    return s
+    return _TEX_ESC_RE.sub(lambda m: _TEX_ESC_MAP[m.group(0)], str(text))
+
+
+def _is_currency_math_tex(inner: str) -> bool:
+    """排除货币金额误判（如 $100 降至 $200、$5 - $10、$100$），避免误入 LaTeX 数学模式。"""
+    s = inner.strip()
+    if not s:
+        return True
+    if s[0].isdigit() and (
+        " " in s
+        or bool(CJK_RE.search(s))
+        or bool(re.fullmatch(r"\d[\d,.]*(?:\s*[-–—/]\s*\d[\d,.]*)?[-–—]?", s))
+    ):
+        return True
+    return False
 
 
 _TEX_INLINE_RE = re.compile(
-    r"(?P<md_cite>\[@[A-Za-z0-9_:\-.;\s@]+\])"
-    r"|(?P<math>\$(?!\s)[^$\n]+?(?<!\s)\$)"
+    r"(?P<code_tok>`[^`\n]+`)"
+    r"|(?P<md_cite>\[@[A-Za-z0-9_:\-.;\s@]+\])"
+    r"|(?P<math>\$(?!\s)([^$\n]+?)(?<!\s)\$)"
     r"|(?P<tex_cmd>\\(?:cite[a-zA-Z*]*|ref|eqref|pageref|autoref|label|textbf|textit|emph|texttt)\{[^}]+\})"
+    r"|(?P<bold_tok>\*\*[^*\n]+?\*\*)"
+    r"|(?P<italic_tok>(?<!\*)\*[^*\n]+?\*(?!\*))"
     r"|@(?P<xref>(?:fig|tab|eq|thm|lem|alg|note):[A-Za-z0-9_:\-]+)"
     r"|\[\^(?P<fn_id>[^\]]+)\]"
 )
@@ -103,14 +120,16 @@ def _render_tex_inline(
     valid_bib_keys: set[str] | None = None,
     footnotes: dict[str, str] | None = None,
 ) -> str:
-    """将段落/列表中的 [@k1; @k2] 转为 \\cite{k1,k2}，@fig:/@tab:/@eq: 转为 \\ref/\\eqref，[^id] 转为 \\footnote{}，其余走 _esc_tex()。"""
+    """将段落/列表中的 `code`、**bold**、*italic*、[@k1; @k2]、$...$（过滤货币）、@fig:/@tab:/@eq:、[^id] 转为规范 LaTeX，其余走 _esc_tex()。"""
     s = str(text)
     parts: list[str] = []
     pos = 0
     for m in _TEX_INLINE_RE.finditer(s):
         if m.start() > pos:
             parts.append(_esc_tex(s[pos : m.start()]))
-        if m.group("md_cite"):
+        if m.group("code_tok"):
+            parts.append(f"\\texttt{{{_esc_tex(m.group('code_tok')[1:-1])}}}")
+        elif m.group("md_cite"):
             raw = m.group("md_cite")
             inner = raw[1:-1]
             keys = [p.strip().lstrip("@").strip() for p in inner.split(";") if p.strip().lstrip("@").strip()]
@@ -128,9 +147,23 @@ def _render_tex_inline(
             else:
                 parts.append(f"\\cite{{{','.join(keys)}}}")
         elif m.group("math"):
-            parts.append(m.group("math"))
+            inner_math = m.group("math")[1:-1]
+            if _is_currency_math_tex(inner_math):
+                parts.append(_esc_tex(m.group("math")))
+            else:
+                parts.append(m.group("math"))
         elif m.group("tex_cmd"):
             parts.append(m.group("tex_cmd"))
+        elif m.group("bold_tok"):
+            inner_b = m.group("bold_tok")[2:-2]
+            parts.append(
+                f"\\textbf{{{_render_tex_inline(inner_b, valid_bib_keys=valid_bib_keys, footnotes=footnotes)}}}"
+            )
+        elif m.group("italic_tok"):
+            inner_i = m.group("italic_tok")[1:-1]
+            parts.append(
+                f"\\textit{{{_render_tex_inline(inner_i, valid_bib_keys=valid_bib_keys, footnotes=footnotes)}}}"
+            )
         elif m.group("xref"):
             lbl = m.group("xref")
             if lbl.startswith("fig:"):
@@ -164,6 +197,35 @@ def _render_tex_inline(
     return "".join(parts)
 
 
+def _has_balanced_braces(s: str) -> bool:
+    if "{" not in s and "}" not in s:
+        return False
+    depth = 0
+    i = 0
+    n = len(s)
+    while i < n:
+        if s[i] == "\\" and i + 1 < n and s[i + 1] in ("{", "}"):
+            i += 2
+            continue
+        if s[i] == "{":
+            depth += 1
+        elif s[i] == "}":
+            depth -= 1
+            if depth < 0:
+                return False
+        i += 1
+    return depth == 0
+
+
+def _esc_bib_field_value(val: Any) -> str:
+    """对字典型 BibTeX 字段值安全转义：保留已有平衡保护花括号与常见 TeX 命令，但必转义裸 &, %, #, _。"""
+    s = str(val)
+    has_tex_cmd = bool(re.search(r"\\(?:[a-zA-Z]+|[&%$#_{}])", s))
+    if _has_balanced_braces(s) or has_tex_cmd:
+        return re.sub(r"(?<!\\)([&%#_])", lambda m: _TEX_ESC_MAP[m.group(1)], s)
+    return _esc_tex(s)
+
+
 def _spec_has_cjk(spec: dict[str, Any]) -> bool:
     return bool(CJK_RE.search(json.dumps(spec, ensure_ascii=False)))
 
@@ -180,7 +242,11 @@ def _build_bib_entries(spec: dict[str, Any]) -> tuple[str, list[str]]:
         if isinstance(ref, dict):
             key = str(ref.get("key") or f"ref{idx}")
             rtype = str(ref.get("type", "article"))
-            fields = [f"  {k} = {{{v}}}" for k, v in ref.items() if k not in ("key", "type")]
+            fields = [
+                f"  {k} = {{{v if str(k).lower() in ('url', 'doi') else _esc_bib_field_value(v)}}}"
+                for k, v in ref.items()
+                if k not in ("key", "type") and v is not None and str(v) != ""
+            ]
             entries.append(f"@{rtype}{{{key},\n" + ",\n".join(fields) + "\n}")
             keys.append(key)
         else:
@@ -246,15 +312,27 @@ def generate_latex_project(
             "  tabsize=4\n"
             "}\n"
         )
-    title = _esc_tex(spec.get("title", "未命名论文"))
+    bib_key_set = set(bib_keys)
+    footnotes_map: dict[str, str] | None = spec.get("footnotes") or None
+    raw_title = str(spec.get("title", "未命名论文"))
+    title = _esc_tex(raw_title)
+    short_title = _esc_tex(raw_title[:32])
     subtitle = _esc_tex(spec.get("subtitle", "")) if spec.get("subtitle") else ""
     authors_raw = spec.get("authors", [])
     authors_list = authors_raw if isinstance(authors_raw, list) else [str(authors_raw)]
     authors_tex = r" \and ".join(_esc_tex(a) for a in authors_list) if authors_list else "Author"
     affil = _esc_tex(spec.get("affiliation", ""))
     date_str = _esc_tex(spec.get("date", r"\today")) if spec.get("date") else r"\today"
-    abstract = _esc_tex(spec.get("abstract", ""))
-    abstract_en = _esc_tex(spec.get("abstract_en", "")) if spec.get("abstract_en") else ""
+    abstract = (
+        _render_tex_inline(spec["abstract"], valid_bib_keys=bib_key_set, footnotes=footnotes_map)
+        if spec.get("abstract")
+        else ""
+    )
+    abstract_en = (
+        _render_tex_inline(spec["abstract_en"], valid_bib_keys=bib_key_set, footnotes=footnotes_map)
+        if spec.get("abstract_en")
+        else ""
+    )
     kw_raw = spec.get("keywords", [])
     keywords = "；".join(_esc_tex(k) for k in kw_raw) if isinstance(kw_raw, list) else _esc_tex(kw_raw)
     kw_en_raw = spec.get("keywords_en", [])
@@ -277,7 +355,7 @@ def generate_latex_project(
 \onehalfspacing
 \pagestyle{fancy}
 \fancyhf{}
-\fancyhead[R]{\small\color{yfMuted}""" + title[:32] + r"""}
+\fancyhead[R]{\small\color{yfMuted}""" + short_title + r"""}
 \fancyfoot[C]{\small\thepage}
 \renewcommand{\headrulewidth}{0.4pt}
 \hypersetup{colorlinks=true,linkcolor=yfAccent,citecolor=yfAccentDark,urlcolor=yfAccent}
@@ -345,8 +423,6 @@ def generate_latex_project(
     sections_tex: list[str] = []
     fig_idx = 0
     tbl_idx = 0
-    bib_key_set = set(bib_keys)
-    footnotes_map: dict[str, str] | None = spec.get("footnotes") or None
     _table_supports_header_groups = "header_groups" in inspect.signature(export_academic_table).parameters
 
     def _emit_sec(sec: dict[str, Any], level: int = 1) -> None:
@@ -430,16 +506,24 @@ def generate_latex_project(
                 **tbl_kwargs,
             ))
         for fig in sec.get("figures", []):
-            fig_idx += 1
-            cap = _esc_tex(fig.get("caption") or f"图 {fig_idx}")
-            lbl = fig.get("label") or f"fig:f{fig_idx}"
+            if not isinstance(fig, dict):
+                continue
             subfigs = fig.get("subfigures") or []
             if subfigs:
-                n_sf = len(subfigs)
+                valid_subfigs = [
+                    sf for sf in subfigs
+                    if isinstance(sf, dict) and (sf.get("latex_path") or sf.get("path"))
+                ]
+                if not valid_subfigs:
+                    continue
+                fig_idx += 1
+                cap = _esc_tex(fig.get("caption") or f"图 {fig_idx}")
+                lbl = fig.get("label") or f"fig:f{fig_idx}"
+                n_sf = len(valid_subfigs)
                 default_sf_w = f"{min(0.48, round(0.92 / max(1, n_sf), 2)):.2f}\\linewidth"
                 sf_blocks: list[str] = []
-                for s_idx, sf in enumerate(subfigs, start=1):
-                    sf_path = str(sf.get("latex_path") or sf["path"]).replace("\\", "/")
+                for s_idx, sf in enumerate(valid_subfigs, start=1):
+                    sf_path = str(sf.get("latex_path") or sf.get("path")).replace("\\", "/")
                     sf_cap = _esc_tex(sf.get("caption") or f"({chr(ord('a') + s_idx - 1)})")
                     sf_lbl = sf.get("label") or f"{lbl}_{chr(ord('a') + s_idx - 1)}"
                     sf_w = sf.get("width_tex") or default_sf_w
@@ -461,7 +545,13 @@ def generate_latex_project(
                     "\\end{figure}\n"
                 )
             else:
-                fig_path = str(fig.get("latex_path") or fig["path"]).replace("\\", "/")
+                raw_fig_path = fig.get("latex_path") or fig.get("path")
+                if not raw_fig_path:
+                    continue
+                fig_idx += 1
+                cap = _esc_tex(fig.get("caption") or f"图 {fig_idx}")
+                lbl = fig.get("label") or f"fig:f{fig_idx}"
+                fig_path = str(raw_fig_path).replace("\\", "/")
                 width = fig.get("width_tex", r"0.86\linewidth")
                 sections_tex.append(
                     "\\begin{figure}[htbp]\n"
@@ -478,7 +568,7 @@ def generate_latex_project(
         _emit_sec(sec, level=1)
 
     body_tex_joined = "\n".join(sections_tex)
-    has_explicit_cite = bool(re.search(r"\\cite[a-zA-Z*]*\{", body_tex_joined))
+    has_explicit_cite = bool(re.search(r"\\cite[a-zA-Z*]*\{", "\n".join([abstract, abstract_en, body_tex_joined])))
     cite_block = ""
     if bib_keys:
         bib_style = "IEEEtran" if tpl == "ieee" else "plain"
@@ -535,6 +625,10 @@ def generate_latex_project(
             doc_lines.extend(["\\begin{abstract}", abstract, "\\end{abstract}"])
         if keywords and tpl == "cn-article":
             doc_lines.append(f"\\noindent\\textbf{{关键词：}}{keywords}\\par\\medskip")
+        if abstract_en:
+            doc_lines.append(f"\\par\\medskip\\noindent\\textbf{{Abstract: }}{abstract_en}\\par")
+            if keywords_en:
+                doc_lines.append(f"\\noindent\\textbf{{Keywords: }}{keywords_en}\\par\\medskip")
 
     doc_lines.append("\n".join(sections_tex))
     if cite_block:

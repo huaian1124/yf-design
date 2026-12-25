@@ -1,6 +1,28 @@
-# yf-design v3.8.0
+# yf-design v4.0.0
 
-统一视觉设计与学术文档出版 Agent Skill —— 将 **`yf-image v2.1.0`**、**`yf-aesthetic v1.4.0`**、**海报 5 模板与多平台社媒封面工厂（`poster_factory.py`）**、品牌设计体系（Logo / 零 API 几何 SVG / **纯标准库 ISO/IEC 18004 Version 1–10 矢量 QR 码** / **单文件离线双模式交付审阅看板 `review_board.py`** / CIP / Banner）与完整 **存量 Word/PDF 反向导入翻新 / Markdown 单源多端编译（有序列表 + `:::theorem`/`:::algorithm`/`:::note` 学术框 + 表底 `note` 注脚）/ DOCX（原生 OMML 公式 + `columns: 2` 双栏连续分节 + `cn-thesis` 多节页码 + 跨 Run 原生 `w:comment` 批注与 `w:del`/`w:ins` 修订 + `inspect-template` 母版样式映射 + 视觉审计）/ XLSX / 出版级 PDF / LaTeX 5 模板真编译 / UI 浅深双模式真渲染审计 / `release.py --hygiene-only` 技能卫生硬门禁** 整合于同一套零 Tailwind OKLCH 审美内核之下。
+统一视觉设计与学术文档出版 Agent Skill —— 通过零重依赖统一总入口 **`scripts/yf_design.py <子命令>`**（含一键全链路演练 **`showcase`**），将 **`yf-image v2.1.0`**、**`yf-aesthetic v1.4.0`**、**海报 5 模板与多平台社媒封面工厂（`poster_factory.py`）**、品牌设计体系（Logo / 零 API 几何 SVG / **纯标准库 ISO/IEC 18004 Version 1–10 矢量 QR 码** / **单文件离线双模式交付审阅看板 `review_board.py`** / CIP / Banner）与完整 **存量 Word/PDF 反向导入翻新 / Markdown 单源多端编译（有序列表 + `:::theorem`/`:::algorithm`/`:::note` 学术框 + 表底 `note` 注脚）/ DOCX（原生 OMML 公式 + `columns: 2` 双栏连续分节 + `cn-thesis` 多节页码 + 跨 Run 原生 `w:comment` 批注与 `w:del`/`w:ins` 修订 + `inspect-template` 母版样式映射 + 视觉审计）/ XLSX / 出版级 PDF / LaTeX 5 模板真编译 / UI 浅深双模式真渲染审计 / `release.py --hygiene-only` 技能卫生硬门禁** 整合于同一套零 Tailwind OKLCH 审美内核之下。
+
+## v4.0.0 统一总入口 `yf_design.py`
+
+```powershell
+# 查看分组子命令目录（毫秒级启动，透明透传各脚本 -h/--help 与参数）
+.yf-design-runtime\Scripts\python.exe -X utf8 yf-design\scripts\yf_design.py --help
+
+# 一键全链路演练：产出 DOCX + PDF + LaTeX + XLSX + 科研图 + 品牌/QR SVG + 海报 PNG + review.html
+.yf-design-runtime\Scripts\python.exe -X utf8 yf-design\scripts\yf_design.py showcase .\demo-out --json
+
+# 只读环境自检（自动注入 --doctor）
+.yf-design-runtime\Scripts\python.exe -X utf8 yf-design\scripts\yf_design.py doctor --json
+```
+
+| 分组 | 子命令（`yf_design.py <cmd>`） | 对应底层脚本（仍可独立直调） |
+| --- | --- | --- |
+| **学术出版** | `paper` / `docx` / `pdf` / `latex` | `paper_ingest.py` / `docx_builder.py` / `pdf_builder.py` / `latex_builder.py` |
+| **表格与图表** | `table` / `figure` | `table_builder.py` / `figure_chart.py` |
+| **海报与抠图** | `poster` / `factory` / `cutout` | `poster.py` / `poster_factory.py` / `image_to_psd.py` |
+| **品牌与生图** | `brand` / `qr` / `image-gen` | `brand_kit.py` / `qr_svg.py` / `image_gen.py` |
+| **审美与审阅** | `palette` / `extract-palette` / `audit-image` / `ui-audit` / `review` | `palette.py` / `extract_palette.py` / `aesthetic_audit.py` / `ui_audit.py` / `review_board.py` |
+| **工具与演练** | `doctor` / `showcase` | `setup_runtime.py` / 内置端到端全链路演练 |
 
 ## 核心能力矩阵
 
@@ -30,5 +52,5 @@
 .yf-design-runtime\Scripts\python.exe -X utf8 tools\release.py --hygiene-only
 
 # 一键验收、打包、同步本机多端并发布 GitHub Release
-.yf-design-runtime\Scripts\python.exe -X utf8 tools\release.py --version 3.8.0 --sync --publish
+.yf-design-runtime\Scripts\python.exe -X utf8 tools\release.py --version 4.0.0 --sync --publish
 ```
