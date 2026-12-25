@@ -445,6 +445,30 @@ def main(argv: list[str] | None = None) -> int:
     p_qr.add_argument("--quiet-zone", type=int, default=4, help="静区模块数（默认 4）")
     p_qr.add_argument("--module-px", type=int, default=8, help="单模块输出像素宽度（默认 8）")
 
+    p_suite = sub.add_parser("suite", help="零 API 生成五变体矢量 Logo 套件（6 SVG + tokens.css + 透明 PNG/OG 卡片）")
+    p_suite.add_argument("--brand", required=True, help="品牌名称（支持中英文）")
+    p_suite.add_argument("--out-dir", type=Path, required=True, help="套件输出目录")
+    p_suite.add_argument("--style", choices=SVG_STYLES, default="hexagon")
+    p_suite.add_argument("--palette", default="warm-editorial")
+    p_suite.add_argument("--subtitle", default="")
+    p_suite.add_argument("--tagline", default="")
+    p_suite.add_argument("--no-png", action="store_true", help="跳过 PNG/OG 卡片导出")
+    p_suite.add_argument("--json", dest="as_json", action="store_true")
+
+    p_guide = sub.add_parser("guidelines", help="生成出版级品牌 VI 视觉识别规范书（双模式 HTML + A4 分页 PDF + 6 样机）")
+    p_guide.add_argument("--brand", required=True, help="品牌名称（支持中英文）")
+    p_guide.add_argument("--out-dir", type=Path, required=True, help="规范书输出目录")
+    p_guide.add_argument("--query", default="")
+    p_guide.add_argument("--tagline", default="")
+    p_guide.add_argument("--style", choices=SVG_STYLES, default="hexagon")
+    p_guide.add_argument("--palette", default="warm-editorial")
+    p_guide.add_argument("--subtitle", default="")
+    p_guide.add_argument("--website", default="https://example.org")
+    p_guide.add_argument("--contact", default="hello@example.org")
+    p_guide.add_argument("--no-pdf", action="store_true")
+    p_guide.add_argument("--no-png", action="store_true")
+    p_guide.add_argument("--json", dest="as_json", action="store_true")
+
     args = parser.parse_args(argv)
     if args.cmd == "search":
         print(json.dumps(search_domain(args.domain, args.query, limit=args.limit), ensure_ascii=False, indent=2))
@@ -481,6 +505,42 @@ def main(argv: list[str] | None = None) -> int:
             module_px=args.module_px,
         )
         print(json.dumps(res, ensure_ascii=False, indent=2))
+    elif args.cmd == "suite":
+        import brand_guide
+
+        res = brand_guide.generate_logo_suite(
+            args.brand,
+            args.out_dir,
+            style=args.style,
+            palette_name=args.palette,
+            subtitle=args.subtitle,
+            export_png=not args.no_png,
+            tagline=args.tagline,
+        )
+        if args.as_json:
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+        else:
+            print(f"已生成品牌五变体 Logo 套件：{res['out_dir']}")
+    elif args.cmd == "guidelines":
+        import brand_guide
+
+        res = brand_guide.build_brand_guidelines(
+            args.brand,
+            args.out_dir,
+            query=args.query,
+            tagline=args.tagline,
+            style=args.style,
+            palette_name=args.palette,
+            subtitle=args.subtitle,
+            website=args.website,
+            contact=args.contact,
+            export_pdf=not args.no_pdf,
+            export_png=not args.no_png,
+        )
+        if args.as_json:
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+        else:
+            print(f"已生成品牌 VI 规范书：{res['html']}")
     return 0
 
 

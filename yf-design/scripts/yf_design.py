@@ -1,4 +1,4 @@
-"""yf-design v4.5.0 统一薄总入口（零重依赖、毫秒级启动、27 项子命令透明透传 + 全链路 showcase 演练）。"""
+"""yf-design v4.6.0 统一薄总入口（零重依赖、毫秒级启动、28 项子命令透明透传 + 全链路 showcase 演练）。"""
 from __future__ import annotations
 
 import argparse
@@ -8,7 +8,7 @@ import subprocess
 import sys
 from typing import Any
 
-VERSION = "4.5.0"
+VERSION = "4.6.0"
 SCRIPT_DIR = Path(__file__).resolve().parent
 
 COMMAND_GROUPS: tuple[tuple[str, tuple[tuple[str, str, str], ...]], ...] = (
@@ -48,6 +48,7 @@ COMMAND_GROUPS: tuple[tuple[str, tuple[tuple[str, str, str], ...]], ...] = (
         "品牌与生图",
         (
             ("brand", "brand_kit.py", "品牌简报 BM25 检索、零 API 几何 SVG 与离线画廊"),
+            ("brand-guide", "brand_guide.py", "零 API 五变体矢量 Logo 套件、透明 PNG/OG 卡片与出版级品牌 VI 规范书（PDF + 双模式 HTML）"),
             ("qr", "qr_svg.py", "纯标准库 ISO/IEC 18004 V1–V10 矢量 QR Code SVG"),
             ("image-gen", "image_gen.py", "AI 生图提示词编排与生成接口"),
         ),
@@ -115,6 +116,8 @@ def run_showcase(
     if str(SCRIPT_DIR) not in sys.path:
         sys.path.insert(0, str(SCRIPT_DIR))
 
+    import academic_poster
+    import brand_guide
     import brand_kit
     import figure_chart
     import figure_composer
@@ -258,6 +261,51 @@ def run_showcase(
     composite_png_path = composite_res.get("outputs", {}).get("png")
     composite_pdf_path = composite_res.get("outputs", {}).get("pdf")
 
+    # 2.6 顶刊图形摘要（Elsevier 1328×531 px 300 DPI PNG + 矢量 PDF）
+    ga_spec: dict[str, Any] = {
+        "title": "Unified OKLCH Visual & Academic Publishing Pipeline",
+        "subtitle": "Elsevier 1328×531 Graphical Abstract",
+        "stages": [
+            {
+                "tag": "01 Single Source",
+                "title": "Markdown & Data Spec",
+                "bullets": [
+                    "Shared OKLCH tokens across paper, figures & brand",
+                    "Zero external CDN or remote font dependencies",
+                ],
+                "arrow_label": "Compile",
+            },
+            {
+                "tag": "02 Multi-Engine",
+                "title": "Publication Builders",
+                "bullets": [
+                    "DOCX / PDF / LaTeX / 300 DPI Nature Figures",
+                    "Automated WCAG & formal thesis audit gates",
+                ],
+                "arrow_label": "Deliver",
+            },
+            {
+                "tag": "03 Verified Output",
+                "title": "Print & Web Ready",
+                "highlight": True,
+                "metrics": [
+                    {"value": "96.8%", "label": "Accuracy"},
+                    {"value": "0 Err", "label": "Audit Gate"},
+                ],
+            },
+        ],
+        "takeaway": "Key Outcome: One coherent design system drives academic publishing, posters, and brand VI delivery.",
+    }
+    ga_res = academic_poster.build_graphical_abstract(
+        ga_spec,
+        figures_dir / "graphical_abstract_elsevier",
+        preset="elsevier",
+        palette_name=palette_name,
+        formats=("png", "pdf", "html"),
+    )
+    ga_png_path = ga_res.get("outputs", {}).get("png")
+    ga_pdf_path = ga_res.get("outputs", {}).get("pdf")
+
     # 3. 零 API 矢量品牌徽标 SVG 与 ISO 矢量 QR Code SVG
     brand_dir = out_root / "brand"
     brand_dir.mkdir(parents=True, exist_ok=True)
@@ -275,6 +323,20 @@ def run_showcase(
         qr_svg_path,
         palette_name=palette_name,
         ec_level="M",
+    )
+    brand_guide_dir = brand_dir / "guidelines"
+    brand_guide_res = brand_guide.build_brand_guidelines(
+        "YF-Design Lab",
+        brand_guide_dir,
+        query="unified academic publishing and editorial visual design studio",
+        tagline="以共享 OKLCH 色板与离线出版内核贯通科研与品牌视觉交付",
+        style="hexagon",
+        palette_name=palette_name,
+        subtitle="Unified Visual & Publishing Suite",
+        website="https://github.com/huaian1124/yf-design",
+        contact="lab@yf-design.org",
+        export_pdf=True,
+        export_png=True,
     )
 
     # 4. 活动海报（严格审美门禁 + 灰度层次审计）
@@ -337,11 +399,13 @@ def run_showcase(
     brand_rep = _write_json(
         reports_dir / "brand_report.json",
         {
-            "ok": bool(brand_svg_res.get("ok") and qr_svg_res.get("ok")),
+            "ok": bool(brand_svg_res.get("ok") and qr_svg_res.get("ok") and brand_guide_res.get("ok")),
             "brand_svg": brand_svg_res,
             "qr_svg": qr_svg_res,
+            "brand_guide": brand_guide_res,
         },
     )
+    ga_rep = _write_json(reports_dir / "graphical_abstract_report.json", ga_res)
     poster_rep = _write_json(reports_dir / "poster_report.json", poster_res)
 
     review_html = out_root / "review.html"
@@ -368,8 +432,10 @@ def run_showcase(
         and line_fig_res.get("ok")
         and raincloud_fig_res.get("ok")
         and composite_res.get("ok")
+        and ga_res.get("ok")
         and brand_svg_res.get("ok")
         and qr_svg_res.get("ok")
+        and brand_guide_res.get("ok")
         and poster_res.get("ok")
         and paper_audit_res.get("ok")
         and int(paper_audit_res.get("error_count", 1)) == 0
@@ -388,10 +454,15 @@ def run_showcase(
             "figures": figure_pngs,
             "composite_png": composite_png_path,
             "composite_pdf": composite_pdf_path,
+            "graphical_abstract_png": ga_png_path,
+            "graphical_abstract_pdf": ga_pdf_path,
             "xlsx": str(xlsx_path),
             "booktabs_tex": str(booktabs_tex),
             "brand_svg": str(brand_svg_path),
             "qr_svg": str(qr_svg_path),
+            "brand_guidelines_html": brand_guide_res.get("html"),
+            "brand_guidelines_pdf": brand_guide_res.get("pdf"),
+            "brand_logo_suite": brand_guide_res.get("logo_suite"),
             "poster_html": poster_htmls[0] if poster_htmls else None,
             "poster_png": poster_pngs[0] if poster_pngs else None,
             "poster_studio_html": poster_studio_html,
@@ -402,6 +473,7 @@ def run_showcase(
             "paper": str(paper_rep),
             "table": str(table_rep),
             "composite": str(composite_rep),
+            "graphical_abstract": str(ga_rep),
             "brand": str(brand_rep),
             "poster": str(poster_rep),
             "paper_audit": str(paper_audit_json),

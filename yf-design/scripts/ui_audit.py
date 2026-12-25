@@ -470,7 +470,7 @@ def audit_paths(paths: list[Path]) -> dict[str, Any]:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="yf-design UI 审美、配色与无障碍双层门禁审计（静态源码 + Playwright 渲染态）")
     parser.add_argument("targets", nargs="+", type=Path, help="要审计的 HTML/CSS/JS/TS/Vue 文件或目录")
-    parser.add_argument("--render", action="store_true", help="对 HTML 目标启动 Playwright 执行 1440px/320px/200%缩放/WCAG/Tab 焦点/深浅模式真渲染实测")
+    parser.add_argument("--render", action="store_true", help="对 HTML 目标启动 Playwright 执行 1440px/320px/200%%缩放/WCAG/Tab 焦点/深浅模式真渲染实测")
     parser.add_argument("--no-dark", action="store_true", help="配合 --render 跳过深色模式（prefers-color-scheme: dark）核验")
     parser.add_argument("--out-dir", type=Path, help="配合 --render 指定截图与灰度对照图输出目录")
     parser.add_argument("--strict", action="store_true", help="出现 error 或 warn 时返回非零退出码")
