@@ -16,7 +16,16 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 import aesthetic_audit
+import gbt7714
 from palette import ALL_PALETTES, _parse_hex, resolve_theme
+from thesis_presets import (
+    DEFAULT_DECLARATION_COPYRIGHT,
+    DEFAULT_DECLARATION_ORIGINALITY,
+    format_chapter_heading,
+    format_numbered_label,
+    is_thesis_template,
+    resolve_thesis_meta,
+)
 
 
 _LATEX_SYMBOLS: dict[str, str] = {
@@ -247,40 +256,48 @@ def _safe_xref_id(label: str) -> str:
     return re.sub(r"[^A-Za-z0-9_\-]", "-", label.strip())
 
 
-def _format_reference_item(ref: Any) -> str:
-    """将 dict 或 str 参考文献规范格式化为学术文献字符串，杜绝打印 Python dict。"""
+def _format_reference_item(ref: Any, *, style: str = "numeric") -> str:
+    """将 dict 或 str 参考文献按 GB/T 7714-2015 规范格式化为学术文献字符串，杜绝打印 Python dict。"""
     if isinstance(ref, dict):
-        parts: list[str] = []
-        author = str(ref.get("author") or "").strip().rstrip(".")
-        title = str(ref.get("title") or "").strip().rstrip(".")
-        venue = str(ref.get("booktitle") or ref.get("journal") or ref.get("publisher") or "").strip().rstrip(".")
-        year = str(ref.get("year") or "").strip().rstrip(".")
-        if author:
-            parts.append(f"{author}.")
-        if title:
-            parts.append(f"{title}.")
-        if venue and year:
-            parts.append(f"{venue}, {year}.")
-        elif venue:
-            parts.append(f"{venue}.")
-        elif year:
-            parts.append(f"{year}.")
-        return " ".join(parts) if parts else str(ref.get("key") or "")
+        return gbt7714.format_reference_gbt7714(ref, style=style)
     return str(ref).strip()
 
 
-def _render_cite_html(raw_token: str, cite_map: dict[str, int] | None) -> str:
+def _render_cite_html(
+    raw_token: str,
+    cite_map: dict[str, int] | None,
+    *,
+    bib_info: dict[str, Any] | None = None,
+    bib_style: str = "numeric",
+    cite_superscript: bool = False,
+) -> str:
     if not cite_map:
         return html.escape(raw_token)
     inner = raw_token[1:-1]
     keys = [part.strip().lstrip("@").strip() for part in inner.split(";") if part.strip().lstrip("@").strip()]
     if not keys or not any(k in cite_map for k in keys):
         return html.escape(raw_token)
+    if bib_style == "author-year" and bib_info is not None:
+        known = [k for k in keys if k in cite_map]
+        unknown = [k for k in keys if k not in cite_map]
+        out = gbt7714.format_inline_citation(known, bib_info, output_format="html")
+        if unknown:
+            out += html.escape("[" + "; ".join(f"@{u}" for u in unknown) + "]")
+        return out
+    known = [k for k in keys if k in cite_map]
+    unknown = [k for k in keys if k not in cite_map]
+    if len(known) >= 3 and not unknown:
+        indices = [cite_map[k] for k in known]
+        compressed = gbt7714.compress_numeric_citations(indices)
+        first_idx = min(indices)
+        link = f'<a class="cite-link" href="#ref-{first_idx}">{html.escape(compressed)}</a>'
+        return f"<sup>{link}</sup>" if cite_superscript else link
     chunks: list[str] = []
     for k in keys:
         if k in cite_map:
             idx = cite_map[k]
-            chunks.append(f'<a class="cite-link" href="#ref-{idx}">[{idx}]</a>')
+            link = f'<a class="cite-link" href="#ref-{idx}">[{idx}]</a>'
+            chunks.append(f"<sup>{link}</sup>" if cite_superscript else link)
         else:
             chunks.append(html.escape(f"[@{k}]"))
     return "".join(chunks)
@@ -305,6 +322,9 @@ def _render_inline_html(
     xref_map: dict[str, tuple[str, str]] | None = None,
     footnotes: dict[str, str] | None = None,
     fn_order: list[str] | None = None,
+    bib_info: dict[str, Any] | None = None,
+    bib_style: str = "numeric",
+    cite_superscript: bool = False,
 ) -> str:
     """渲染段落/列表中的行内公式 $...$、行内代码 `code`、**bold**、*italic*、[@cite]、@fig:/@tab:/@eq:、[^fn] 并安全转义 HTML。"""
     parts: list[str] = []
@@ -325,7 +345,15 @@ def _render_inline_html(
         elif m.group("italic_tok"):
             parts.append(f"<em>{html.escape(m.group('italic_tok')[1:-1])}</em>")
         elif m.group("cite_tok"):
-            parts.append(_render_cite_html(m.group("cite_tok"), cite_map))
+            parts.append(
+                _render_cite_html(
+                    m.group("cite_tok"),
+                    cite_map,
+                    bib_info=bib_info,
+                    bib_style=bib_style,
+                    cite_superscript=cite_superscript,
+                )
+            )
         elif m.group("xref_tok"):
             lbl = m.group("xref_tok")
             hit = xref_map.get(lbl) if xref_map else None
@@ -389,6 +417,18 @@ def render_paper_html(
     theme = resolve_theme(palette_name=pal_name)
     assert theme is not None
 
+    tpl_name = str(spec.get("template") or spec.get("latex_template") or "").strip().lower()
+    is_thesis = is_thesis_template(tpl_name)
+    thesis_meta = resolve_thesis_meta(spec, template_name=tpl_name) if is_thesis else None
+    formal_thesis = bool(thesis_meta["formal_thesis_mode"]) if thesis_meta else False
+    chapter_numbering = bool(thesis_meta["chapter_numbering"]) if thesis_meta else bool(spec.get("chapter_numbering", False))
+    number_sep = thesis_meta["number_sep"] if thesis_meta else "-"
+    raw_bib_style = str(spec.get("bib_style") or (thesis_meta["bib_style"] if thesis_meta else "numeric")).strip().lower()
+    bib_style = "author-year" if "author-year" in raw_bib_style else "numeric"
+    cite_superscript = bool(spec.get("cite_superscript", thesis_meta["cite_superscript"] if thesis_meta else False))
+    if bib_style == "author-year":
+        cite_superscript = False
+
     columns = int(spec.get("columns", 1))
     page_size = _sanitize_page_size(spec.get("page_size", "A4"))
     title = html.escape(spec.get("title", "未命名论文"))
@@ -396,27 +436,42 @@ def render_paper_html(
     authors_raw = spec.get("authors", [])
     authors = "，".join(authors_raw) if isinstance(authors_raw, list) else str(authors_raw)
     meta_line = " · ".join(x for x in (spec.get("affiliation"), spec.get("date")) if x)
-    running_header = _esc_css_string(str(spec.get("running_header") or spec.get("title", ""))[:44])
+    raw_running_hdr = (
+        (thesis_meta["running_header"] if thesis_meta and thesis_meta.get("running_header") else None)
+        or spec.get("running_header")
+        or spec.get("title", "")
+    )
+    running_header = _esc_css_string(str(raw_running_hdr)[:44])
     root_dir = base_dir or Path.cwd()
 
     fig_idx = 0
     tbl_idx = 0
     eq_idx = 0
     body_parts: list[str] = []
-    cite_map: dict[str, int] = {}
-    for _c_idx, _ref in enumerate(spec.get("references", []), start=1):
-        if isinstance(_ref, dict) and _ref.get("key"):
-            cite_map[str(_ref["key"]).strip()] = _c_idx
+    refs_raw = spec.get("references", [])
+    bib_info = gbt7714.format_bibliography(refs_raw, style=bib_style) if refs_raw else None
+    cite_map: dict[str, int] = dict(bib_info["key_to_index"]) if bib_info else {}
+    if not cite_map:
+        for _c_idx, _ref in enumerate(refs_raw, start=1):
+            if isinstance(_ref, dict) and _ref.get("key"):
+                cite_map[str(_ref["key"]).strip()] = _c_idx
 
     # 预扫描构建交叉引用映射 label -> (display_text, safe_id)
     xref_map: dict[str, tuple[str, str]] = {}
+    _pre_ch = 0
     _pre_fig = 0
     _pre_tbl = 0
     _pre_eq = 0
     _pre_callout: dict[str, int] = {"theorem": 0, "lemma": 0, "algorithm": 0, "note": 0}
 
-    def _prescan_xrefs(sec_obj: dict[str, Any]) -> None:
-        nonlocal _pre_fig, _pre_tbl, _pre_eq
+    def _prescan_xrefs(sec_obj: dict[str, Any], is_top: bool = False) -> None:
+        nonlocal _pre_ch, _pre_fig, _pre_tbl, _pre_eq
+        if is_top:
+            _pre_ch += 1
+            if chapter_numbering:
+                _pre_fig = 0
+                _pre_tbl = 0
+                _pre_eq = 0
         for co in sec_obj.get("callouts", []):
             if isinstance(co, dict):
                 ckind = str(co.get("kind", "note")).strip().lower()
@@ -432,30 +487,38 @@ def render_paper_html(
             _pre_eq += 1
             if isinstance(eq, dict) and eq.get("label"):
                 lbl = str(eq["label"]).strip()
-                num = str(eq.get("number", str(_pre_eq))).strip().strip("()")
-                xref_map[lbl] = (f"式 ({num})", _safe_xref_id(lbl))
+                raw_num = str(eq.get("number")).strip().strip("()") if eq.get("number") is not None else ""
+                if chapter_numbering and (not raw_num or re.fullmatch(r"\d+", raw_num)):
+                    eq_disp = f"式 {format_numbered_label('equation', _pre_ch, _pre_eq, chapter_numbering=True, sep=number_sep)}"
+                elif raw_num:
+                    eq_disp = f"式 ({raw_num})"
+                else:
+                    eq_disp = f"式 ({_pre_eq})"
+                xref_map[lbl] = (eq_disp, _safe_xref_id(lbl))
         for tbl in sec_obj.get("tables", []):
             _pre_tbl += 1
             if isinstance(tbl, dict) and tbl.get("label"):
                 lbl = str(tbl["label"]).strip()
-                xref_map[lbl] = (f"表 {_pre_tbl}", _safe_xref_id(lbl))
+                t_disp = format_numbered_label("table", _pre_ch, _pre_tbl, chapter_numbering=chapter_numbering, sep=number_sep)
+                xref_map[lbl] = (t_disp, _safe_xref_id(lbl))
         for fig in sec_obj.get("figures", []):
             _pre_fig += 1
             if isinstance(fig, dict):
+                f_disp = format_numbered_label("figure", _pre_ch, _pre_fig, chapter_numbering=chapter_numbering, sep=number_sep)
                 if fig.get("label"):
                     lbl = str(fig["label"]).strip()
-                    xref_map[lbl] = (f"图 {_pre_fig}", _safe_xref_id(lbl))
+                    xref_map[lbl] = (f_disp, _safe_xref_id(lbl))
                 for s_i, sf in enumerate(fig.get("subfigures") or []):
                     if isinstance(sf, dict) and sf.get("label"):
                         sf_lbl = str(sf["label"]).strip()
-                        xref_map[sf_lbl] = (f"图 {_pre_fig}({chr(97 + s_i)})", _safe_xref_id(sf_lbl))
+                        xref_map[sf_lbl] = (f"{f_disp}({chr(97 + s_i)})", _safe_xref_id(sf_lbl))
         for sub in sec_obj.get("subsections", []):
             if isinstance(sub, dict):
-                _prescan_xrefs(sub)
+                _prescan_xrefs(sub, is_top=False)
 
     for _sec in spec.get("sections", []):
         if isinstance(_sec, dict):
-            _prescan_xrefs(_sec)
+            _prescan_xrefs(_sec, is_top=True)
 
     footnotes_map: dict[str, str] = {
         str(k).strip(): str(v) for k, v in (spec.get("footnotes") or {}).items()
@@ -463,19 +526,25 @@ def render_paper_html(
     fn_order: list[str] = []
     callout_counts: dict[str, int] = {"theorem": 0, "lemma": 0, "algorithm": 0, "note": 0}
 
+    def _inline(val: str, *, allow_fn: bool = True) -> str:
+        return _render_inline_html(
+            val,
+            cite_map=cite_map,
+            xref_map=xref_map,
+            footnotes=footnotes_map if allow_fn else None,
+            fn_order=fn_order if allow_fn else None,
+            bib_info=bib_info,
+            bib_style=bib_style,
+            cite_superscript=cite_superscript,
+        )
+
     abstract_blocks: list[str] = []
     if spec.get("abstract") or spec.get("keywords"):
         kw_raw = spec.get("keywords")
         kw_str = "；".join(str(k) for k in kw_raw) if isinstance(kw_raw, list) else str(kw_raw or "")
         blk = '<section class="abstract">'
         if spec.get("abstract"):
-            abs_html = _render_inline_html(
-                str(spec["abstract"]),
-                cite_map=cite_map,
-                xref_map=xref_map,
-                footnotes=footnotes_map,
-                fn_order=fn_order,
-            )
+            abs_html = _inline(str(spec["abstract"]))
             blk += f"<p><strong>摘要：</strong>{abs_html}</p>"
         if kw_str:
             blk += f'<p class="keywords"><strong>关键词：</strong>{html.escape(kw_str)}</p>'
@@ -486,13 +555,7 @@ def render_paper_html(
         kw_en_str = "; ".join(str(k) for k in kw_en_raw) if isinstance(kw_en_raw, list) else str(kw_en_raw or "")
         blk_en = '<section class="abstract abstract-en">'
         if spec.get("abstract_en"):
-            abs_en_html = _render_inline_html(
-                str(spec["abstract_en"]),
-                cite_map=cite_map,
-                xref_map=xref_map,
-                footnotes=footnotes_map,
-                fn_order=fn_order,
-            )
+            abs_en_html = _inline(str(spec["abstract_en"]))
             blk_en += f"<p><strong>Abstract: </strong>{abs_en_html}</p>"
         if kw_en_str:
             blk_en += f'<p class="keywords"><strong>Keywords: </strong>{html.escape(kw_en_str)}</p>'
@@ -500,26 +563,32 @@ def render_paper_html(
         abstract_blocks.append(blk_en)
     abstract_html = "\n".join(abstract_blocks)
 
+    chapter_idx = 0
+
     def _emit_section(sec: dict[str, Any], level: int = 2) -> None:
-        nonlocal fig_idx, tbl_idx, eq_idx
+        nonlocal fig_idx, tbl_idx, eq_idx, chapter_idx
         tag = f"h{min(4, level)}"
+        if level == 2:
+            chapter_idx += 1
+            if chapter_numbering:
+                fig_idx = 0
+                tbl_idx = 0
+                eq_idx = 0
         if sec.get("heading"):
-            body_parts.append(f"<{tag}>{html.escape(sec['heading'])}</{tag}>")
+            h_text = str(sec["heading"])
+            if level == 2 and formal_thesis and thesis_meta is not None:
+                h_text = format_chapter_heading(chapter_idx, h_text, style=thesis_meta["chapter_heading_style"])
+                cls_attr = ' class="thesis-chapter"' if chapter_idx > 1 else ' class="thesis-chapter first-chapter"'
+                body_parts.append(f"<{tag}{cls_attr}>{html.escape(h_text)}</{tag}>")
+            else:
+                body_parts.append(f"<{tag}>{html.escape(h_text)}</{tag}>")
         for p in sec.get("paragraphs", []):
-            body_parts.append(
-                f"<p>{_render_inline_html(str(p), cite_map=cite_map, xref_map=xref_map, footnotes=footnotes_map, fn_order=fn_order)}</p>"
-            )
+            body_parts.append(f"<p>{_inline(str(p))}</p>")
         if sec.get("bullets"):
-            items = "".join(
-                f"<li>{_render_inline_html(str(b), cite_map=cite_map, xref_map=xref_map, footnotes=footnotes_map, fn_order=fn_order)}</li>"
-                for b in sec["bullets"]
-            )
+            items = "".join(f"<li>{_inline(str(b))}</li>" for b in sec["bullets"])
             body_parts.append(f"<ul>{items}</ul>")
         if sec.get("ordered_bullets"):
-            oitems = "".join(
-                f"<li>{_render_inline_html(str(ob), cite_map=cite_map, xref_map=xref_map, footnotes=footnotes_map, fn_order=fn_order)}</li>"
-                for ob in sec["ordered_bullets"]
-            )
+            oitems = "".join(f"<li>{_inline(str(ob))}</li>" for ob in sec["ordered_bullets"])
             body_parts.append(f"<ol>{oitems}</ol>")
         for co in sec.get("callouts", []):
             if not isinstance(co, dict):
@@ -534,10 +603,7 @@ def render_paper_html(
             co_lbl = str(co.get("label") or "").strip()
             co_id_attr = f' id="xref-{_safe_xref_id(co_lbl)}"' if co_lbl else ""
             body_lines = [ln for ln in str(co.get("body") or "").splitlines() if ln.strip()]
-            co_body_html = "".join(
-                f"<p>{_render_inline_html(ln, cite_map=cite_map, xref_map=xref_map, footnotes=footnotes_map, fn_order=fn_order)}</p>"
-                for ln in body_lines
-            )
+            co_body_html = "".join(f"<p>{_inline(ln)}</p>" for ln in body_lines)
             body_parts.append(
                 f'<div class="callout-box" data-kind="{html.escape(ckind)}"{co_id_attr}>'
                 f'<div class="callout-title">{html.escape(head_txt)}</div>'
@@ -555,8 +621,13 @@ def render_paper_html(
         for eq in sec.get("equations", []):
             eq_idx += 1
             expr = eq["expr"] if isinstance(eq, dict) else str(eq)
-            num = eq.get("number", str(eq_idx)) if isinstance(eq, dict) else str(eq_idx)
-            num_str = str(num) if str(num).startswith("(") else f"({num})"
+            raw_num = str(eq.get("number")).strip().strip("()") if (isinstance(eq, dict) and eq.get("number") is not None) else ""
+            if chapter_numbering and (not raw_num or re.fullmatch(r"\d+", raw_num)):
+                num_str = format_numbered_label("equation", chapter_idx, eq_idx, chapter_numbering=True, sep=number_sep)
+            elif raw_num:
+                num_str = f"({raw_num})"
+            else:
+                num_str = format_numbered_label("equation", chapter_idx, eq_idx, chapter_numbering=chapter_numbering, sep=number_sep)
             eq_lbl = eq.get("label") if isinstance(eq, dict) else None
             eq_id_attr = f' id="xref-{_safe_xref_id(str(eq_lbl))}"' if eq_lbl else ""
             body_parts.append(
@@ -565,7 +636,15 @@ def render_paper_html(
             )
         for tbl in sec.get("tables", []):
             tbl_idx += 1
-            cap = html.escape(tbl.get("caption") or f"表 {tbl_idx}")
+            tbl_prefix = format_numbered_label("table", chapter_idx, tbl_idx, chapter_numbering=chapter_numbering, sep=number_sep)
+            raw_tcap = str(tbl.get("caption") or "").strip()
+            if raw_tcap:
+                if chapter_numbering and not re.match(r"^(?:表|Table)\s*\d+[-.]\d+", raw_tcap, re.IGNORECASE):
+                    cap = html.escape(f"{tbl_prefix}  {raw_tcap}")
+                else:
+                    cap = html.escape(raw_tcap)
+            else:
+                cap = html.escape(tbl_prefix)
             tbl_lbl = tbl.get("label")
             tbl_id_attr = f' id="xref-{_safe_xref_id(str(tbl_lbl))}"' if tbl_lbl else ""
             headers_list = tbl.get("headers", [])
@@ -607,7 +686,15 @@ def render_paper_html(
                 if not valid_subfigs:
                     continue
                 fig_idx += 1
-                cap = html.escape(fig.get("caption") or f"图 {fig_idx}")
+                fig_prefix = format_numbered_label("figure", chapter_idx, fig_idx, chapter_numbering=chapter_numbering, sep=number_sep)
+                raw_fcap = str(fig.get("caption") or "").strip()
+                if raw_fcap:
+                    if chapter_numbering and not re.match(r"^(?:图|Fig(?:ure)?\.?)\s*\d+[-.]\d+", raw_fcap, re.IGNORECASE):
+                        cap = html.escape(f"{fig_prefix}  {raw_fcap}")
+                    else:
+                        cap = html.escape(raw_fcap)
+                else:
+                    cap = html.escape(fig_prefix)
                 fig_lbl = fig.get("label")
                 fig_id_attr = f' id="xref-{_safe_xref_id(str(fig_lbl))}"' if fig_lbl else ""
                 ncols = max(1, int(fig.get("ncols", min(2, len(valid_subfigs)))))
@@ -641,7 +728,15 @@ def render_paper_html(
                 if not raw_path:
                     continue
                 fig_idx += 1
-                cap = html.escape(fig.get("caption") or f"图 {fig_idx}")
+                fig_prefix = format_numbered_label("figure", chapter_idx, fig_idx, chapter_numbering=chapter_numbering, sep=number_sep)
+                raw_fcap = str(fig.get("caption") or "").strip()
+                if raw_fcap:
+                    if chapter_numbering and not re.match(r"^(?:图|Fig(?:ure)?\.?)\s*\d+[-.]\d+", raw_fcap, re.IGNORECASE):
+                        cap = html.escape(f"{fig_prefix}  {raw_fcap}")
+                    else:
+                        cap = html.escape(raw_fcap)
+                else:
+                    cap = html.escape(fig_prefix)
                 fig_lbl = fig.get("label")
                 fig_id_attr = f' id="xref-{_safe_xref_id(str(fig_lbl))}"' if fig_lbl else ""
                 img_path = Path(raw_path)
@@ -662,24 +757,103 @@ def render_paper_html(
     if fn_order:
         fn_items = []
         for idx, fid in enumerate(fn_order, start=1):
-            fn_html = _render_inline_html(
-                str(footnotes_map[fid]),
-                cite_map=cite_map,
-                xref_map=xref_map,
-            )
+            fn_html = _inline(str(footnotes_map[fid]), allow_fn=False)
             fn_items.append(f'<li id="fn-{idx}">{fn_html}</li>')
         body_parts.append(
             f'<section class="footnotes"><h2>注释</h2><ol class="fn-list">{"".join(fn_items)}</ol></section>'
         )
 
-    refs = spec.get("references", [])
-    if refs:
+    if bib_info and bib_info.get("items"):
         ref_items = []
-        for idx, r in enumerate(refs, start=1):
-            t = _format_reference_item(r)
-            pref = "" if re.match(r"^\[\d+\]", t) else f"[{idx}] "
-            ref_items.append(f'<li id="ref-{idx}">{html.escape(pref + t)}</li>')
+        for item in bib_info["items"]:
+            idx = item["index"]
+            txt = item["formatted"]
+            if bib_style == "author-year":
+                ref_items.append(f'<li id="ref-{idx}" class="ref-ay">{html.escape(txt)}</li>')
+            else:
+                pref = "" if re.match(r"^\[\d+\]", txt) else f"[{idx}] "
+                ref_items.append(f'<li id="ref-{idx}">{html.escape(pref + txt)}</li>')
         body_parts.append(f'<section class="refs"><h2>参考文献</h2><ol class="ref-list">{"".join(ref_items)}</ol></section>')
+
+    if thesis_meta and thesis_meta.get("acknowledgements"):
+        ack_paras = [ln.strip() for ln in str(thesis_meta["acknowledgements"]).splitlines() if ln.strip()]
+        ack_body = "".join(f"<p>{_inline(p)}</p>" for p in ack_paras)
+        body_parts.append(f'<section class="thesis-ack"><h2>致谢</h2>{ack_body}</section>')
+
+    header_html = ""
+    declaration_html = ""
+    if formal_thesis and thesis_meta is not None:
+        cls_code = html.escape(str(thesis_meta.get("classification") or ""))
+        udc_code = html.escape(str(thesis_meta.get("udc") or ""))
+        top_bar = ""
+        if cls_code or udc_code:
+            top_bar = (
+                f'<div class="thesis-top-meta">'
+                f'<span>{"分类号：" + cls_code if cls_code else ""}</span>'
+                f'<span>{"UDC：" + udc_code if udc_code else ""}</span>'
+                f"</div>"
+            )
+        univ = html.escape(str(thesis_meta.get("university") or ""))
+        deg = html.escape(str(thesis_meta.get("degree") or "硕士学位论文"))
+        title_en = html.escape(str(thesis_meta.get("title_en") or ""))
+        meta_rows: list[tuple[str, str]] = [("作　　者", authors)]
+        if thesis_meta.get("student_id"):
+            meta_rows.append(("学　　号", str(thesis_meta["student_id"])))
+        school_val = thesis_meta.get("school") or thesis_meta.get("department")
+        if school_val:
+            meta_rows.append(("院　　系", str(school_val)))
+        elif spec.get("affiliation"):
+            meta_rows.append(("单　　位", str(spec["affiliation"])))
+        if thesis_meta.get("major"):
+            meta_rows.append(("专　　业", str(thesis_meta["major"])))
+        if thesis_meta.get("advisor"):
+            meta_rows.append(("指导教师", str(thesis_meta["advisor"])))
+        if thesis_meta.get("co_advisor"):
+            meta_rows.append(("合作导师", str(thesis_meta["co_advisor"])))
+        if spec.get("date"):
+            meta_rows.append(("完成日期", str(spec["date"])))
+        grid_rows = "".join(
+            f'<div class="tm-row"><span class="tm-k">{html.escape(k)}：</span><span class="tm-v">{html.escape(v)}</span></div>'
+            for k, v in meta_rows
+            if v
+        )
+        header_html = (
+            '<header class="thesis-cover">'
+            f"{top_bar}"
+            f'{f"<div class=\"thesis-univ\">{univ}</div>" if univ else ""}'
+            f'<div class="thesis-deg">{deg}</div>'
+            f'<h1 class="thesis-title">{title}</h1>'
+            f'{f"<p class=\"thesis-title-en\">{title_en}</p>" if title_en else ""}'
+            f'{f"<p class=\"subtitle\">{subtitle}</p>" if subtitle else ""}'
+            f'<div class="thesis-meta-grid">{grid_rows}</div>'
+            "</header>"
+        )
+        if thesis_meta["declaration_enabled"]:
+            decl_orig = str(thesis_meta.get("declaration_text") or DEFAULT_DECLARATION_ORIGINALITY)
+            declaration_html = (
+                '<section class="thesis-declaration">'
+                "<h2>独创性声明</h2>"
+                f"<p>{html.escape(decl_orig)}</p>"
+                '<div class="sign-row"><span>作者签名：________________</span><span>日期：____________</span></div>'
+                "<h2>学位论文版权使用授权书</h2>"
+                f"<p>{html.escape(DEFAULT_DECLARATION_COPYRIGHT)}</p>"
+                '<div class="sign-row"><span>作者签名：________________</span><span>导师签名：________________</span></div>'
+                "</section>"
+            )
+    else:
+        header_html = (
+            '<header class="paper-head">\n'
+            f"  <h1>{title}</h1>\n"
+            f"  {f'<p class=\"subtitle\">{subtitle}</p>' if subtitle else ''}\n"
+            f"  {f'<p class=\"authors\">{html.escape(authors)}</p>' if authors else ''}\n"
+            f"  {f'<p class=\"meta\">{html.escape(meta_line)}</p>' if meta_line else ''}\n"
+            "</header>"
+        )
+
+    page_margin_css = "22mm 20mm 22mm 20mm"
+    if thesis_meta is not None:
+        m = thesis_meta["margins_cm"]
+        page_margin_css = f"{m['top'] * 10:.1f}mm {m['right'] * 10:.1f}mm {m['bottom'] * 10:.1f}mm {m['left'] * 10:.1f}mm"
 
     col_css = "column-count: 2; column-gap: 7mm;" if columns == 2 else ""
     return f"""<!doctype html>
@@ -690,7 +864,7 @@ def render_paper_html(
 <style>
 @page {{
   size: {page_size};
-  margin: 22mm 20mm 22mm 20mm;
+  margin: {page_margin_css};
   @top-right {{ content: "{running_header}"; font-size: 8.5pt; color: {theme['semantic']['text_secondary']}; }}
   @bottom-center {{ content: counter(page) " / " counter(pages); font-size: 8.5pt; color: {theme['semantic']['text_secondary']}; }}
 }}
@@ -948,15 +1122,110 @@ tbody td.num {{
   text-indent: -2.2em;
   margin-bottom: 3pt;
 }}
+.ref-list li.ref-ay {{
+  padding-left: 1.8em;
+  text-indent: -1.8em;
+}}
+header.thesis-cover {{
+  text-align: center;
+  padding: 18pt 0 24pt;
+  break-after: page;
+  page-break-after: always;
+}}
+.thesis-top-meta {{
+  display: flex;
+  justify-content: space-between;
+  font-size: 9pt;
+  color: var(--muted);
+  margin-bottom: 24pt;
+}}
+.thesis-univ {{
+  font-family: 'Noto Sans SC', 'SimHei', 'Microsoft YaHei', sans-serif;
+  font-size: 20pt;
+  font-weight: 700;
+  color: var(--accent);
+  letter-spacing: 0.14em;
+  margin-bottom: 6pt;
+}}
+.thesis-deg {{
+  font-family: 'Noto Sans SC', 'SimHei', 'Microsoft YaHei', sans-serif;
+  font-size: 15pt;
+  font-weight: 600;
+  margin-bottom: 32pt;
+}}
+.thesis-title {{
+  font-family: 'Noto Sans SC', 'SimHei', 'Microsoft YaHei', sans-serif;
+  font-size: 21pt;
+  line-height: 1.3;
+  margin: 0 0 8pt;
+  color: var(--ink);
+}}
+.thesis-title-en {{
+  font-size: 12pt;
+  color: var(--muted);
+  margin: 0 0 24pt;
+  text-indent: 0;
+  text-align: center;
+}}
+.thesis-meta-grid {{
+  width: 74%;
+  margin: 32pt auto 0;
+  text-align: left;
+  font-size: 11pt;
+  line-height: 2.0;
+}}
+.thesis-meta-grid .tm-row {{
+  display: flex;
+  align-items: baseline;
+  margin-bottom: 4pt;
+}}
+.thesis-meta-grid .tm-k {{
+  width: 6.5em;
+  font-weight: 600;
+  flex-shrink: 0;
+}}
+.thesis-meta-grid .tm-v {{
+  flex: 1;
+  border-bottom: 0.8pt solid var(--ink);
+  text-align: center;
+  padding-bottom: 1pt;
+}}
+.thesis-declaration {{
+  break-after: page;
+  page-break-after: always;
+}}
+.thesis-declaration h2 {{
+  text-align: center;
+  margin-top: 18pt;
+}}
+.thesis-declaration .sign-row {{
+  display: flex;
+  justify-content: space-between;
+  margin: 18pt 0 26pt;
+  font-size: 10pt;
+}}
+h2.thesis-chapter {{
+  text-align: center;
+  font-size: 14pt;
+  break-before: page;
+  page-break-before: always;
+}}
+h2.thesis-chapter.first-chapter {{
+  break-before: auto;
+  page-break-before: auto;
+}}
+.thesis-ack {{
+  break-before: page;
+  page-break-before: always;
+}}
+.thesis-ack h2 {{
+  text-align: center;
+}}
 </style>
 </head>
 <body>
-<header class="paper-head">
-  <h1>{title}</h1>
-  {f'<p class="subtitle">{subtitle}</p>' if subtitle else ''}
-  {f'<p class="authors">{html.escape(authors)}</p>' if authors else ''}
-  {f'<p class="meta">{html.escape(meta_line)}</p>' if meta_line else ''}
-</header>
+{header_html}
+{declaration_html}
 {abstract_html}
 <main class="paper-body">
 {''.join(body_parts)}

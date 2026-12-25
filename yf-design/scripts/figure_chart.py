@@ -12,6 +12,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from palette import ALL_PALETTES, colorblind_safe_series, resolve_theme
+import stats_engine
 
 
 def _configure_matplotlib(theme: dict[str, Any]):
@@ -54,23 +55,120 @@ def _configure_matplotlib(theme: dict[str, Any]):
     return plt
 
 
-def _draw_significance_brackets(ax, brackets: list[dict[str, Any]], theme: dict[str, Any]) -> None:
-    """绘制科研论文常用的统计显著性标注支架（* / ** / *** / ns）。"""
-    ymin, ymax = ax.get_ylim()
-    span = (ymax - ymin) or 1.0
-    step = span * 0.08
-    top_y = ymax
-    for idx, br in enumerate(brackets):
+def _draw_significance_brackets(
+    ax,
+    brackets: list[dict[str, Any]],
+    ink: str | dict[str, Any],
+    y_tops: dict[int, float] | list[float] | None = None,
+    y_span_min: float | None = None,
+) -> list[dict[str, Any]]:
+    """绘制科研论文统计显著性支架，使用区间碰撞堆叠算法防重叠并自动扩展 y 轴上限。"""
+    if not brackets:
+        return []
+    ink_color = ink["ink"] if isinstance(ink, dict) else str(ink)
+    y_lo, y_hi = ax.get_ylim()
+    data_span = max(y_hi - y_lo, float(y_span_min) if y_span_min is not None else 0.0, 1e-6)
+
+    gap = data_span * 0.045
+    leg_h = data_span * 0.028
+    text_offset = data_span * 0.012
+    text_clearance = data_span * 0.068
+    top_pad = data_span * 0.08
+
+    # 维护已占用区间列表：(lo, hi, occupied_top_y)
+    occupied: list[tuple[float, float, float]] = []
+    if isinstance(y_tops, dict):
+        for k, v in y_tops.items():
+            occupied.append((float(k), float(k), float(v)))
+    elif isinstance(y_tops, (list, tuple)):
+        for i, v in enumerate(y_tops):
+            occupied.append((float(i), float(i), float(v)))
+
+    # 区分手动指定 y 与自动防重叠堆叠的括号
+    manual_items: list[dict[str, Any]] = []
+    auto_items: list[dict[str, Any]] = []
+    for br in brackets:
+        if br.get("y") is not None:
+            manual_items.append(br)
+        else:
+            auto_items.append(br)
+
+    # 自动括号按跨度从短到长、同跨度按左端点从左到右排序
+    auto_items.sort(key=lambda b: (abs(float(b["x2"]) - float(b["x1"])), min(float(b["x1"]), float(b["x2"]))))
+
+    drawn: list[dict[str, Any]] = []
+    top_used = y_hi
+
+    for br in manual_items:
         x1 = float(br["x1"])
         x2 = float(br["x2"])
-        y = float(br.get("y", ymax + step * (0.3 + idx * 1.1)))
-        h = span * 0.025
-        ax.plot([x1, x1, x2, x2], [y, y + h, y + h, y], lw=1.0, color=theme["ink"])
-        ax.text((x1 + x2) / 2.0, y + h * 1.15, str(br.get("label", "*")),
-                ha="center", va="bottom", fontsize=9.5, fontweight="bold", color=theme["ink"])
-        top_y = max(top_y, y + h * 2.8)
-    if top_y > ymax:
-        ax.set_ylim(ymin, top_y + span * 0.06)
+        lo, hi = (x1, x2) if x1 <= x2 else (x2, x1)
+        y_base = float(br["y"])
+        y_top = y_base + leg_h
+        y_text = y_top + text_offset
+        label = str(br.get("label", "*"))
+        ax.plot([x1, x1, x2, x2], [y_base, y_top, y_top, y_base], lw=1.0, color=ink_color, clip_on=False)
+        ax.text(
+            (x1 + x2) / 2.0,
+            y_text,
+            label,
+            ha="center",
+            va="bottom",
+            fontsize=9.2,
+            fontweight="bold",
+            color=ink_color,
+        )
+        occ_top = y_top + text_clearance
+        occupied.append((lo, hi, occ_top))
+        top_used = max(top_used, occ_top)
+        drawn.append({
+            "x1": lo,
+            "x2": hi,
+            "y_base": y_base,
+            "y_top": y_top,
+            "y_text": y_text,
+            "label": label,
+        })
+
+    for br in auto_items:
+        x1 = float(br["x1"])
+        x2 = float(br["x2"])
+        lo, hi = (x1, x2) if x1 <= x2 else (x2, x1)
+        overlapping_tops = [
+            occ_y for occ_lo, occ_hi, occ_y in occupied
+            if min(hi, occ_hi) >= max(lo, occ_lo) - 1e-9
+        ]
+        max_occ = max(overlapping_tops) if overlapping_tops else y_hi
+        y_base = max_occ + gap
+        y_top = y_base + leg_h
+        y_text = y_top + text_offset
+        label = str(br.get("label", "*"))
+        ax.plot([x1, x1, x2, x2], [y_base, y_top, y_top, y_base], lw=1.0, color=ink_color)
+        ax.text(
+            (x1 + x2) / 2.0,
+            y_text,
+            label,
+            ha="center",
+            va="bottom",
+            fontsize=9.2,
+            fontweight="bold",
+            color=ink_color,
+        )
+        occ_top = y_top + text_clearance
+        occupied.append((lo, hi, occ_top))
+        top_used = max(top_used, occ_top)
+        drawn.append({
+            "x1": lo,
+            "x2": hi,
+            "y_base": y_base,
+            "y_top": y_top,
+            "y_text": y_text,
+            "label": label,
+        })
+
+    if top_used + top_pad > y_hi:
+        ax.set_ylim(y_lo, top_used + top_pad)
+    return drawn
 
 
 def _draw_diagram(ax, panel: dict[str, Any], colors: list[str], theme: dict[str, Any]) -> None:
@@ -135,7 +233,7 @@ def _series_label(item: dict[str, Any], default: str) -> str:
     return str(item.get("label") or item.get("name") or default)
 
 
-def _draw_panel(ax, panel: dict[str, Any], colors: list[str], theme: dict[str, Any]) -> None:
+def _draw_panel(ax, panel: dict[str, Any], colors: list[str], theme: dict[str, Any]) -> dict[str, Any]:
     import numpy as np
 
     kind = str(panel.get("type", "line")).lower()
@@ -144,12 +242,16 @@ def _draw_panel(ax, panel: dict[str, Any], colors: list[str], theme: dict[str, A
     ylabel = panel.get("ylabel", "")
     series = panel.get("series", [])
     markers = ["o", "s", "^", "D", "v", "P", "X"]
+    panel_meta: dict[str, Any] = {"stats": None, "brackets": []}
+    y_tops: dict[int, float] | None = None
+    stat_groups_src: list[dict[str, Any]] | None = None
+    x_offset = 0
 
     if kind == "diagram":
         _draw_diagram(ax, panel, colors, theme)
         if title:
             ax.set_title(title, fontsize=11.5, fontweight="bold", pad=8, loc="left")
-        return
+        return panel_meta
 
     if kind == "line":
         x = panel.get("x")
@@ -185,37 +287,115 @@ def _draw_panel(ax, panel: dict[str, Any], colors: list[str], theme: dict[str, A
             ax.legend(h1 + h2, l1 + l2, fontsize=8.5, loc=panel.get("legend_loc", "best"))
 
     elif kind == "bar":
-        categories = panel.get("categories", [])
-        n_series = max(1, len(series))
-        idx = np.arange(len(categories))
-        total_w = 0.72
-        bar_w = total_w / n_series
-        for i, s in enumerate(series):
-            c = colors[i % len(colors)]
-            offset = (i - (n_series - 1) / 2.0) * bar_w
-            vals = s["values"]
-            yerr = s.get("yerr")
-            bars = ax.bar(idx + offset, vals, width=bar_w * 0.92, color=c, yerr=yerr,
-                          capsize=3, edgecolor="none", label=_series_label(s, f"Series {i + 1}"))
-            if panel.get("show_values", True):
-                for b in bars:
+        raw_groups = panel.get("raw_groups")
+        if raw_groups:
+            stat_groups_src = raw_groups
+            x_offset = 0
+            error_bar = str(panel.get("error_bar", "sd")).lower().strip()
+            summaries = [
+                stats_engine.summarize_group(g.get("values"), name=_series_label(g, f"G{i + 1}"))
+                for i, g in enumerate(raw_groups)
+            ]
+            labels = [s["name"] for s in summaries]
+            means = [s["mean"] for s in summaries]
+            if error_bar == "none":
+                errs = None
+            elif error_bar in ("sd", "sem", "ci95"):
+                errs = [s[error_bar] for s in summaries]
+            else:
+                raise ValueError(f"不支持的 error_bar 类型：{error_bar}（可选 sd / sem / ci95 / none）")
+            idx = np.arange(len(summaries))
+            show_pts = bool(panel.get("show_points", False))
+            bar_colors = [colors[i % len(colors)] for i in range(len(summaries))]
+            bars = ax.bar(
+                idx,
+                means,
+                width=0.58,
+                color=bar_colors,
+                alpha=0.80 if show_pts else 0.92,
+                yerr=errs,
+                capsize=4,
+                edgecolor=theme["ink"],
+                linewidth=0.7,
+                error_kw={"ecolor": theme["ink"], "elinewidth": 1.1},
+            )
+            y_tops = {}
+            rng = np.random.default_rng(42)
+            for i, (g, sm) in enumerate(zip(raw_groups, summaries)):
+                clean_vals = stats_engine._clean_finite(g.get("values"))
+                err_val = float(errs[i]) if errs is not None else 0.0
+                top_val = sm["mean"] + err_val
+                if clean_vals.size > 0:
+                    top_val = max(top_val, float(np.max(clean_vals)))
+                    if show_pts:
+                        jitter = rng.uniform(-0.14, 0.14, size=clean_vals.size)
+                        ax.scatter(
+                            i + jitter,
+                            clean_vals,
+                            color=theme["ink"],
+                            s=20,
+                            alpha=0.68,
+                            edgecolors=theme["bg"],
+                            linewidths=0.4,
+                            zorder=4,
+                        )
+                y_tops[i] = float(top_val)
+            if panel.get("show_values", False):
+                for i, b in enumerate(bars):
                     h = b.get_height()
-                    ax.annotate(f"{h:g}", (b.get_x() + b.get_width() / 2.0, h),
-                                xytext=(0, 3), textcoords="offset points",
-                                ha="center", va="bottom", fontsize=8.5, color=theme["ink"])
-        ax.set_xticks(idx)
-        ax.set_xticklabels(categories)
-        ax.grid(True, axis="y", alpha=0.55)
+                    ax.annotate(
+                        f"{h:g}",
+                        (b.get_x() + b.get_width() / 2.0, y_tops[i]),
+                        xytext=(0, 3),
+                        textcoords="offset points",
+                        ha="center",
+                        va="bottom",
+                        fontsize=8.5,
+                        color=theme["ink"],
+                    )
+            ax.set_xticks(idx)
+            ax.set_xticklabels(labels)
+            ax.grid(True, axis="y", alpha=0.55)
+        else:
+            categories = panel.get("categories", [])
+            n_series = max(1, len(series))
+            idx = np.arange(len(categories))
+            total_w = 0.72
+            bar_w = total_w / n_series
+            y_tops = {}
+            for i, s in enumerate(series):
+                c = colors[i % len(colors)]
+                offset = (i - (n_series - 1) / 2.0) * bar_w
+                vals = s["values"]
+                yerr = s.get("yerr")
+                bars = ax.bar(idx + offset, vals, width=bar_w * 0.92, color=c, yerr=yerr,
+                              capsize=3, edgecolor="none", label=_series_label(s, f"Series {i + 1}"))
+                for j, v in enumerate(vals):
+                    e_v = float(yerr[j]) if (yerr is not None and j < len(yerr)) else 0.0
+                    y_tops[j] = max(y_tops.get(j, float("-inf")), float(v) + e_v)
+                if panel.get("show_values", True):
+                    for b in bars:
+                        h = b.get_height()
+                        ax.annotate(f"{h:g}", (b.get_x() + b.get_width() / 2.0, h),
+                                    xytext=(0, 3), textcoords="offset points",
+                                    ha="center", va="bottom", fontsize=8.5, color=theme["ink"])
+            ax.set_xticks(idx)
+            ax.set_xticklabels(categories)
+            ax.grid(True, axis="y", alpha=0.55)
 
     elif kind == "box":
         groups = panel.get("groups") or []
         if not groups:
             raise ValueError("box 图表需要非空的 groups 列表")
-        data = [g.get("values") for g in groups]
-        if any(not vals for vals in data):
+        raw_data = [g.get("values") for g in groups]
+        if any(not vals for vals in raw_data):
             raise ValueError("box 图表的每个 group 均须包含非空 values")
+        cleaned_arrays = [stats_engine._clean_finite(vals) for vals in raw_data]
+        plot_data = [arr.tolist() if arr.size > 0 else [0.0] for arr in cleaned_arrays]
+        stat_groups_src = groups
+        x_offset = 1
         labels = [_series_label(g, f"G{i + 1}") for i, g in enumerate(groups)]
-        bp = ax.boxplot(data, tick_labels=labels, patch_artist=True, widths=0.52,
+        bp = ax.boxplot(plot_data, tick_labels=labels, patch_artist=True, widths=0.52,
                         medianprops={"color": theme["ink"], "linewidth": 1.6},
                         whiskerprops={"color": theme["semantic"]["text_secondary"]},
                         capprops={"color": theme["semantic"]["text_secondary"]})
@@ -223,23 +403,75 @@ def _draw_panel(ax, panel: dict[str, Any], colors: list[str], theme: dict[str, A
             patch.set_facecolor(colors[i % len(colors)])
             patch.set_alpha(0.75)
             patch.set_edgecolor(theme["ink"])
+        y_tops = {}
+        rng = np.random.default_rng(42)
+        show_pts = bool(panel.get("show_points", False))
+        for i, clean_vals in enumerate(cleaned_arrays):
+            if clean_vals.size > 0:
+                y_tops[i + 1] = float(np.max(clean_vals))
+                if show_pts:
+                    jitter = rng.uniform(-0.12, 0.12, size=clean_vals.size)
+                    ax.scatter(
+                        (i + 1) + jitter,
+                        clean_vals,
+                        color=theme["ink"],
+                        s=18,
+                        alpha=0.62,
+                        edgecolors=theme["bg"],
+                        linewidths=0.4,
+                        zorder=4,
+                    )
         ax.grid(True, axis="y", alpha=0.55)
 
     elif kind == "violin":
         groups = panel.get("groups") or []
         if not groups:
             raise ValueError("violin 图表需要非空的 groups 列表")
-        data = [g.get("values") for g in groups]
-        if any(not vals for vals in data):
+        raw_data = [g.get("values") for g in groups]
+        if any(not vals for vals in raw_data):
             raise ValueError("violin 图表的每个 group 均须包含非空 values")
+        cleaned_arrays = [stats_engine._clean_finite(vals) for vals in raw_data]
+        plot_data: list[list[float]] = []
+        for arr in cleaned_arrays:
+            if arr.size == 0:
+                plot_data.append([0.0, 1e-6])
+            elif arr.size == 1 or float(np.ptp(arr)) == 0.0:
+                base_v = float(arr[0])
+                eps = max(abs(base_v) * 1e-6, 1e-6)
+                plot_data.append([base_v - eps, base_v, base_v + eps])
+            else:
+                plot_data.append(arr.tolist())
+        stat_groups_src = groups
+        x_offset = 1
         labels = [_series_label(g, f"G{i + 1}") for i, g in enumerate(groups)]
-        vp = ax.violinplot(data, showmeans=False, showmedians=True, widths=0.62)
+        vp = ax.violinplot(plot_data, showmeans=False, showmedians=True, widths=0.62)
+        y_tops = {}
         for i, body in enumerate(vp["bodies"]):
             body.set_facecolor(colors[i % len(colors)])
             body.set_edgecolor(theme["ink"])
             body.set_alpha(0.72)
+            verts = body.get_paths()[0].vertices if body.get_paths() else None
+            if verts is not None and len(verts) > 0:
+                y_tops[i + 1] = float(np.max(verts[:, 1]))
         vp["cmedians"].set_color(theme["ink"])
         vp["cmedians"].set_linewidth(1.6)
+        rng = np.random.default_rng(42)
+        show_pts = bool(panel.get("show_points", False))
+        for i, clean_vals in enumerate(cleaned_arrays):
+            if clean_vals.size > 0:
+                y_tops[i + 1] = max(y_tops.get(i + 1, float("-inf")), float(np.max(clean_vals)))
+                if show_pts:
+                    jitter = rng.uniform(-0.12, 0.12, size=clean_vals.size)
+                    ax.scatter(
+                        (i + 1) + jitter,
+                        clean_vals,
+                        color=theme["ink"],
+                        s=18,
+                        alpha=0.62,
+                        edgecolors=theme["bg"],
+                        linewidths=0.4,
+                        zorder=4,
+                    )
         ax.set_xticks(np.arange(1, len(labels) + 1))
         ax.set_xticklabels(labels)
         ax.grid(True, axis="y", alpha=0.55)
@@ -356,7 +588,7 @@ def _draw_panel(ax, panel: dict[str, Any], colors: list[str], theme: dict[str, A
             ax.set_title(title, fontsize=11.5, fontweight="bold", pad=16, loc="left")
         if len(series) > 1:
             ax.legend(fontsize=8.5, loc=panel.get("legend_loc", "upper right"), bbox_to_anchor=(1.22, 1.12))
-        return
+        return panel_meta
 
     elif kind == "heatmap":
         raw_matrix = panel.get("matrix")
@@ -388,17 +620,58 @@ def _draw_panel(ax, panel: dict[str, Any], colors: list[str], theme: dict[str, A
     else:
         raise ValueError(f"不支持的图表类型：{kind}")
 
+    # 自动统计检验与显著性括号绘制
+    brackets_to_draw: list[dict[str, Any]] = []
+    if panel.get("stats") and stat_groups_src:
+        st_cfg = panel["stats"] if isinstance(panel["stats"], dict) else {}
+        stats_res = stats_engine.compare_multiple_groups(
+            stat_groups_src,
+            method=st_cfg.get("method", "auto"),
+            pairs=st_cfg.get("pairs", "all"),
+            control=st_cfg.get("control"),
+            correction=st_cfg.get("correction", "holm"),
+            label_format=st_cfg.get("label_format", "stars"),
+            four_star=bool(st_cfg.get("four_star", True)),
+        )
+        panel_meta["stats"] = stats_res
+        hide_ns = bool(st_cfg.get("hide_ns", False))
+        for comp in stats_res["comparisons"]:
+            if hide_ns and not comp["significant"]:
+                continue
+            brackets_to_draw.append({
+                "x1": comp["index_a"] + x_offset,
+                "x2": comp["index_b"] + x_offset,
+                "label": comp["label"],
+            })
+        if bool(st_cfg.get("show_omnibus", True)) and stats_res.get("omnibus"):
+            omni = stats_res["omnibus"]
+            ax.text(
+                0.99,
+                1.015,
+                str(omni["label"]),
+                transform=ax.transAxes,
+                ha="right",
+                va="bottom",
+                fontsize=8.3,
+                color=theme["semantic"]["text_secondary"],
+            )
+
     if panel.get("significance"):
-        _draw_significance_brackets(ax, panel["significance"], theme)
+        brackets_to_draw.extend(panel["significance"])
+
+    if brackets_to_draw:
+        drawn = _draw_significance_brackets(ax, brackets_to_draw, theme["ink"], y_tops=y_tops)
+        panel_meta["brackets"] = drawn
 
     if title:
-        ax.set_title(title, fontsize=11.5, fontweight="bold", pad=10, loc="left")
+        ax.set_title(title, fontsize=11.5, fontweight="bold", pad=12 if panel_meta["stats"] else 10, loc="left")
     if xlabel:
         ax.set_xlabel(xlabel, fontsize=10, labelpad=6)
     if ylabel:
         ax.set_ylabel(ylabel, fontsize=10, labelpad=6)
     if kind not in ("heatmap", "box", "violin") and not panel.get("y2_series") and len(series) > 1:
         ax.legend(fontsize=8.8, loc=panel.get("legend_loc", "best"))
+    return panel_meta
 
 
 def render_figure(
@@ -424,11 +697,22 @@ def render_figure(
     fig = plt.figure(figsize=figsize)
     colors = colorblind_safe_series(8, accent_hex=theme["accent"])
 
+    stats_results: list[dict[str, Any]] = []
+    all_brackets: list[dict[str, Any]] = []
+    panel_ylims: list[list[float]] = []
+
     try:
         for idx, panel in enumerate(panels):
             is_polar = str(panel.get("type", "line")).lower() == "radar"
             ax = fig.add_subplot(nrows, ncols, idx + 1, polar=is_polar)
-            _draw_panel(ax, panel, colors, theme)
+            meta = _draw_panel(ax, panel, colors, theme)
+            if meta.get("stats") is not None:
+                stats_results.append(meta["stats"])
+            if meta.get("brackets"):
+                all_brackets.extend(meta["brackets"])
+            if not is_polar:
+                y0, y1 = ax.get_ylim()
+                panel_ylims.append([float(y0), float(y1)])
             if n_panels > 1:
                 tag = panel.get("panel_tag") or f"({chr(ord('a') + idx)})"
                 tag_x = -0.16 if is_polar else -0.12
@@ -457,21 +741,75 @@ def render_figure(
         "dpi": dpi,
         "panels": n_panels,
         "outputs": outputs,
+        "stats_results": stats_results,
+        "brackets": all_brackets,
+        "panel_ylims": panel_ylims,
     }
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="yf-design 出版级科研图表与矢量流程图生成工具（300/600 DPI PNG + 矢量 SVG/PDF）")
-    parser.add_argument("spec", type=Path, help="图表数据与配置 JSON 文件路径")
+    parser.add_argument("spec", nargs="?", type=Path, help="图表数据与配置 JSON 文件路径")
     parser.add_argument("--out", type=Path, required=True, help="输出文件基路径（不含或含扩展名均可）")
     parser.add_argument("--formats", default="png,svg", help="逗号分隔格式：png,svg,pdf")
     parser.add_argument("--dpi", type=int, default=300, help="位图分辨率，默认 300，印刷期刊可用 600")
     parser.add_argument("--palette", choices=sorted(ALL_PALETTES.keys()), help="覆盖色板名")
+    parser.add_argument("--csv", type=Path, help="长表 CSV 数据文件路径（免手写 JSON 自动统计出图）")
+    parser.add_argument("--group-col", type=str, help="CSV 分组列名")
+    parser.add_argument("--value-col", type=str, help="CSV 数值列名")
+    parser.add_argument("--chart-type", default="box", choices=["bar", "box", "violin"], help="CSV 自动出图类型（默认 box）")
+    parser.add_argument("--stats-method", default="auto", help="统计检验方法（默认 auto）")
+    parser.add_argument("--stats-pairs", default="all", help="统计配对模式（all / vs_control / JSON 列表）")
+    parser.add_argument("--stats-correction", default="holm", help="多重比较校正（默认 holm）")
+    parser.add_argument("--label-format", default="stars", choices=["stars", "p", "stars+p"], help="显著性标签格式")
+    parser.add_argument("--error-bar", default="sd", choices=["sd", "sem", "ci95", "none"], help="柱状图误差棒类型")
+    parser.add_argument("--show-points", action="store_true", help="叠加原始散点（确定性抖动）")
+    parser.add_argument("--title", default="", help="图表标题")
+    parser.add_argument("--ylabel", default="", help="Y 轴标签")
+    parser.add_argument("--stats-out", type=Path, help="可选：将统计检验 JSON 结果落盘至指定路径")
     args = parser.parse_args(argv)
 
-    spec = json.loads(args.spec.read_text(encoding="utf-8-sig"))
+    if args.csv:
+        if not args.group_col or not args.value_col:
+            parser.error("使用 --csv 时必须同时指定 --group-col 与 --value-col")
+        loaded_groups = stats_engine.load_groups_from_csv(
+            args.csv,
+            group_col=args.group_col,
+            value_col=args.value_col,
+        )
+        pairs_val: Any = args.stats_pairs
+        if isinstance(pairs_val, str) and pairs_val.strip().startswith("["):
+            pairs_val = json.loads(pairs_val)
+        panel: dict[str, Any] = {
+            "type": args.chart_type,
+            "title": args.title,
+            "xlabel": args.group_col,
+            "ylabel": args.ylabel or args.value_col,
+            "show_points": bool(args.show_points),
+            "stats": {
+                "method": args.stats_method,
+                "pairs": pairs_val,
+                "correction": args.stats_correction,
+                "label_format": args.label_format,
+            },
+        }
+        if args.chart_type == "bar":
+            panel["raw_groups"] = loaded_groups
+            panel["error_bar"] = args.error_bar
+        else:
+            panel["groups"] = loaded_groups
+        spec = panel
+    elif args.spec:
+        spec = json.loads(args.spec.read_text(encoding="utf-8-sig"))
+    else:
+        parser.error("必须提供 spec JSON 文件或 --csv 数据文件")
+
     formats = tuple(f.strip() for f in args.formats.split(",") if f.strip())
     result = render_figure(spec, args.out, formats=formats, dpi=args.dpi, palette_name=args.palette)
+    if args.stats_out and result.get("stats_results"):
+        args.stats_out.parent.mkdir(parents=True, exist_ok=True)
+        payload = result["stats_results"][0] if len(result["stats_results"]) == 1 else result["stats_results"]
+        args.stats_out.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0
 

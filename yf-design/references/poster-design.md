@@ -1,4 +1,4 @@
-# 视觉和文案（v2.1.0）
+# 视觉和文案（v4.1.0）
 
 ## 把信息和主视觉分开
 
@@ -10,7 +10,7 @@
 
 以下偏好用于无明确品牌约束的新稿。已确认的品牌色、人名和版本文案按原样保留，遇到误报用 --audit-aesthetic 记录原因，单独复核可读性。
 
-- **去 Tailwind 与 AI 紫蓝默认风**：禁止直接照搬 Tailwind `slate/gray/orange/indigo` 原值（如 `#0F172A`、`#1E293B`、`#EA580C`）和紫蓝科技渐变（`#6366F1→#A855F7`）。选用 7 套内置零 Tailwind 策展色板之一（`warm-editorial` / `botanical-night` / `ink-studio` / `celadon-craft` / `cobalt-press` / `burgundy-folio` / `obsidian-brass`），或用 `scripts/extract_palette.py <参考图> --out theme.json` 从标杆图/产品主图自动抽取零 Tailwind 视觉 DNA，由 OKLCH 引擎自动生成微染中性灰与随境染色柔影（`--shadow-soft` / `--shadow-elevated`，淘汰死黑脏影）。
+- **去 Tailwind 与 AI 紫蓝默认风**：禁止直接照搬 Tailwind `slate/gray/orange/indigo` 原值（如 `#0F172A`、`#1E293B`、`#EA580C`）和紫蓝科技渐变（`#6366F1→#A855F7`）。选用 7 套内置零 Tailwind 策展色板之一（`warm-editorial` / `botanical-night` / `ink-studio` / `celadon-craft` / `cobalt-press` / `burgundy-folio` / `obsidian-brass`），或直接用 `scripts/poster_factory.py build --reference-image <参考图> --with-studio` / `scripts/extract_palette.py` 从标杆图自动抽取零 Tailwind 视觉 DNA 并在 `scripts/poster_studio.py` 离线工作台实时微调回灌，由 OKLCH 引擎自动生成微染中性灰与随境染色柔影（`--shadow-soft` / `--shadow-elevated`，淘汰死黑脏影）。
 - **出版级三轨排版与同心圆角**：推荐使用 `editorial-tech` / `poster-bold` / `literary` / `academic` 字体预设；引擎自动启用 `font-kerning: normal`、`text-wrap: balance` 与 `.num` 等宽表格数字；嵌套卡片、图窗与二维码外框遵循**同心圆角法则** $R_{\text{inner}} = \max(0, R_{\text{outer}} - \text{padding})$（内置 `.r-concentric-wrap` / `.r-concentric-inner`），消除四角月牙缝。
 - **反 AI 味红线**：禁 Emoji 装饰刷屏（`🚀💡🎯🔥✨`）、禁 AI 模板假名/假公司（`Sarah Chen` / `Marcus Chen` / `Acme Corp` / `某某科技`）、禁封面或角标残留工具名/版本号/`DEMO`/`TODO`、禁非学术海报大段文字墙（普通海报单块 `<=160` 字、全幅 `<=420` 字；学术海报加 `--academic`）。
 

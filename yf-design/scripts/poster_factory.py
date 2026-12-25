@@ -17,6 +17,7 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 import aesthetic_audit
 import brand_kit
+import extract_palette
 import palette
 import poster
 import qr_svg
@@ -91,38 +92,152 @@ def _set_svg_dimensions(svg_text: str, width: int, height: int) -> str:
     return re.sub(r"<svg\b[^>]*>", _repl, svg_text, count=1)
 
 
-def _build_inline_qr_svg(qr_url: str, palette_name: str, *, px: int = 116) -> str:
+def _ensure_contrast(fg_hex: str, bg_hex: str, *, dark_bg: bool, min_ratio: float = 4.65) -> str:
+    """沿 OKLCH 亮度轴校正前景色，确保相对背景满足 WCAG 对比度且避开 Tailwind 原值。"""
+    cand = palette.nudge_away_from_tailwind(fg_hex)
+    if palette.contrast_ratio(palette._parse_hex(cand), palette._parse_hex(bg_hex)) >= min_ratio:
+        return cand
+    L, C, h = palette.hex_to_oklch(cand)
+    step = 0.03 if dark_bg else -0.03
+    for _ in range(32):
+        L = max(0.04, min(0.97, L + step))
+        trial = palette.nudge_away_from_tailwind(palette.oklch_to_hex(L, C, h))
+        if palette.contrast_ratio(palette._parse_hex(trial), palette._parse_hex(bg_hex)) >= min_ratio:
+            return trial
+        if (dark_bg and L >= 0.96) or (not dark_bg and L <= 0.05):
+            C *= 0.6
+    return "#F6F4EF" if dark_bg else "#171614"
+
+
+def resolve_poster_theme(
+    palette_name: str | None = None,
+    *,
+    font_style: str | None = None,
+    theme_path: Path | None = None,
+    reference_image: Path | None = None,
+    extracted_out: Path | None = None,
+) -> tuple[dict[str, Any], Path | None, dict[str, Any] | None]:
+    """统一解析海报主题：支持参考图一键抽色套色、外部 theme.json 与内置策展色板。"""
+    if reference_image is not None:
+        ref_path = Path(reference_image)
+        if not ref_path.is_file():
+            raise FileNotFoundError(f"参考图不存在：{ref_path}")
+        dna = extract_palette.extract_visual_dna(
+            ref_path,
+            font_style=font_style or "editorial-tech",
+        )
+        theme_obj = dict(dna["theme"])
+        polarity = str(theme_obj.get("polarity") or "light").strip().lower()
+        is_dark = polarity == "dark"
+        bg_hex = palette.nudge_away_from_tailwind(theme_obj["bg"])
+        ink_hex = _ensure_contrast(theme_obj["ink"], bg_hex, dark_bg=is_dark, min_ratio=4.65)
+        accent_hex = palette.nudge_away_from_tailwind(theme_obj["accent"])
+        theme_obj["polarity"] = "dark" if is_dark else "light"
+        theme_obj["bg"] = bg_hex
+        theme_obj["ink"] = ink_hex
+        theme_obj["accent"] = accent_hex
+        if font_style:
+            theme_obj["font_style"] = font_style
+
+        if extracted_out is not None:
+            out_p = Path(extracted_out)
+            out_p.parent.mkdir(parents=True, exist_ok=True)
+            out_p.write_text(json.dumps(theme_obj, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            resolved = palette.resolve_theme(theme_path=out_p, font_style=font_style)
+            assert resolved is not None
+            return resolved, out_p, theme_obj
+
+        with tempfile.TemporaryDirectory(prefix="yf-ref-theme-") as td:
+            tmp_p = Path(td) / "extracted_theme.json"
+            tmp_p.write_text(json.dumps(theme_obj, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            resolved = palette.resolve_theme(theme_path=tmp_p, font_style=font_style)
+        assert resolved is not None
+        return resolved, None, theme_obj
+
+    if theme_path is not None:
+        tp = Path(theme_path)
+        if not tp.is_file():
+            raise FileNotFoundError(f"外部主题文件不存在：{tp}")
+        resolved = palette.resolve_theme(theme_path=tp, font_style=font_style)
+        assert resolved is not None
+        return resolved, tp, None
+
+    pal_key = str(palette_name or "").strip().lower()
+    if pal_key not in palette.ALL_PALETTES:
+        raise ValueError(f"未知策展色板 {pal_key!r}，可选：{', '.join(palette.ALL_PALETTES)}")
+    resolved = palette.resolve_theme(palette_name=pal_key, font_style=font_style)
+    assert resolved is not None
+    return resolved, None, None
+
+
+def _build_inline_qr_svg(
+    qr_url: str,
+    palette_name: str | None,
+    *,
+    px: int = 116,
+    theme: dict[str, Any] | None = None,
+) -> str:
     with tempfile.TemporaryDirectory(prefix="yf-qr-") as td:
         tmp_svg = Path(td) / "qr.svg"
-        qr_svg.generate_qr_svg(
-            qr_url,
-            tmp_svg,
-            palette_name=palette_name,
-            ec_level="M",
-            quiet_zone=4,
-            module_px=6,
-        )
+        if palette_name and palette_name in palette.ALL_PALETTES:
+            qr_svg.generate_qr_svg(
+                qr_url,
+                tmp_svg,
+                palette_name=palette_name,
+                ec_level="M",
+                quiet_zone=4,
+                module_px=6,
+            )
+        elif theme is not None:
+            is_dark = str(theme.get("polarity") or "light").lower() == "dark"
+            qr_fg = theme["bg"] if is_dark else theme["ink"]
+            qr_bg = "#FAF9F6" if is_dark else theme["bg"]
+            qr_svg.generate_qr_svg(
+                qr_url,
+                tmp_svg,
+                fg=qr_fg,
+                bg=qr_bg,
+                palette_name="warm-editorial",
+                ec_level="M",
+                quiet_zone=4,
+                module_px=6,
+            )
+        else:
+            qr_svg.generate_qr_svg(
+                qr_url,
+                tmp_svg,
+                palette_name="warm-editorial",
+                ec_level="M",
+                quiet_zone=4,
+                module_px=6,
+            )
         raw = _strip_xml_decl(tmp_svg.read_text(encoding="utf-8"))
     return _set_svg_dimensions(raw, px, px)
 
 
 def _build_inline_brand_svg(
     brand_name: str,
-    palette_name: str,
+    palette_name: str | None,
     *,
     style: str = "hexagon",
     subtitle: str = "",
     icon_only: bool = False,
     width: int = 210,
     height: int = 60,
+    theme: dict[str, Any] | None = None,
 ) -> str:
+    safe_pal = (
+        palette_name
+        if palette_name and palette_name in palette.ALL_PALETTES
+        else ("obsidian-brass" if theme and theme.get("polarity") == "dark" else "warm-editorial")
+    )
     with tempfile.TemporaryDirectory(prefix="yf-brand-") as td:
         tmp_svg = Path(td) / "brand.svg"
         brand_kit.generate_brand_svg(
             brand_name,
             tmp_svg,
             style=style,
-            palette_name=palette_name,
+            palette_name=safe_pal,
             icon_only=icon_only,
             subtitle=subtitle,
         )
@@ -192,15 +307,32 @@ def _normalize_metrics(raw_metrics: Any, defaults: list[dict[str, str]]) -> list
 def _base_document(
     *,
     page_title: str,
-    palette_name: str,
+    palette_name: str | None,
     font_style: str,
     aria_label: str,
     extra_css: str,
     body_html: str,
+    theme: dict[str, Any] | None = None,
+    theme_path: Path | None = None,
+    reference_image: Path | None = None,
 ) -> str:
-    theme = palette.resolve_theme(palette_name=palette_name, font_style=font_style)
+    if theme is None:
+        theme, _, _ = resolve_poster_theme(
+            palette_name=palette_name,
+            font_style=font_style,
+            theme_path=theme_path,
+            reference_image=reference_image,
+        )
     assert theme is not None
     polarity = theme["polarity"]
+    pal_attr = (
+        f' data-yf-palette="{_esc(palette_name)}"'
+        if palette_name and palette_name in palette.ALL_PALETTES
+        else ""
+    )
+    fallback_vars = (
+        f"    :where(:root) {{ --bg: {theme['bg']}; --ink: {theme['ink']}; --accent: {theme['accent']}; }}\n"
+    )
     return f"""<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -209,7 +341,7 @@ def _base_document(
   <title>{_esc(page_title)}</title>
   <style>
     :root {{ color-scheme: {polarity}; }}
-    * {{ box-sizing: border-box; }}
+{fallback_vars}    * {{ box-sizing: border-box; }}
     body {{ margin: 0; background: var(--bg); }}
     [data-yf-poster] {{
       position: relative;
@@ -283,7 +415,7 @@ def _base_document(
   </style>
 </head>
 <body>
-  <main data-yf-poster data-yf-palette="{_esc(palette_name)}" data-yf-font="{_esc(font_style)}" aria-label="{_esc(aria_label)}">
+  <main data-yf-poster{pal_attr} data-yf-font="{_esc(font_style)}" aria-label="{_esc(aria_label)}">
 {body_html}
   </main>
 </body>
@@ -291,7 +423,13 @@ def _base_document(
 """
 
 
-def _render_event_poster(spec: dict[str, Any], palette_name: str, font_style: str) -> str:
+def _render_event_poster(
+    spec: dict[str, Any],
+    palette_name: str | None,
+    font_style: str,
+    *,
+    theme: dict[str, Any] | None = None,
+) -> str:
     eyebrow = str(spec.get("eyebrow") or "春季建筑与平面设计沙龙").strip()
     title = str(spec.get("title") or "秩序与留白\n当代出版设计展").strip()
     subtitle = str(spec.get("subtitle") or "聚焦字体排印、纸张触感与信息层级重构，邀请六位一线装帧设计师现场对谈。").strip()
@@ -312,12 +450,14 @@ def _render_event_poster(spec: dict[str, Any], palette_name: str, font_style: st
 
     brand_html = ""
     if brand_name:
-        svg = _build_inline_brand_svg(brand_name, palette_name, style=brand_style, subtitle=brand_sub, width=196, height=56)
+        svg = _build_inline_brand_svg(
+            brand_name, palette_name, style=brand_style, subtitle=brand_sub, width=196, height=56, theme=theme
+        )
         brand_html = f'<div class="brand-safe-box">{svg}</div>'
 
     qr_html = ""
     if qr_url:
-        svg = _build_inline_qr_svg(qr_url, palette_name, px=108)
+        svg = _build_inline_qr_svg(qr_url, palette_name, px=108, theme=theme)
         qr_html = (
             f'<div class="qr-safe-box">'
             f'<div class="qr-frame">{svg}</div>'
@@ -455,10 +595,17 @@ def _render_event_poster(spec: dict[str, Any], palette_name: str, font_style: st
         aria_label="活动主视觉海报",
         extra_css=css,
         body_html=body,
+        theme=theme,
     )
 
 
-def _render_academic_poster(spec: dict[str, Any], palette_name: str, font_style: str) -> str:
+def _render_academic_poster(
+    spec: dict[str, Any],
+    palette_name: str | None,
+    font_style: str,
+    *,
+    theme: dict[str, Any] | None = None,
+) -> str:
     conference = str(spec.get("eyebrow") or spec.get("conference") or "全国光电与传感系统学术年会 · 海报展示").strip()
     title = str(spec.get("title") or "基于多尺度时频注意力网络的非平稳微弱信号重构方法").strip()
     authors = str(spec.get("authors") or "林清、周明远、沈知行").strip()
@@ -528,7 +675,7 @@ def _render_academic_poster(spec: dict[str, Any], palette_name: str, font_style:
 
     qr_html = ""
     if qr_url:
-        svg = _build_inline_qr_svg(qr_url, palette_name, px=96)
+        svg = _build_inline_qr_svg(qr_url, palette_name, px=96, theme=theme)
         qr_html = (
             f'<div class="qr-safe-box">'
             f'<div class="qr-frame">{svg}</div>'
@@ -687,10 +834,17 @@ def _render_academic_poster(spec: dict[str, Any], palette_name: str, font_style:
         aria_label="学术会议海报",
         extra_css=css,
         body_html=body,
+        theme=theme,
     )
 
 
-def _render_product_launch(spec: dict[str, Any], palette_name: str, font_style: str) -> str:
+def _render_product_launch(
+    spec: dict[str, Any],
+    palette_name: str | None,
+    font_style: str,
+    *,
+    theme: dict[str, Any] | None = None,
+) -> str:
     eyebrow = str(spec.get("eyebrow") or "精密硬件年度发布").strip()
     title = str(spec.get("title") or "声场校准仪 S4\n桌面级参考声学").strip()
     subtitle = str(spec.get("subtitle") or "全铝一体切削声腔与双核实时补偿芯片，让书房与录音棚拥有一致的平直频响。").strip()
@@ -715,12 +869,12 @@ def _render_product_launch(spec: dict[str, Any], palette_name: str, font_style: 
 
     brand_html = ""
     if brand_name:
-        svg = _build_inline_brand_svg(brand_name, palette_name, style=brand_style, width=190, height=54)
+        svg = _build_inline_brand_svg(brand_name, palette_name, style=brand_style, width=190, height=54, theme=theme)
         brand_html = f'<div class="brand-safe-box">{svg}</div>'
 
     qr_html = ""
     if qr_url:
-        svg = _build_inline_qr_svg(qr_url, palette_name, px=104)
+        svg = _build_inline_qr_svg(qr_url, palette_name, px=104, theme=theme)
         qr_html = (
             f'<div class="qr-safe-box">'
             f'<div class="qr-frame">{svg}</div>'
@@ -864,10 +1018,17 @@ def _render_product_launch(spec: dict[str, Any], palette_name: str, font_style: 
         aria_label="产品发布海报",
         extra_css=css,
         body_html=body,
+        theme=theme,
     )
 
 
-def _render_social_cover(spec: dict[str, Any], palette_name: str, font_style: str) -> str:
+def _render_social_cover(
+    spec: dict[str, Any],
+    palette_name: str | None,
+    font_style: str,
+    *,
+    theme: dict[str, Any] | None = None,
+) -> str:
     eyebrow = str(spec.get("eyebrow") or "深度设计专栏").strip()
     title = str(spec.get("title") or "用感知色板与容器查询\n重塑多端封面体系").strip()
     subtitle = str(spec.get("subtitle") or "一套源稿自适应公众号横幅、小红书竖图与开源项目卡片。").strip()
@@ -884,7 +1045,9 @@ def _render_social_cover(spec: dict[str, Any], palette_name: str, font_style: st
 
     brand_html = ""
     if brand_name:
-        svg = _build_inline_brand_svg(brand_name, palette_name, style=brand_style, icon_only=True, width=48, height=48)
+        svg = _build_inline_brand_svg(
+            brand_name, palette_name, style=brand_style, icon_only=True, width=48, height=48, theme=theme
+        )
         brand_html = f'<div class="brand-safe-box">{svg}</div>'
 
     title_html = "<br>".join(_esc(line) for line in title.splitlines() if line.strip())
@@ -1011,10 +1174,17 @@ def _render_social_cover(spec: dict[str, Any], palette_name: str, font_style: st
         aria_label="多平台社媒封面",
         extra_css=css,
         body_html=body,
+        theme=theme,
     )
 
 
-def _render_recruit_poster(spec: dict[str, Any], palette_name: str, font_style: str) -> str:
+def _render_recruit_poster(
+    spec: dict[str, Any],
+    palette_name: str | None,
+    font_style: str,
+    *,
+    theme: dict[str, Any] | None = None,
+) -> str:
     eyebrow = str(spec.get("eyebrow") or "2026 秋季核心成员招募").strip()
     title = str(spec.get("title") or "与我们共建\n开放视觉工具链").strip()
     subtitle = str(spec.get("subtitle") or "寻找兼具工程落地能力与版式审美判断的同伴，一起打磨真正好用的开源创作工具。").strip()
@@ -1050,7 +1220,7 @@ def _render_recruit_poster(spec: dict[str, Any], palette_name: str, font_style: 
         for i, req in enumerate(reqs[:4], start=1)
     )
 
-    qr_svg_html = _build_inline_qr_svg(qr_url, palette_name, px=108)
+    qr_svg_html = _build_inline_qr_svg(qr_url, palette_name, px=108, theme=theme)
     title_html = "<br>".join(_esc(line) for line in title.splitlines() if line.strip())
     css = """
     [data-yf-poster] {
@@ -1206,6 +1376,7 @@ def _render_recruit_poster(spec: dict[str, Any], palette_name: str, font_style: 
         aria_label="招募招新海报",
         extra_css=css,
         body_html=body,
+        theme=theme,
     )
 
 
@@ -1218,34 +1389,79 @@ _TEMPLATE_RENDERERS = {
 }
 
 
-def generate_poster_html(spec: dict[str, Any], out_html: Path) -> dict[str, Any]:
-    """根据模板与结构化规格生成离线零 Tailwind 响应式海报 HTML 源稿。"""
+def generate_poster_html(
+    spec: dict[str, Any],
+    out_html: Path,
+    *,
+    theme_path: Path | None = None,
+    reference_image: Path | None = None,
+    extracted_out: Path | None = None,
+) -> dict[str, Any]:
+    """根据模板与结构化规格生成离线零 Tailwind 响应式海报 HTML 源稿（支持外部主题与参考图抽色）。"""
     template_key = str(spec.get("template") or "event-poster").strip().lower()
     if template_key not in TEMPLATES:
         raise ValueError(f"未知海报模板 {template_key!r}，可选：{', '.join(TEMPLATES)}")
     tpl_meta = TEMPLATES[template_key]
-    palette_name = str(spec.get("palette") or tpl_meta["default_palette"]).strip().lower()
-    if palette_name not in palette.ALL_PALETTES:
-        raise ValueError(f"未知策展色板 {palette_name!r}，可选：{', '.join(palette.ALL_PALETTES)}")
-    font_style = str(spec.get("font_style") or tpl_meta["default_font"]).strip().lower()
+
+    eff_theme_path = theme_path
+    if eff_theme_path is None and spec.get("theme_path"):
+        eff_theme_path = Path(str(spec["theme_path"]))
+    eff_ref = reference_image
+    if eff_ref is None and eff_theme_path is None and spec.get("reference_image"):
+        eff_ref = Path(str(spec["reference_image"]))
+
+    raw_palette = str(spec.get("palette") or "").strip().lower()
+    if eff_ref is None and eff_theme_path is None:
+        palette_name: str | None = raw_palette or tpl_meta["default_palette"]
+    else:
+        palette_name = raw_palette if raw_palette in palette.ALL_PALETTES else None
+
+    explicit_font = str(spec.get("font_style") or "").strip().lower() or None
+    if explicit_font and explicit_font not in palette.FONT_PRESETS:
+        raise ValueError(f"未知字体预设 {explicit_font!r}，可选：{', '.join(palette.FONT_PRESETS)}")
+
+    resolved_theme, resolved_theme_path, _ = resolve_poster_theme(
+        palette_name=palette_name,
+        font_style=explicit_font,
+        theme_path=eff_theme_path,
+        reference_image=eff_ref,
+        extracted_out=extracted_out,
+    )
+    font_style = explicit_font or resolved_theme.get("font_style") or tpl_meta["default_font"]
     if font_style not in palette.FONT_PRESETS:
         raise ValueError(f"未知字体预设 {font_style!r}，可选：{', '.join(palette.FONT_PRESETS)}")
 
-    html_doc = _TEMPLATE_RENDERERS[template_key](spec, palette_name, font_style)
+    html_doc = _TEMPLATE_RENDERERS[template_key](
+        spec,
+        None if (eff_ref is not None or eff_theme_path is not None) else palette_name,
+        font_style,
+        theme=resolved_theme,
+    )
     out_path = Path(out_html)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(html_doc, encoding="utf-8")
-    return {
+    result: dict[str, Any] = {
         "ok": True,
         "template": template_key,
         "output": str(out_path),
-        "palette": palette_name,
+        "palette": palette_name if (eff_ref is None and eff_theme_path is None) else "custom",
         "font_style": font_style,
         "academic": bool(spec.get("academic", tpl_meta["academic"])),
         "default_size": tpl_meta["default_size"],
         "has_qr": bool(spec.get("qr_url") or template_key == "recruit-poster"),
         "has_brand": bool(spec.get("brand")),
+        "theme_colors": {
+            "bg": resolved_theme["bg"],
+            "ink": resolved_theme["ink"],
+            "accent": resolved_theme["accent"],
+            "polarity": resolved_theme["polarity"],
+        },
     }
+    if resolved_theme_path is not None:
+        result["theme_path"] = str(resolved_theme_path)
+    if eff_ref is not None and extracted_out is not None:
+        result["extracted_theme"] = str(extracted_out)
+    return result
 
 
 def _resolve_targets(
@@ -1288,6 +1504,9 @@ def build_poster_package(
     scale: float = 1.0,
     strict_aesthetic: bool = True,
     audit_grayscale: bool = False,
+    theme_path: Path | None = None,
+    reference_image: Path | None = None,
+    with_studio: bool = False,
 ) -> dict[str, Any]:
     """生成海报源稿并在单次 Chromium 实例内批量渲染多尺寸/多平台交付物与审美/灰度门禁。"""
     out_root = Path(out_dir).resolve()
@@ -1296,8 +1515,48 @@ def build_poster_package(
     if not set(fmt_tuple) <= poster.FORMAT_NAMES:
         raise ValueError(f"不支持的输出格式：{fmt_tuple}")
 
+    template_key_pre = str(spec.get("template") or "event-poster").strip().lower()
+    if template_key_pre not in TEMPLATES:
+        raise ValueError(f"未知海报模板 {template_key_pre!r}，可选：{', '.join(TEMPLATES)}")
+    tpl_meta_pre = TEMPLATES[template_key_pre]
+    explicit_font = str(spec.get("font_style") or "").strip().lower() or None
+
+    eff_theme_path = theme_path
+    if eff_theme_path is None and spec.get("theme_path"):
+        eff_theme_path = Path(str(spec["theme_path"]))
+    eff_ref = reference_image
+    if eff_ref is None and eff_theme_path is None and spec.get("reference_image"):
+        eff_ref = Path(str(spec["reference_image"]))
+
+    extracted_theme_path: Path | None = None
+    resolved_theme: dict[str, Any] | None = None
+    resolved_theme_path: Path | None = None
+
+    if eff_ref is not None:
+        extracted_theme_path = out_root / "extracted_theme.json"
+        resolved_theme, resolved_theme_path, _ = resolve_poster_theme(
+            font_style=explicit_font,
+            reference_image=eff_ref,
+            extracted_out=extracted_theme_path,
+        )
+    elif eff_theme_path is not None:
+        resolved_theme, resolved_theme_path, _ = resolve_poster_theme(
+            font_style=explicit_font,
+            theme_path=eff_theme_path,
+        )
+    else:
+        raw_pal = str(spec.get("palette") or tpl_meta_pre["default_palette"]).strip().lower()
+        resolved_theme, resolved_theme_path, _ = resolve_poster_theme(
+            palette_name=raw_pal,
+            font_style=explicit_font or tpl_meta_pre["default_font"],
+        )
+
     source_html = out_root / "poster-source.html"
-    gen_meta = generate_poster_html(spec, source_html)
+    gen_meta = generate_poster_html(
+        spec,
+        source_html,
+        theme_path=resolved_theme_path,
+    )
     template_key = gen_meta["template"]
     palette_name = gen_meta["palette"]
     font_style = gen_meta["font_style"]
@@ -1309,7 +1568,8 @@ def build_poster_package(
 
     prepared = poster.prepare_html(
         source_html,
-        palette_name=palette_name,
+        palette_name=None if resolved_theme_path is not None else palette_name,
+        theme_path=resolved_theme_path,
         font_style=font_style,
     )
     need_browser = (fmt_tuple != ("html",)) or strict_aesthetic or audit_grayscale
@@ -1362,7 +1622,22 @@ def build_poster_package(
         if not grayscale_result["ok"]:
             ok = False
 
-    return {
+    studio_html_path: str | None = None
+    if with_studio:
+        import poster_studio
+
+        studio_out = out_root / "poster_studio.html"
+        poster_studio.build_poster_studio(
+            studio_out,
+            initial_spec=spec,
+            initial_template=template_key,
+            initial_palette=palette_name if palette_name in palette.ALL_PALETTES else None,
+            initial_theme=resolved_theme,
+            reference_image=eff_ref,
+        )
+        studio_html_path = str(studio_out)
+
+    result: dict[str, Any] = {
         "ok": ok,
         "template": template_key,
         "palette": palette_name,
@@ -1374,6 +1649,11 @@ def build_poster_package(
         "renders": renders,
         "grayscale_audit": grayscale_result,
     }
+    if extracted_theme_path is not None:
+        result["extracted_theme"] = str(extracted_theme_path)
+    if studio_html_path is not None:
+        result["studio_html"] = studio_html_path
+    return result
 
 
 def _spec_from_args(args: argparse.Namespace) -> dict[str, Any]:
@@ -1400,6 +1680,8 @@ def _add_spec_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--meta", action="append", help="元信息项（可重复，如 '时间：05.18 14:00'）")
     parser.add_argument("--cta", help="底部行动提示")
     parser.add_argument("--palette", choices=sorted(palette.ALL_PALETTES.keys()), help="OKLCH 策展色板")
+    parser.add_argument("--theme", type=Path, help="外部 theme.json 主题文件路径")
+    parser.add_argument("--reference-image", type=Path, help="参考图路径，自动提取视觉 DNA 配色并套色")
     parser.add_argument("--font-style", choices=sorted(palette.FONT_PRESETS.keys()), help="三轨字体预设")
     parser.add_argument("--qr-url", help="内联 ISO 矢量 QR 码目标链接")
     parser.add_argument("--brand", help="内联零 API 几何品牌 SVG 名称")
@@ -1426,13 +1708,24 @@ def main(argv: list[str] | None = None) -> int:
     p_bld.add_argument("--scale", type=poster.parse_scale, default=1.0, help="物理像素倍率（1.0–3.0）")
     p_bld.add_argument("--strict-aesthetic", action="store_true", help="开启反 AI 味与 WCAG 严格阻断门禁")
     p_bld.add_argument("--audit-grayscale", action="store_true", help="导出后执行灰度跨度审计并生成对照图")
+    p_bld.add_argument("--with-studio", action="store_true", help="同步导出单文件离线可视化调参器 poster_studio.html")
+
+    p_studio = sub.add_parser("studio", help="导出单文件离线交互式海报可视化调参工作台")
+    _add_spec_arguments(p_studio)
+    p_studio.add_argument("--out", type=Path, required=True, help="输出调参工作台 HTML 路径")
+    p_studio.add_argument("--studio-title", default="yf-design 海报可视化调参工作台", help="工作台页面标题")
 
     args = parser.parse_args(argv)
     if args.cmd == "list":
         print(json.dumps({"templates": TEMPLATES, "platforms": PLATFORM_ALIASES}, ensure_ascii=False, indent=2))
         return 0
     if args.cmd == "generate":
-        res = generate_poster_html(_spec_from_args(args), args.out)
+        res = generate_poster_html(
+            _spec_from_args(args),
+            args.out,
+            theme_path=args.theme,
+            reference_image=args.reference_image,
+        )
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return 0 if res["ok"] else 1
     if args.cmd == "build":
@@ -1446,6 +1739,32 @@ def main(argv: list[str] | None = None) -> int:
             scale=args.scale,
             strict_aesthetic=bool(args.strict_aesthetic),
             audit_grayscale=bool(args.audit_grayscale),
+            theme_path=args.theme,
+            reference_image=args.reference_image,
+            with_studio=bool(args.with_studio),
+        )
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0 if res["ok"] else 1
+    if args.cmd == "studio":
+        import poster_studio
+
+        spec = _spec_from_args(args)
+        tpl = str(spec.get("template") or "event-poster").strip().lower()
+        pal = spec.get("palette")
+        init_theme = None
+        if args.theme is not None:
+            init_theme, _, _ = resolve_poster_theme(
+                font_style=spec.get("font_style"),
+                theme_path=args.theme,
+            )
+        res = poster_studio.build_poster_studio(
+            args.out,
+            initial_spec=spec,
+            initial_template=tpl,
+            initial_palette=pal,
+            initial_theme=init_theme,
+            reference_image=args.reference_image,
+            title=args.studio_title,
         )
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return 0 if res["ok"] else 1

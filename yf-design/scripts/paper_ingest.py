@@ -15,6 +15,8 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from palette import ALL_PALETTES
+import gbt7714
+import thesis_presets
 
 _CITE_TOKEN_RE = re.compile(r"\[@([A-Za-z0-9_:\-.;\s@]+)\]")
 _TAIL_LABEL_RE = re.compile(r"\s*\{#([A-Za-z0-9_:\-]+)\}\s*$")
@@ -59,155 +61,22 @@ def _clean_bibtex_value(raw: str) -> str:
 
 
 def parse_bibtex(text: str) -> list[dict[str, Any]]:
-    """纯标准库 BibTeX 解析器：使用花括号深度计数安全解析嵌套 `{}`、引号值、多行与逗号。"""
-    entries: list[dict[str, Any]] = []
-    n = len(text)
-    i = 0
+    """纯标准库 BibTeX 解析器：委托 gbt7714.parse_bibtex_entries 解析并保留完整标准字段。"""
+    return gbt7714.parse_bibtex_entries(text)
 
-    def _skip_ws_and_comments(pos: int) -> int:
-        while pos < n:
-            if text[pos].isspace():
-                pos += 1
-            elif text[pos] == "%":
-                nl = text.find("\n", pos)
-                pos = n if nl == -1 else nl + 1
-            else:
-                break
-        return pos
 
-    while i < n:
-        at_idx = text.find("@", i)
-        if at_idx == -1:
-            break
-        i = at_idx + 1
-        m_type = re.match(r"([A-Za-z]+)", text[i:])
-        if not m_type:
-            continue
-        entry_type = m_type.group(1).lower()
-        i += len(entry_type)
-        i = _skip_ws_and_comments(i)
-        if i >= n or text[i] not in ("{", "("):
-            continue
-        open_ch = text[i]
-        close_ch = "}" if open_ch == "{" else ")"
-        i += 1
-
-        # 跳过 @comment / @preamble / @string 整块
-        if entry_type in ("comment", "preamble", "string"):
-            depth = 1
-            while i < n and depth > 0:
-                if text[i] == "\\" and i + 1 < n:
-                    i += 2
-                    continue
-                if text[i] == open_ch:
-                    depth += 1
-                elif text[i] == close_ch:
-                    depth -= 1
-                i += 1
-            continue
-
-        # 读取 citation key（至第一个逗号）
-        i = _skip_ws_and_comments(i)
-        key_start = i
-        while i < n and text[i] not in (",", close_ch):
-            i += 1
-        key = text[key_start:i].strip()
-        if i >= n or text[i] == close_ch:
-            i += 1
-            continue
-        i += 1  # skip ','
-
-        entry: dict[str, Any] = {"key": key, "type": entry_type}
-
-        # 解析 field = value 键值对，直到条目闭合
-        while i < n:
-            i = _skip_ws_and_comments(i)
-            if i >= n:
-                break
-            if text[i] == ",":
-                i += 1
-                continue
-            if text[i] == close_ch:
-                i += 1
-                break
-
-            m_field = re.match(r"([A-Za-z0-9_\-]+)", text[i:])
-            if not m_field:
-                i += 1
-                continue
-            field_name = m_field.group(1).lower()
-            i += len(field_name)
-            i = _skip_ws_and_comments(i)
-            if i >= n or text[i] != "=":
-                continue
-            i += 1  # skip '='
-            i = _skip_ws_and_comments(i)
-            if i >= n:
-                break
-
-            val_parts: list[str] = []
-            while i < n:
-                i = _skip_ws_and_comments(i)
-                if i >= n:
-                    break
-                ch = text[i]
-                if ch == "{":
-                    depth = 1
-                    i += 1
-                    val_start = i
-                    while i < n and depth > 0:
-                        if text[i] == "\\" and i + 1 < n and text[i + 1] in ("{", "}"):
-                            i += 2
-                            continue
-                        if text[i] == "{":
-                            depth += 1
-                        elif text[i] == "}":
-                            depth -= 1
-                            if depth == 0:
-                                break
-                        i += 1
-                    val_parts.append(_clean_bibtex_value(text[val_start:i]))
-                    if i < n and text[i] == "}":
-                        i += 1
-                elif ch == '"':
-                    i += 1
-                    val_start = i
-                    brace_depth = 0
-                    while i < n:
-                        if text[i] == "\\" and i + 1 < n:
-                            i += 2
-                            continue
-                        if text[i] == "{":
-                            brace_depth += 1
-                        elif text[i] == "}" and brace_depth > 0:
-                            brace_depth -= 1
-                        elif text[i] == '"' and brace_depth == 0:
-                            break
-                        i += 1
-                    val_parts.append(_clean_bibtex_value(text[val_start:i]))
-                    if i < n and text[i] == '"':
-                        i += 1
-                else:
-                    val_start = i
-                    while i < n and text[i] not in (",", close_ch, "#"):
-                        i += 1
-                    val_parts.append(text[val_start:i].strip())
-
-                i = _skip_ws_and_comments(i)
-                if i < n and text[i] == "#":
-                    i += 1
-                    continue
-                break
-
-            entry[field_name] = "".join(val_parts).strip()
-
-        if key:
-            entries.append(entry)
-    return entries
+def _parse_yaml_scalar(val: str) -> Any:
+    if val.startswith("[") and val.endswith("]"):
+        return [x.strip().strip("'\"") for x in val[1:-1].split(",") if x.strip()]
+    if val.lower() in ("true", "false"):
+        return val.lower() == "true"
+    if re.fullmatch(r"-?\d+", val):
+        return int(val)
+    return val.strip("'\"")
 
 
 def _parse_frontmatter(text: str) -> tuple[dict[str, Any], str]:
-    """解析轻量 YAML Frontmatter（无外部 PyYAML 依赖，支持字符串、整数、布尔与列表）。"""
+    """解析轻量 YAML Frontmatter（无外部 PyYAML 依赖，支持字符串、整数、布尔、列表与一层嵌套映射）。"""
     if not text.startswith("---"):
         return {}, text
     lines = text.splitlines()
@@ -220,32 +89,37 @@ def _parse_frontmatter(text: str) -> tuple[dict[str, Any], str]:
         return {}, text
 
     meta: dict[str, Any] = {}
-    current_list_key: str | None = None
+    current_block_key: str | None = None
     for raw in lines[1:end_idx]:
         line = raw.rstrip()
         if not line.strip() or line.lstrip().startswith("#"):
             continue
-        if re.match(r"^\s*-\s+", line) and current_list_key:
-            val = re.sub(r"^\s*-\s+", "", line).strip().strip("'\"")
-            meta.setdefault(current_list_key, []).append(val)
-            continue
+        is_indented = bool(re.match(r"^\s+", line))
+        if is_indented and current_block_key:
+            if re.match(r"^\s*-\s+", line):
+                val = re.sub(r"^\s*-\s+", "", line).strip().strip("'\"")
+                if not isinstance(meta.get(current_block_key), list):
+                    meta[current_block_key] = []
+                meta[current_block_key].append(val)
+                continue
+            if ":" in line:
+                sk, sv = line.strip().split(":", 1)
+                skey = sk.strip()
+                sval = sv.strip()
+                if not isinstance(meta.get(current_block_key), dict):
+                    meta[current_block_key] = {}
+                meta[current_block_key][skey] = _parse_yaml_scalar(sval) if sval else ""
+                continue
         if ":" in line:
             k, v = line.split(":", 1)
             key = k.strip()
             val = v.strip()
-            current_list_key = None
+            current_block_key = None
             if not val:
                 meta[key] = []
-                current_list_key = key
-            elif val.startswith("[") and val.endswith("]"):
-                items = [x.strip().strip("'\"") for x in val[1:-1].split(",") if x.strip()]
-                meta[key] = items
-            elif val.lower() in ("true", "false"):
-                meta[key] = val.lower() == "true"
-            elif re.fullmatch(r"-?\d+", val):
-                meta[key] = int(val)
+                current_block_key = key
             else:
-                meta[key] = val.strip("'\"")
+                meta[key] = _parse_yaml_scalar(val)
     body = "\n".join(lines[end_idx + 1 :])
     return meta, body
 
@@ -278,14 +152,26 @@ def _parse_md_table(lines: list[str]) -> tuple[list[str], list[list[Any]]]:
 def parse_markdown_paper(md_text: str) -> dict[str, Any]:
     """将结构化 Markdown 论文解析为 yf-design 统一论文 JSON 规范。"""
     meta, body = _parse_frontmatter(md_text)
+    raw_tpl = meta.get("template")
+    raw_latex_tpl = meta.get("latex_template")
+    if raw_tpl and not raw_latex_tpl and thesis_presets.is_thesis_template(str(raw_tpl)):
+        resolved_tpl = str(raw_tpl)
+        resolved_latex_tpl = str(raw_tpl)
+    elif raw_latex_tpl and not raw_tpl and thesis_presets.is_thesis_template(str(raw_latex_tpl)):
+        resolved_tpl = str(raw_latex_tpl)
+        resolved_latex_tpl = str(raw_latex_tpl)
+    else:
+        resolved_tpl = str(raw_tpl or "cn-paper")
+        resolved_latex_tpl = str(raw_latex_tpl or "cn-article")
+
     spec: dict[str, Any] = {
         "title": meta.get("title", "未命名论文"),
         "subtitle": meta.get("subtitle"),
         "authors": meta.get("authors", []),
         "affiliation": meta.get("affiliation"),
         "date": meta.get("date"),
-        "template": meta.get("template", "cn-paper"),
-        "latex_template": meta.get("latex_template", "cn-article"),
+        "template": resolved_tpl,
+        "latex_template": resolved_latex_tpl,
         "palette": meta.get("palette", "academic-paper"),
         "columns": int(meta.get("columns", 1)),
         "abstract": meta.get("abstract"),
@@ -300,12 +186,37 @@ def parse_markdown_paper(md_text: str) -> dict[str, Any]:
         spec["toc"] = True
     if meta.get("bibliography"):
         spec["bibliography"] = meta["bibliography"]
+    if isinstance(meta.get("thesis_meta"), dict):
+        spec["thesis_meta"] = meta["thesis_meta"]
+    for extra_key in (
+        "university",
+        "degree",
+        "school",
+        "department",
+        "major",
+        "student_id",
+        "advisor",
+        "co_advisor",
+        "title_en",
+        "classification",
+        "udc",
+        "declaration",
+        "acknowledgements",
+        "chapter_numbering",
+        "bib_style",
+        "cite_superscript",
+        "running_header",
+    ):
+        if extra_key in meta and meta[extra_key] is not None and meta[extra_key] != []:
+            spec[extra_key] = meta[extra_key]
 
     lines = body.splitlines()
     i = 0
     current_h2: dict[str, Any] | None = None
     current_sec: dict[str, Any] | None = None
     in_refs = False
+    in_special_field: str | None = None
+    uses_h1_chapters = False
     pending_caption: str | None = None
     pending_label: str | None = None
     pending_note: str | None = None
@@ -326,10 +237,39 @@ def parse_markdown_paper(md_text: str) -> dict[str, Any]:
             i += 1
             continue
 
-        # 顶层标题（若 frontmatter 未设 title）
+        # 顶层标题（若 frontmatter 未设 title 且尚无章节，则作为论文总标题；否则作为一级章标题）
         m_h1 = re.match(r"^#\s+(.+)$", stripped)
-        if m_h1 and not meta.get("title") and not spec["sections"]:
-            spec["title"] = m_h1.group(1).strip()
+        if m_h1:
+            h1_text = m_h1.group(1).strip()
+            if not meta.get("title") and not spec["sections"] and in_special_field is None:
+                spec["title"] = h1_text
+                i += 1
+                continue
+            in_special_field = None
+            if h1_text in ("参考文献", "References", "REFERENCES"):
+                in_refs = True
+                i += 1
+                continue
+            if h1_text in ("摘要", "中文摘要"):
+                in_refs = False
+                in_special_field = "abstract"
+                i += 1
+                continue
+            if h1_text.lower() == "abstract":
+                in_refs = False
+                in_special_field = "abstract_en"
+                i += 1
+                continue
+            if h1_text in ("致谢", "致 谢", "Acknowledgements", "Acknowledgments"):
+                in_refs = False
+                in_special_field = "acknowledgements"
+                i += 1
+                continue
+            in_refs = False
+            uses_h1_chapters = True
+            current_h2 = {"heading": h1_text, "paragraphs": []}
+            spec["sections"].append(current_h2)
+            current_sec = current_h2
             i += 1
             continue
 
@@ -338,12 +278,28 @@ def parse_markdown_paper(md_text: str) -> dict[str, Any]:
         if m_h:
             lvl = len(m_h.group(1))
             heading = m_h.group(2).strip()
+            in_special_field = None
             if heading in ("参考文献", "References", "REFERENCES"):
                 in_refs = True
                 i += 1
                 continue
+            if lvl == 2 and heading in ("摘要", "中文摘要") and not spec.get("abstract"):
+                in_refs = False
+                in_special_field = "abstract"
+                i += 1
+                continue
+            if lvl == 2 and heading.lower() == "abstract" and not spec.get("abstract_en"):
+                in_refs = False
+                in_special_field = "abstract_en"
+                i += 1
+                continue
+            if lvl == 2 and heading in ("致谢", "致 谢", "Acknowledgements", "Acknowledgments") and not spec.get("acknowledgements"):
+                in_refs = False
+                in_special_field = "acknowledgements"
+                i += 1
+                continue
             in_refs = False
-            if lvl == 2:
+            if lvl == 2 and not uses_h1_chapters:
                 current_h2 = {"heading": heading, "paragraphs": []}
                 spec["sections"].append(current_h2)
                 current_sec = current_h2
@@ -521,29 +477,36 @@ def parse_markdown_paper(md_text: str) -> dict[str, Any]:
             ensure_sec().setdefault("code_blocks", []).append(code_obj)
             continue
 
-        # 块级公式 $$ ... $$
+        # 块级公式 $$ ... $$（支持 Pandoc 结尾标签 $$ {#eq:id}）
         if stripped.startswith("$$"):
             eq_lines: list[str] = []
-            if stripped.endswith("$$") and len(stripped) > 4:
-                expr = stripped[2:-2].strip()
+            pandoc_eq_lbl: str | None = None
+            m_single = re.match(r"^\$\$(.+?)\$\$\s*(?:\{#([A-Za-z0-9_:\-]+)\})?$", stripped)
+            if m_single:
+                expr = m_single.group(1).strip()
+                pandoc_eq_lbl = m_single.group(2)
                 i += 1
             else:
                 first_rem = stripped[2:].strip()
                 if first_rem:
                     eq_lines.append(first_rem)
                 i += 1
-                while i < len(lines) and not lines[i].strip().endswith("$$"):
+                end_re = re.compile(r"^(.*?)\$\$\s*(?:\{#([A-Za-z0-9_:\-]+)\})?$")
+                while i < len(lines):
+                    m_end = end_re.match(lines[i].strip())
+                    if m_end:
+                        tail = m_end.group(1).strip()
+                        if tail:
+                            eq_lines.append(tail)
+                        pandoc_eq_lbl = m_end.group(2)
+                        i += 1
+                        break
                     eq_lines.append(lines[i].rstrip())
-                    i += 1
-                if i < len(lines):
-                    tail = lines[i].strip()[:-2].strip()
-                    if tail:
-                        eq_lines.append(tail)
                     i += 1
                 expr = " ".join(eq_lines).strip()
             eq_counter += 1
             lbl_m = re.search(r"\\label\{([^}]+)\}", expr)
-            lbl = lbl_m.group(1) if lbl_m else f"eq:{eq_counter}"
+            lbl = lbl_m.group(1) if lbl_m else (pandoc_eq_lbl or f"eq:{eq_counter}")
             clean_expr = re.sub(r"\\label\{[^}]+\}", "", expr).strip()
             ensure_sec().setdefault("equations", []).append({"expr": clean_expr, "number": str(eq_counter), "label": lbl})
             continue
@@ -601,15 +564,27 @@ def parse_markdown_paper(md_text: str) -> dict[str, Any]:
             if pending_note:
                 tbl_obj["note"] = pending_note
                 pending_note = None
-            # 支持紧跟表格后的 <!-- note: ... --> 表底注脚
-            peek = i
-            while peek < len(lines) and not lines[peek].strip():
-                peek += 1
-            if peek < len(lines):
-                m_after_note = re.match(r"^<!--\s*note\s*:\s*(.+?)\s*-->$", lines[peek].strip(), re.IGNORECASE)
+            # 支持紧跟表格后的 Table: 标题 {#tab:id} 与 <!-- note: ... --> 表底注脚
+            for _ in range(2):
+                peek = i
+                while peek < len(lines) and not lines[peek].strip():
+                    peek += 1
+                if peek >= len(lines):
+                    break
+                peek_line = lines[peek].strip()
+                m_tbl_cap = re.match(r"^(?:Table:|表[:：]|:)\s*(.+?)(?:\s*\{#([A-Za-z0-9_:\-]+)\})?$", peek_line)
+                if m_tbl_cap and not tbl_obj.get("caption"):
+                    tbl_obj["caption"] = m_tbl_cap.group(1).strip()
+                    if m_tbl_cap.group(2) and not tbl_obj.get("label"):
+                        tbl_obj["label"] = m_tbl_cap.group(2).strip()
+                    i = peek + 1
+                    continue
+                m_after_note = re.match(r"^<!--\s*note\s*:\s*(.+?)\s*-->$", peek_line, re.IGNORECASE)
                 if m_after_note:
                     tbl_obj["note"] = m_after_note.group(1).strip()
                     i = peek + 1
+                    continue
+                break
             ensure_sec().setdefault("tables", []).append(tbl_obj)
             pending_caption = None
             pending_label = None
@@ -647,7 +622,12 @@ def parse_markdown_paper(md_text: str) -> dict[str, Any]:
                 break
             para_lines.append(nxt)
             i += 1
-        ensure_sec().setdefault("paragraphs", []).append(" ".join(para_lines))
+        para_text = " ".join(para_lines)
+        if in_special_field:
+            existing_special = str(spec.get(in_special_field) or "").strip()
+            spec[in_special_field] = f"{existing_special}\n{para_text}".strip() if existing_special else para_text
+        else:
+            ensure_sec().setdefault("paragraphs", []).append(para_text)
 
     return {k: v for k, v in spec.items() if v is not None}
 
@@ -660,6 +640,8 @@ def compile_markdown_paper(
     latex_template: str | None = None,
     palette_name: str | None = None,
     template_docx: Path | None = None,
+    bib_path: Path | None = None,
+    compile_tex: bool = True,
     visual_audit: bool = False,
 ) -> dict[str, Any]:
     """由单份 Markdown 论文一键编排输出 JSON、DOCX、LaTeX(+PDF) 与 HTML-PDF 产物。"""
@@ -673,13 +655,15 @@ def compile_markdown_paper(
         spec["palette"] = palette_name
     if latex_template:
         spec["latex_template"] = latex_template
+        if thesis_presets.is_thesis_template(latex_template) and not thesis_presets.is_thesis_template(spec.get("template")):
+            spec["template"] = latex_template
 
     out_dir.mkdir(parents=True, exist_ok=True)
     base_dir = md_path.parent
     warnings: list[str] = []
 
     # 1. 外部 .bib 解析与正文 [@key] / [@k1; @k2] 首次出现顺序索引
-    bib_cfg = spec.get("bibliography")
+    bib_cfg = str(bib_path) if bib_path is not None else spec.get("bibliography")
     if bib_cfg:
         bib_list = [bib_cfg] if isinstance(bib_cfg, str) else [str(x) for x in bib_cfg if x]
         raw_bib_chunks: list[str] = []
@@ -893,14 +877,18 @@ def compile_markdown_paper(
             template=latex_spec.get("latex_template", "cn-article"),
             palette_name=latex_spec.get("palette"),
         )
-        build_res = latex_builder.compile_latex(
-            Path(gen_res["tex"]),
-            spec_path=spec_path,
-            fallback_pdf=True,
-            visual_audit=visual_audit,
-        )
-        results["outputs"]["latex"] = {"generate": gen_res, "build": build_res}
-        results["ok"] = results["ok"] and gen_res["ok"] and build_res["ok"]
+        if compile_tex:
+            build_res = latex_builder.compile_latex(
+                Path(gen_res["tex"]),
+                spec_path=spec_path,
+                fallback_pdf=True,
+                visual_audit=visual_audit,
+            )
+            results["outputs"]["latex"] = {"generate": gen_res, "build": build_res}
+            results["ok"] = results["ok"] and gen_res["ok"] and build_res["ok"]
+        else:
+            results["outputs"]["latex"] = {"generate": gen_res, "build": None}
+            results["ok"] = results["ok"] and gen_res["ok"]
 
     return results
 
@@ -1362,18 +1350,21 @@ def import_pdf_to_markdown(
 def init_paper_project(out_dir: Path, *, template: str = "cn-article") -> dict[str, Any]:
     """在 out_dir 一键生成开箱即可 compile 的单源 Markdown 论文脚手架（manuscript.md + refs.bib + fig1.chart.json）。"""
     tpl = template.strip().lower()
-    if tpl not in ("cn-article", "cn-thesis", "ieee", "arxiv"):
-        raise ValueError(f"未知论文脚手架模板 {template!r}，可选：cn-article, cn-thesis, ieee, arxiv")
+    valid_init_tpls = ("cn-article", "cn-thesis", "cn-thesis-tsinghua", "cn-thesis-pku", "cn-thesis-zju", "ieee", "arxiv")
+    if tpl not in valid_init_tpls:
+        raise ValueError(f"未知论文脚手架模板 {template!r}，可选：{', '.join(valid_init_tpls)}")
 
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    docx_tpl = "cn-thesis" if tpl == "cn-thesis" else "cn-paper"
+    docx_tpl = tpl if thesis_presets.is_thesis_template(tpl) else "cn-paper"
     columns = 2 if tpl == "ieee" else 1
     extra_frontmatter = ""
-    if tpl == "cn-thesis":
+    if thesis_presets.is_thesis_template(tpl):
+        preset = thesis_presets.get_thesis_preset(tpl)
         extra_frontmatter = (
             "toc: true\n"
+            "bib_style: gbt7714-numerical\n"
             "abstract_en: This paper demonstrates a single-source Markdown publishing workflow "
             "with unified cross-references, footnotes, vector charts, and booktabs tables.\n"
             "keywords_en:\n"
@@ -1381,6 +1372,19 @@ def init_paper_project(out_dir: Path, *, template: str = "cn-article") -> dict[s
             "  - Cross-Reference\n"
             "  - Automated Typesetting\n"
         )
+        if thesis_presets.is_university_thesis_template(tpl):
+            extra_frontmatter += (
+                "title_en: Research on Automated Multi-Target Academic Typesetting\n"
+                "thesis_meta:\n"
+                f"  university: {preset['university']}\n"
+                f"  degree: {preset['degree']}\n"
+                "  school: 信息科学技术学院\n"
+                "  major: 计算机科学与技术\n"
+                "  student_id: 2026210001\n"
+                "  advisor: 王建国 教授\n"
+                "declaration: true\n"
+                "acknowledgements: 感谢导师在课题研究与论文撰写过程中的悉心指导。\n"
+            )
 
     manuscript_text = f"""---
 title: 单源学术论文自动化编排与三端一致性研究
@@ -1489,7 +1493,11 @@ def main(argv: list[str] | None = None) -> int:
 
     p_init = sub.add_parser("init", help="一键生成开箱可编译的 Markdown 论文脚手架工程")
     p_init.add_argument("out_dir", type=Path, help="目标工程目录")
-    p_init.add_argument("--template", default="cn-article", choices=("cn-article", "cn-thesis", "ieee", "arxiv"))
+    p_init.add_argument(
+        "--template",
+        default="cn-article",
+        choices=("cn-article", "cn-thesis", "cn-thesis-tsinghua", "cn-thesis-pku", "cn-thesis-zju", "ieee", "arxiv"),
+    )
 
     p_parse = sub.add_parser("parse", help="将 Markdown 论文解析为统一 JSON 规范")
     p_parse.add_argument("source", type=Path)
@@ -1499,7 +1507,10 @@ def main(argv: list[str] | None = None) -> int:
     p_cmp.add_argument("source", type=Path)
     p_cmp.add_argument("--out-dir", type=Path, required=True)
     p_cmp.add_argument("--targets", default="docx,latex,pdf", help="逗号分隔：docx,latex,pdf")
-    p_cmp.add_argument("--latex-template", choices=("cn-article", "cn-thesis", "ieee", "acm", "arxiv"))
+    p_cmp.add_argument(
+        "--latex-template",
+        choices=("cn-article", "cn-thesis", "cn-thesis-tsinghua", "cn-thesis-pku", "cn-thesis-zju", "ieee", "acm", "arxiv"),
+    )
     p_cmp.add_argument("--palette", choices=sorted(ALL_PALETTES.keys()))
     p_cmp.add_argument("--template-docx", type=Path, help="可选：复用已有高校/期刊 .docx 样式模板")
     p_cmp.add_argument("--visual-audit", action="store_true", help="对 DOCX(经LibreOffice) 与 PDF 开启视觉灰度审计")

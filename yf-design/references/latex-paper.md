@@ -1,14 +1,19 @@
-# LaTeX 论文排版、静态校验、日志诊断与双引擎编译规范（v3.8.0）
+# LaTeX 论文（含国内高校学位论文）与 GB/T 7714 双引擎编译规范（v4.1.0）
 
-## 5 套内置零 Tailwind OKLCH 模板（全兼容 Tectonic）
+## 8 套内置零 Tailwind OKLCH 模板（100% 离线兼容 Tectonic）
 
 | 模板名 | 适用场景 | 特性说明 |
 | --- | --- | --- |
 | `cn-article` | 中文期刊/课程论文 | `ctexart`、A4、`booktabs`、`amsmath`、`hyperref`、`yf-colors.tex` |
-| `cn-thesis` | 中文毕业/学位论文 | 独立封面页、罗马页码中英双摘要、自动目录、`fancyhdr` 页眉、1.5 倍行距 |
+| `cn-thesis` | 通用国标学位论文 | 独立封面页、罗马页码中英双摘要、自动目录、`fancyhdr` 页眉、1.5 倍行距 |
+| `cn-thesis-tsinghua` | 清华学位论文预设 | `第 1 章` 黑体居中、按章短横编号（`\numberwithin` `1-1`）、封面信息表、独创性声明、致谢与 GB/T 7714 |
+| `cn-thesis-pku` | 北大学位论文预设 | `第一章` 汉字章号、按章点分编号（`1.1`）、2.8cm 装订边、高校眉题与 GB/T 7714 |
+| `cn-thesis-zju` | 浙大学位论文预设 | `第 1 章`、按章点分编号（`1.1`）、中英双题名封面、独创性声明与 GB/T 7714 |
 | `ieee` | IEEE 双栏会议/期刊 | `IEEEtran` 双栏 + 兼容 `subcaption` 保护 + `IEEEtran` 参考文献样式，含中文自动注入 `ctex` |
 | `acm` | ACM 风格双栏会议 | Letter 紧凑双栏几何、`booktabs`、含中文自动注入 `ctex` |
 | `arxiv` | 英文/中英预印本与技术报告 | `article` 单栏、`geometry`、`booktabs`、`yf-colors.tex` |
+
+> 高校模板均由 `scripts/thesis_presets.py` + `scripts/gbt7714.py` 驱动，基于离线缓存完备的 `ctexart`+`\ctexset`+`amsmath`+零宏包依赖 `thebibliography`（同时写出 `references.bib` 备份），无需额外宏包即可通过 Tectonic 纯离线真编译；XeLaTeX 分支自动按需执行 `bibtex` + 多遍编译。
 
 ## 代码块、交叉引用、分组表头与质量闭环
 
@@ -19,7 +24,7 @@
 ## 常用命令
 
 ```powershell
-python -X utf8 "<技能目录>/scripts/latex_builder.py" generate paper.json --out-dir dist/tex --template cn-thesis --palette academic-paper
+python -X utf8 "<技能目录>/scripts/latex_builder.py" generate paper.json --out-dir dist/tex --template cn-thesis-tsinghua --palette academic-paper
 python -X utf8 "<技能目录>/scripts/latex_builder.py" lint dist/tex/main.tex
 python -X utf8 "<技能目录>/scripts/latex_builder.py" build dist/tex/main.tex --spec paper.json --fallback-pdf --visual-audit --out dist/tex/main.pdf
 ```

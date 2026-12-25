@@ -17,10 +17,19 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+import gbt7714
 from palette import ALL_PALETTES, export_latex_xcolor, resolve_theme
 from table_builder import export_academic_table
+from thesis_presets import (
+    DEFAULT_DECLARATION_COPYRIGHT,
+    DEFAULT_DECLARATION_ORIGINALITY,
+    THESIS_TEMPLATE_NAMES,
+    is_thesis_template,
+    resolve_thesis_meta,
+    strip_chapter_prefix,
+)
 
-TEMPLATES = ("cn-article", "cn-thesis", "ieee", "acm", "arxiv")
+TEMPLATES = ("cn-article", "cn-thesis", "cn-thesis-tsinghua", "cn-thesis-pku", "cn-thesis-zju", "ieee", "acm", "arxiv")
 CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 
 _LISTINGS_LANG_MAP: dict[str, str] = {
@@ -119,6 +128,9 @@ def _render_tex_inline(
     *,
     valid_bib_keys: set[str] | None = None,
     footnotes: dict[str, str] | None = None,
+    bib_info: dict[str, Any] | None = None,
+    bib_style: str = "numeric",
+    cite_superscript: bool = False,
 ) -> str:
     """将段落/列表中的 `code`、**bold**、*italic*、[@k1; @k2]、$...$（过滤货币）、@fig:/@tab:/@eq:、[^id] 转为规范 LaTeX，其余走 _esc_tex()。"""
     s = str(text)
@@ -135,17 +147,28 @@ def _render_tex_inline(
             keys = [p.strip().lstrip("@").strip() for p in inner.split(";") if p.strip().lstrip("@").strip()]
             if not keys:
                 parts.append(_esc_tex(raw))
+            elif bib_style == "author-year" and bib_info is not None:
+                known_keys = [k for k in keys if k in bib_info.get("key_to_item", {})]
+                unknown_keys = [k for k in keys if k not in bib_info.get("key_to_item", {})]
+                if known_keys:
+                    parts.append(gbt7714.format_inline_citation(known_keys, bib_info, output_format="latex"))
+                    if unknown_keys:
+                        parts.append(_esc_tex("[" + "; ".join(f"@{u}" for u in unknown_keys) + "]"))
+                else:
+                    parts.append(_esc_tex(raw))
             elif valid_bib_keys:
                 known = [k for k in keys if k in valid_bib_keys]
                 unknown = [k for k in keys if k not in valid_bib_keys]
                 if known:
-                    parts.append(f"\\cite{{{','.join(known)}}}")
+                    cite_cmd = f"\\cite{{{','.join(known)}}}"
+                    parts.append(f"\\textsuperscript{{{cite_cmd}}}" if cite_superscript else cite_cmd)
                     if unknown:
                         parts.append(_esc_tex("[" + "; ".join(f"@{u}" for u in unknown) + "]"))
                 else:
                     parts.append(_esc_tex(raw))
             else:
-                parts.append(f"\\cite{{{','.join(keys)}}}")
+                cite_cmd = f"\\cite{{{','.join(keys)}}}"
+                parts.append(f"\\textsuperscript{{{cite_cmd}}}" if cite_superscript else cite_cmd)
         elif m.group("math"):
             inner_math = m.group("math")[1:-1]
             if _is_currency_math_tex(inner_math):
@@ -157,12 +180,12 @@ def _render_tex_inline(
         elif m.group("bold_tok"):
             inner_b = m.group("bold_tok")[2:-2]
             parts.append(
-                f"\\textbf{{{_render_tex_inline(inner_b, valid_bib_keys=valid_bib_keys, footnotes=footnotes)}}}"
+                f"\\textbf{{{_render_tex_inline(inner_b, valid_bib_keys=valid_bib_keys, footnotes=footnotes, bib_info=bib_info, bib_style=bib_style, cite_superscript=cite_superscript)}}}"
             )
         elif m.group("italic_tok"):
             inner_i = m.group("italic_tok")[1:-1]
             parts.append(
-                f"\\textit{{{_render_tex_inline(inner_i, valid_bib_keys=valid_bib_keys, footnotes=footnotes)}}}"
+                f"\\textit{{{_render_tex_inline(inner_i, valid_bib_keys=valid_bib_keys, footnotes=footnotes, bib_info=bib_info, bib_style=bib_style, cite_superscript=cite_superscript)}}}"
             )
         elif m.group("xref"):
             lbl = m.group("xref")
@@ -187,6 +210,9 @@ def _render_tex_inline(
                     footnotes[fid],
                     valid_bib_keys=valid_bib_keys,
                     footnotes=None,
+                    bib_info=bib_info,
+                    bib_style=bib_style,
+                    cite_superscript=cite_superscript,
                 )
                 parts.append(f"\\footnote{{{fn_rendered}}}")
             else:
@@ -314,6 +340,36 @@ def generate_latex_project(
         )
     bib_key_set = set(bib_keys)
     footnotes_map: dict[str, str] | None = spec.get("footnotes") or None
+    is_thesis = is_thesis_template(tpl)
+    thesis_meta = resolve_thesis_meta(spec, template_name=tpl) if is_thesis else None
+    raw_bib_style = str(
+        spec.get("bib_style") or (thesis_meta["bib_style"] if thesis_meta else "numeric")
+    ).strip().lower()
+    bib_style_mode = "author-year" if "author-year" in raw_bib_style else "numeric"
+    cite_superscript = bool(
+        spec.get("cite_superscript", thesis_meta["cite_superscript"] if thesis_meta else False)
+    )
+    if bib_style_mode == "author-year":
+        cite_superscript = False
+    use_gbt_bib = bool(spec.get("references")) and (
+        is_thesis or bib_style_mode == "author-year" or str(spec.get("bib_format") or "").strip().lower() == "gbt7714"
+    )
+    bib_info = (
+        gbt7714.format_bibliography(spec.get("references", []), style=bib_style_mode)
+        if use_gbt_bib
+        else None
+    )
+
+    def _inline(val: Any, *, allow_fn: bool = True) -> str:
+        return _render_tex_inline(
+            val,
+            valid_bib_keys=bib_key_set,
+            footnotes=footnotes_map if allow_fn else None,
+            bib_info=bib_info,
+            bib_style=bib_style_mode,
+            cite_superscript=cite_superscript,
+        )
+
     raw_title = str(spec.get("title", "未命名论文"))
     title = _esc_tex(raw_title)
     short_title = _esc_tex(raw_title[:32])
@@ -323,16 +379,8 @@ def generate_latex_project(
     authors_tex = r" \and ".join(_esc_tex(a) for a in authors_list) if authors_list else "Author"
     affil = _esc_tex(spec.get("affiliation", ""))
     date_str = _esc_tex(spec.get("date", r"\today")) if spec.get("date") else r"\today"
-    abstract = (
-        _render_tex_inline(spec["abstract"], valid_bib_keys=bib_key_set, footnotes=footnotes_map)
-        if spec.get("abstract")
-        else ""
-    )
-    abstract_en = (
-        _render_tex_inline(spec["abstract_en"], valid_bib_keys=bib_key_set, footnotes=footnotes_map)
-        if spec.get("abstract_en")
-        else ""
-    )
+    abstract = _inline(spec["abstract"]) if spec.get("abstract") else ""
+    abstract_en = _inline(spec["abstract_en"]) if spec.get("abstract_en") else ""
     kw_raw = spec.get("keywords", [])
     keywords = "；".join(_esc_tex(k) for k in kw_raw) if isinstance(kw_raw, list) else _esc_tex(kw_raw)
     kw_en_raw = spec.get("keywords_en", [])
@@ -347,20 +395,55 @@ def generate_latex_project(
 \hypersetup{colorlinks=true,linkcolor=yfAccent,citecolor=yfAccentDark,urlcolor=yfAccent}
 \captionsetup{font=small,labelfont=bf}
 """
-    elif tpl == "cn-thesis":
-        preamble = r"""\documentclass[12pt,a4paper]{ctexart}
-\usepackage[top=2.54cm,bottom=2.54cm,left=2.8cm,right=2.8cm]{geometry}
-\usepackage{amsmath,amssymb,booktabs,graphicx,xcolor,hyperref,caption,fancyhdr,setspace}
-\input{yf-colors.tex}
-\onehalfspacing
-\pagestyle{fancy}
-\fancyhf{}
-\fancyhead[R]{\small\color{yfMuted}""" + short_title + r"""}
-\fancyfoot[C]{\small\thepage}
-\renewcommand{\headrulewidth}{0.4pt}
-\hypersetup{colorlinks=true,linkcolor=yfAccent,citecolor=yfAccentDark,urlcolor=yfAccent}
-\captionsetup{font=small,labelfont=bf}
-"""
+    elif is_thesis and thesis_meta is not None:
+        m = thesis_meta["margins_cm"]
+        running_hdr = _esc_tex(thesis_meta["running_header"] or raw_title[:32])
+        hdr_pos = "C" if thesis_meta["formal_thesis_mode"] else "R"
+        ctex_cfg = ""
+        if thesis_meta["formal_thesis_mode"]:
+            if thesis_meta["chapter_heading_style"] == "chinese":
+                ctex_cfg = (
+                    "\\ctexset{\n"
+                    "  section = {name = {第,章}, number = \\chinese{section}, format = \\centering\\heiti\\zihao{3}},\n"
+                    "  subsection = {format = \\raggedright\\heiti\\zihao{4}},\n"
+                    "  subsubsection = {format = \\raggedright\\heiti\\zihao{-4}}\n"
+                    "}\n"
+                )
+            else:
+                ctex_cfg = (
+                    "\\ctexset{\n"
+                    "  section = {name = {第~,~章}, number = \\arabic{section}, format = \\centering\\heiti\\zihao{3}},\n"
+                    "  subsection = {format = \\raggedright\\heiti\\zihao{4}},\n"
+                    "  subsubsection = {format = \\raggedright\\heiti\\zihao{-4}}\n"
+                    "}\n"
+                )
+        num_cfg = ""
+        if thesis_meta["chapter_numbering"]:
+            sep = thesis_meta["number_sep"]
+            num_cfg = (
+                "\\numberwithin{figure}{section}\n"
+                "\\numberwithin{table}{section}\n"
+                "\\numberwithin{equation}{section}\n"
+                f"\\renewcommand{{\\thefigure}}{{\\arabic{{section}}{sep}\\arabic{{figure}}}}\n"
+                f"\\renewcommand{{\\thetable}}{{\\arabic{{section}}{sep}\\arabic{{table}}}}\n"
+                f"\\renewcommand{{\\theequation}}{{\\arabic{{section}}{sep}\\arabic{{equation}}}}\n"
+            )
+        preamble = (
+            "\\documentclass[12pt,a4paper]{ctexart}\n"
+            f"\\usepackage[top={m['top']}cm,bottom={m['bottom']}cm,left={m['left']}cm,right={m['right']}cm,headheight=14pt]{{geometry}}\n"
+            "\\usepackage{amsmath,amssymb,booktabs,graphicx,xcolor,hyperref,caption,fancyhdr,setspace}\n"
+            "\\input{yf-colors.tex}\n"
+            "\\onehalfspacing\n"
+            "\\pagestyle{fancy}\n"
+            "\\fancyhf{}\n"
+            f"\\fancyhead[{hdr_pos}]{{\\small\\color{{yfMuted}}{running_hdr}}}\n"
+            "\\fancyfoot[C]{\\small\\thepage}\n"
+            "\\renewcommand{\\headrulewidth}{0.4pt}\n"
+            "\\hypersetup{colorlinks=true,linkcolor=yfAccent,citecolor=yfAccentDark,urlcolor=yfAccent}\n"
+            "\\captionsetup{font=small,labelfont=bf}\n"
+            + ctex_cfg
+            + num_cfg
+        )
     elif tpl == "ieee":
         preamble = (
             "\\documentclass[conference]{IEEEtran}\n"
@@ -423,26 +506,28 @@ def generate_latex_project(
     sections_tex: list[str] = []
     fig_idx = 0
     tbl_idx = 0
+    chapter_idx = 0
     _table_supports_header_groups = "header_groups" in inspect.signature(export_academic_table).parameters
 
     def _emit_sec(sec: dict[str, Any], level: int = 1) -> None:
-        nonlocal fig_idx, tbl_idx
+        nonlocal fig_idx, tbl_idx, chapter_idx
         cmd = {1: "section", 2: "subsection", 3: "subsubsection"}.get(level, "paragraph")
+        if level == 1:
+            chapter_idx += 1
         if sec.get("heading"):
-            sections_tex.append(f"\\{cmd}{{{_esc_tex(sec['heading'])}}}\n")
+            raw_heading = str(sec["heading"])
+            if level == 1 and thesis_meta and thesis_meta["formal_thesis_mode"]:
+                raw_heading = strip_chapter_prefix(raw_heading)
+                if chapter_idx > 1:
+                    sections_tex.append("\\clearpage\n")
+            sections_tex.append(f"\\{cmd}{{{_esc_tex(raw_heading)}}}\n")
         for para in sec.get("paragraphs", []):
-            sections_tex.append(_render_tex_inline(para, valid_bib_keys=bib_key_set, footnotes=footnotes_map) + "\n")
+            sections_tex.append(_inline(para) + "\n")
         if sec.get("bullets"):
-            items = "\n".join(
-                f"  \\item {_render_tex_inline(b, valid_bib_keys=bib_key_set, footnotes=footnotes_map)}"
-                for b in sec["bullets"]
-            )
+            items = "\n".join(f"  \\item {_inline(b)}" for b in sec["bullets"])
             sections_tex.append(f"\\begin{{itemize}}\n{items}\n\\end{{itemize}}\n")
         if sec.get("ordered_bullets"):
-            oitems = "\n".join(
-                f"  \\item {_render_tex_inline(ob, valid_bib_keys=bib_key_set, footnotes=footnotes_map)}"
-                for ob in sec["ordered_bullets"]
-            )
+            oitems = "\n".join(f"  \\item {_inline(ob)}" for ob in sec["ordered_bullets"])
             sections_tex.append(f"\\begin{{enumerate}}\n{oitems}\n\\end{{enumerate}}\n")
         _callout_meta = {
             "theorem": ("yfthm", "定理"),
@@ -460,10 +545,7 @@ def generate_latex_project(
             co_lbl = str(co.get("label") or "").strip()
             lbl_tex = f"\\label{{{co_lbl}}}" if co_lbl else ""
             body_lines = [ln for ln in str(co.get("body") or "").splitlines() if ln.strip()]
-            body_tex = " \\par ".join(
-                _render_tex_inline(ln, valid_bib_keys=bib_key_set, footnotes=footnotes_map)
-                for ln in body_lines
-            )
+            body_tex = " \\par ".join(_inline(ln) for ln in body_lines)
             macro = "\\yfalgorithm" if ckind == "algorithm" else "\\yfcallout"
             sections_tex.append(f"\\phantomsection\\refstepcounter{{{ctr_name}}}{lbl_tex}\n{macro}{{{head_tex}}}{{{body_tex}}}\n")
         for cb in sec.get("code_blocks", []):
@@ -570,29 +652,92 @@ def generate_latex_project(
     body_tex_joined = "\n".join(sections_tex)
     has_explicit_cite = bool(re.search(r"\\cite[a-zA-Z*]*\{", "\n".join([abstract, abstract_en, body_tex_joined])))
     cite_block = ""
-    if bib_keys:
+    if use_gbt_bib and bib_info is not None and bib_info.get("items"):
+        cite_block = gbt7714.format_latex_bibliography(bib_info)
+    elif bib_keys:
         bib_style = "IEEEtran" if tpl == "ieee" else "plain"
         nocite_line = "" if has_explicit_cite else "\\nocite{*}\n"
         cite_block = f"{nocite_line}\\bibliographystyle{{{bib_style}}}\n\\bibliography{{references}}\n"
 
     doc_lines: list[str] = [preamble]
-    if tpl == "cn-thesis":
+    if is_thesis and thesis_meta is not None:
         thesis_authors = "、".join(_esc_tex(a) for a in authors_list) if authors_list else "Author"
-        doc_lines.extend([
-            "\\begin{document}",
-            "\\begin{titlepage}",
-            "  \\centering",
-            "  \\vspace*{2.6cm}",
-            f"  {{\\Huge\\bfseries\\color{{yfInk}} {title} \\par}}",
-            f"  \\vspace{{0.6cm}}{{\\Large\\color{{yfMuted}} {subtitle} \\par}}" if subtitle else "",
-            "  \\vspace{2.4cm}",
-            f"  {{\\large 作者：{thesis_authors} \\par}}",
-            f"  \\vspace{{0.4cm}}{{\\large 单位：{affil} \\par}}" if affil else "",
-            f"  \\vspace{{0.4cm}}{{\\large 日期：{date_str} \\par}}",
-            "  \\vfill",
-            "\\end{titlepage}",
-            "\\pagenumbering{Roman}",
-        ])
+        if thesis_meta["formal_thesis_mode"]:
+            cls_code = _esc_tex(thesis_meta.get("classification") or "")
+            udc_code = _esc_tex(thesis_meta.get("udc") or "")
+            top_meta_line = ""
+            if cls_code or udc_code:
+                left_m = f"分类号：{cls_code}" if cls_code else ""
+                right_m = f"UDC：{udc_code}" if udc_code else ""
+                top_meta_line = f"  {{\\small {left_m}\\hfill {right_m} \\par}}\\vspace{{1.2cm}}"
+            univ_tex = _esc_tex(thesis_meta.get("university") or "")
+            deg_tex = _esc_tex(thesis_meta.get("degree") or "硕士学位论文")
+            title_en_tex = _esc_tex(thesis_meta.get("title_en") or "")
+            info_rows: list[tuple[str, str]] = [("作\\quad\\quad 者", thesis_authors)]
+            if thesis_meta.get("student_id"):
+                info_rows.append(("学\\quad\\quad 号", _esc_tex(thesis_meta["student_id"])))
+            school_val = thesis_meta.get("school") or thesis_meta.get("department")
+            if school_val:
+                info_rows.append(("院\\quad\\quad 系", _esc_tex(school_val)))
+            elif affil:
+                info_rows.append(("单\\quad\\quad 位", affil))
+            if thesis_meta.get("major"):
+                info_rows.append(("专\\quad\\quad 业", _esc_tex(thesis_meta["major"])))
+            if thesis_meta.get("advisor"):
+                info_rows.append(("指导教师", _esc_tex(thesis_meta["advisor"])))
+            if thesis_meta.get("co_advisor"):
+                info_rows.append(("合作导师", _esc_tex(thesis_meta["co_advisor"])))
+            info_rows.append(("完成日期", date_str))
+            table_rows = " \\\\[0.5em]\n".join(
+                f"    \\textbf{{{lbl}：}} & \\underline{{\\makebox[6.8cm][c]{{{val}}}}}"
+                for lbl, val in info_rows
+            )
+            doc_lines.extend([
+                "\\begin{document}",
+                "\\begin{titlepage}",
+                top_meta_line,
+                "  \\centering",
+                "  \\vspace*{1.0cm}" if not top_meta_line else "",
+                f"  {{\\LARGE\\heiti\\bfseries\\color{{yfAccent}} {univ_tex} \\par}}" if univ_tex else "",
+                f"  \\vspace{{0.4cm}}{{\\Large\\heiti {deg_tex} \\par}}",
+                "  \\vspace{1.8cm}",
+                f"  {{\\Huge\\heiti\\bfseries\\color{{yfInk}} {title} \\par}}",
+                f"  \\vspace{{0.5cm}}{{\\Large\\color{{yfMuted}} {title_en_tex} \\par}}" if title_en_tex else "",
+                f"  \\vspace{{0.4cm}}{{\\large\\color{{yfMuted}} {subtitle} \\par}}" if subtitle else "",
+                "  \\vspace{2.2cm}",
+                "  \\begin{tabular}{rl}",
+                table_rows,
+                "  \\end{tabular}",
+                "  \\vfill",
+                "\\end{titlepage}",
+                "\\pagenumbering{Roman}",
+            ])
+            if thesis_meta["declaration_enabled"]:
+                decl_orig = thesis_meta.get("declaration_text") or DEFAULT_DECLARATION_ORIGINALITY
+                doc_lines.extend([
+                    "\\section*{独创性声明}",
+                    _esc_tex(decl_orig),
+                    "\\par\\vspace{1.2cm}\\noindent 作者签名：\\underline{\\makebox[4cm]{}} \\hfill 日期：\\underline{\\makebox[3.5cm]{}}\\par\\vspace{1.6cm}",
+                    "\\section*{学位论文版权使用授权书}",
+                    _esc_tex(DEFAULT_DECLARATION_COPYRIGHT),
+                    "\\par\\vspace{1.2cm}\\noindent 作者签名：\\underline{\\makebox[4cm]{}} \\hfill 导师签名：\\underline{\\makebox[4cm]{}}\\par\\clearpage",
+                ])
+        else:
+            doc_lines.extend([
+                "\\begin{document}",
+                "\\begin{titlepage}",
+                "  \\centering",
+                "  \\vspace*{2.6cm}",
+                f"  {{\\Huge\\bfseries\\color{{yfInk}} {title} \\par}}",
+                f"  \\vspace{{0.6cm}}{{\\Large\\color{{yfMuted}} {subtitle} \\par}}" if subtitle else "",
+                "  \\vspace{2.4cm}",
+                f"  {{\\large 作者：{thesis_authors} \\par}}",
+                f"  \\vspace{{0.4cm}}{{\\large 单位：{affil} \\par}}" if affil else "",
+                f"  \\vspace{{0.4cm}}{{\\large 日期：{date_str} \\par}}",
+                "  \\vfill",
+                "\\end{titlepage}",
+                "\\pagenumbering{Roman}",
+            ])
         if abstract:
             doc_lines.extend([
                 "\\section*{摘\\quad 要}",
@@ -632,7 +777,16 @@ def generate_latex_project(
 
     doc_lines.append("\n".join(sections_tex))
     if cite_block:
+        if is_thesis and thesis_meta and thesis_meta["formal_thesis_mode"]:
+            doc_lines.append("\\clearpage")
         doc_lines.append(cite_block)
+    if thesis_meta and thesis_meta.get("acknowledgements"):
+        ack_paras = [ln.strip() for ln in str(thesis_meta["acknowledgements"]).splitlines() if ln.strip()]
+        doc_lines.extend([
+            "\\clearpage",
+            "\\section*{致\\quad 谢}",
+            "\\addcontentsline{toc}{section}{致谢}",
+        ] + [_inline(p) for p in ack_paras])
     doc_lines.append("\\end{document}\n")
 
     tex_path = out_dir / "main.tex"
@@ -847,10 +1001,27 @@ def compile_latex(
             )
             produced_pdf = target_pdf.parent / f"{tex_path.stem}.pdf"
         else:
+            tex_src = tex_path.read_text(encoding="utf-8", errors="replace")
+            needs_bibtex = bool(re.search(r"\\bibliography\{", tex_src))
+            bibtex_exe = shutil.which("bibtex") if needs_bibtex else None
             proc = subprocess.run(
                 [exe, "-interaction=nonstopmode", "-halt-on-error", str(tex_path.name)],
                 cwd=cwd, env=tex_env, capture_output=True, text=True, encoding="utf-8", errors="replace",
             )
+            if proc.returncode == 0 and bibtex_exe:
+                subprocess.run(
+                    [bibtex_exe, str(tex_path.stem)],
+                    cwd=cwd, env=tex_env, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                )
+                proc = subprocess.run(
+                    [exe, "-interaction=nonstopmode", "-halt-on-error", str(tex_path.name)],
+                    cwd=cwd, env=tex_env, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                )
+            if proc.returncode == 0:
+                proc = subprocess.run(
+                    [exe, "-interaction=nonstopmode", "-halt-on-error", str(tex_path.name)],
+                    cwd=cwd, env=tex_env, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                )
             produced_pdf = cwd / f"{tex_path.stem}.pdf"
         log_file = produced_pdf.with_suffix(".log")
         if not log_file.is_file():

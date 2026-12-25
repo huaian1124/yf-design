@@ -1,14 +1,14 @@
 ---
 name: yf-design
-description: 统一视觉设计与学术文档出版技能（融合 yf-image v2.1.0、yf-aesthetic v1.4.0 与品牌设计体系）。支持网页与应用 UI 静态+浅/深色真浏览器渲染审美审查、海报 5 模板与多平台社媒封面工厂及 2K PNG/JPG/PDF/分层 PSD、位图抠图分层、品牌 Logo/CIP/零 API 几何 SVG/ISO V1–V10 矢量 QR 码/Banner、单文件离线双模式交付审阅看板、存量 Word/PDF 反向导入与 Markdown 单源一键编排论文 DOCX（含跨 Run 批注修订/母版映射/定理算法框/表底注脚）/PDF/LaTeX 5 模板真编译、XLSX 动态公式与反向抽三线表，以及 AI 生图与 300/600 DPI 科研配图。
+description: 统一视觉设计与学术文档出版技能（融合 yf-image v2.1.0、yf-aesthetic v1.4.0 与品牌设计体系）。支持网页与应用 UI 静态+浅/深色真浏览器渲染审美审查、海报 5 模板/参考图一键套色/离线可视化调参器及 2K PNG/JPG/PDF/分层 PSD、位图抠图分层、品牌 Logo/CIP/零 API 几何 SVG/ISO V1–V10 矢量 QR 码/Banner、单文件离线双模式交付审阅看板、存量 Word/PDF 反向导入与国内高校学位论文（清华/北大/浙大）+ GB/T 7714-2015 双体制参考文献 DOCX/PDF/LaTeX 8 模板真编译、XLSX 动态公式与反向抽三线表，以及 AI 生图、科研统计自动检验显著性标注与 300/600 DPI 配图。
 license: MIT
 metadata:
-  version: "4.0.0"
+  version: "4.1.0"
 ---
 
-# yf-design v4.0.0
+# yf-design v4.1.0
 
-> **统一总入口**：所有能力均可通过 `scripts/yf_design.py <子命令>` 统一调用（如 `paper`/`docx`/`pdf`/`latex`/`table`/`figure`/`poster`/`factory`/`brand`/`qr`/`review`/`doctor`/`showcase`），亦 100% 兼容各子脚本直调。
+> **统一总入口**：所有能力均可通过 `scripts/yf_design.py <子命令>` 统一调用（22 项：`paper`/`docx`/`pdf`/`latex`/`bib`/`table`/`figure`/`stats`/`poster`/`factory`/`studio`/`cutout`/`brand`/`qr`/`image-gen`/`palette`/`extract-palette`/`audit-image`/`ui-audit`/`review`/`doctor`/`showcase`），亦 100% 兼容各子脚本直调。
 
 ## 全局铁律（所有媒介通用）
 
@@ -21,13 +21,13 @@ metadata:
 | 任务类型 | 先读手册 | 核心执行脚本 |
 | --- | --- | --- |
 | 网页/应用 UI 设计、改版、配色、深色模式与静态+深浅真浏览器审查 | [UI 审美与 16 条门禁](references/ui-aesthetic.md) | `scripts/ui_audit.py`、`scripts/palette.py` |
-| 活动/产品/招募/社媒/学术海报，5 模板工厂、可改字 HTML、2K 图与分层 PSD | [视觉与文案](references/poster-design.md)、[构建与导出](references/poster-build.md) | `scripts/poster_factory.py`、`scripts/poster.py`、`scripts/extract_palette.py`、`scripts/aesthetic_audit.py` |
+| 活动/产品/招募/社媒/学术海报，5 模板参考图一键套色、离线可视化调参、2K 图与分层 PSD | [视觉与文案](references/poster-design.md)、[构建与导出](references/poster-build.md) | `scripts/poster_factory.py`、`scripts/poster_studio.py`、`scripts/poster.py`、`scripts/extract_palette.py`、`scripts/aesthetic_audit.py` |
 | 已有 PNG/JPG 抠主体、语义分层与 16 位可编辑蒙版转 PSD | [位图转 PSD](references/image-to-psd.md) | `scripts/image_to_psd.py` |
 | 品牌视觉简报、Logo、零 API 几何 SVG、ISO V1–V10 矢量 QR 码、CIP 样机、Banner | [品牌视觉与多端物料](references/brand-identity.md) | `scripts/brand_kit.py`、`scripts/qr_svg.py`、`scripts/image_gen.py` |
 | 单文件离线交互式交付审阅看板（浅/深双模式、分类筛选、灰度预览与灯箱） | [品牌视觉与多端物料](references/brand-identity.md) | `scripts/review_board.py`、`scripts/ui_audit.py` |
-| 存量 Word/PDF 反向导入翻新与 Markdown 单源（定理/算法框/表注）一键出三端论文 | [论文与 DOCX 排版](references/docx-paper.md) | `scripts/paper_ingest.py`、`scripts/docx_builder.py` |
+| 存量 Word/PDF 反向导入与国内高校学位论文（清华/北大/浙大）+ GB/T 7714 论文 DOCX/三端编排 | [论文与 DOCX 排版](references/docx-paper.md) | `scripts/paper_ingest.py`、`scripts/docx_builder.py`、`scripts/gbt7714.py`、`scripts/thesis_presets.py` |
 | 专业 Excel（`.xlsx`）公式/两级表头、条件格式与 `.xlsx` 反向抽三线表 | [表格与三线表](references/tables-xlsx.md) | `scripts/table_builder.py` |
 | 出版级 PDF 排版（离线公式/代码块）、拆合转图、抽取、中文水印与视觉审计 | [出版级 PDF](references/pdf-publish.md) | `scripts/pdf_builder.py`、`scripts/aesthetic_audit.py` |
-| LaTeX 论文（5 模板/代码块/子图）静态校验、真编译日志诊断与视觉审计 | [LaTeX 论文双引擎](references/latex-paper.md) | `scripts/latex_builder.py` |
-| AI 生图提示词与 300/600 DPI 科研统计图（回归/堆叠/雷达）/矢量架构图 | [生图与科研配图](references/image-and-figures.md) | `scripts/image_gen.py`、`scripts/figure_chart.py` |
+| LaTeX 论文（8 模板含高校预设/GB7714/代码块/子图）静态校验、真编译日志诊断与视觉审计 | [LaTeX 论文双引擎](references/latex-paper.md) | `scripts/latex_builder.py`、`scripts/gbt7714.py`、`scripts/thesis_presets.py` |
+| AI 生图提示词、科研统计自动检验与显著性标注、300/600 DPI 科研配图/矢量架构图 | [生图与科研配图](references/image-and-figures.md) | `scripts/stats_engine.py`、`scripts/figure_chart.py`、`scripts/image_gen.py` |
 | 首次初始化、分能力依赖安装与 `--doctor` 只读环境自检 | [安装与运行环境](references/install.md) | `scripts/setup_runtime.py` |

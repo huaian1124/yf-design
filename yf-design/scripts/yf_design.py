@@ -1,4 +1,4 @@
-"""yf-design v4.0.0 统一薄总入口（零重依赖、毫秒级启动、子命令透明透传 + 全链路 showcase 演练）。"""
+"""yf-design v4.1.0 统一薄总入口（零重依赖、毫秒级启动、子命令透明透传 + 全链路 showcase 演练）。"""
 from __future__ import annotations
 
 import argparse
@@ -8,7 +8,7 @@ import subprocess
 import sys
 from typing import Any
 
-VERSION = "4.0.0"
+VERSION = "4.1.0"
 SCRIPT_DIR = Path(__file__).resolve().parent
 
 COMMAND_GROUPS: tuple[tuple[str, tuple[tuple[str, str, str], ...]], ...] = (
@@ -16,23 +16,26 @@ COMMAND_GROUPS: tuple[tuple[str, tuple[tuple[str, str, str], ...]], ...] = (
         "学术出版",
         (
             ("paper", "paper_ingest.py", "Markdown 单源论文脚手架、反向导入与多端编排"),
-            ("docx", "docx_builder.py", "出版级 Word (.docx) 排版、批注修订与母版审计"),
+            ("docx", "docx_builder.py", "出版级 Word (.docx) / 高校学位论文排版、批注修订与母版审计"),
             ("pdf", "pdf_builder.py", "出版级 HTML/CSS Paged Media PDF 与拆合/水印"),
-            ("latex", "latex_builder.py", "LaTeX 5 模板生成、静态校验与 Tectonic/XeLaTeX 编译"),
+            ("latex", "latex_builder.py", "LaTeX 8 模板（含清华/北大/浙大）校验与 Tectonic/XeLaTeX 编译"),
+            ("bib", "gbt7714.py", "GB/T 7714-2015 参考文献解析、双体制格式化与字段审计"),
         ),
     ),
     (
         "表格与图表",
         (
             ("table", "table_builder.py", "动态公式 XLSX 工作簿与学术三线表双向转换"),
-            ("figure", "figure_chart.py", "300/600 DPI 科研统计图与矢量架构图"),
+            ("figure", "figure_chart.py", "300/600 DPI 科研统计图（自动显著性标注）与矢量架构图"),
+            ("stats", "stats_engine.py", "科研统计自动假设检验、多重校正与效应量摘要"),
         ),
     ),
     (
         "海报与抠图",
         (
             ("poster", "poster.py", "响应式海报构建、2K 导出、分层 PSD 与审美审计"),
-            ("factory", "poster_factory.py", "5 模板海报与多平台社媒封面工厂"),
+            ("factory", "poster_factory.py", "5 模板海报、参考图一键套色与多平台社媒封面工厂"),
+            ("studio", "poster_studio.py", "单文件离线海报可视化调参工作台与参考图抽色闭环"),
             ("cutout", "image_to_psd.py", "位图主体抠图、语义分层与 16 位蒙版 PSD"),
         ),
     ),

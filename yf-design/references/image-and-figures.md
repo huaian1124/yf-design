@@ -1,4 +1,4 @@
-# AI 生图、主视觉提示词与 300/600 DPI 科研数据配图规范（v3.4.0）
+# AI 生图、科研统计自动检验与 300/600 DPI 科研配图规范（v4.1.0）
 
 ## 一、AI 概念图、海报主视觉、Logo、CIP 与 SVG 图标
 
@@ -9,7 +9,10 @@
 
 严禁用 AI 生图模型画含真实数据的统计图，统一用 `figure_chart.py` 精确绘制并同步输出 **300/600 DPI PNG + 矢量 SVG/PDF**：
 - **统计图型**：`line`（误差棒 + `ci_low`/`ci_high` 置信区间阴影带 + `y2_series` 双 Y 轴）、`bar`（分组柱状 + 误差棒 + 顶标）、**`stacked_bar`**（多序列堆叠柱状 + `normalize: true` 100% 归一化 + 分段/顶标数值）、`box`（箱线图）、`violin`（小提琴分布图）、**`scatter`**（`regression: true` 自动绘制线性回归虚线与 `y = ax + b (R² = 0.xxx)` 标注并保护除零/常数值）、**`radar`**（极坐标雷达图，12 点钟顺时针排布，可与直角图在同一多面板图中混排）、`heatmap`（自适应高对比数值热力图）。
-- **科研增强**：支持 `significance` 统计显著性支架（`*`/`**`/`***`/`ns`）、多面板 `panels` 自动编号 `(a)(b)(c)`、零 Tailwind 色盲友好序列与中文字体自动绑定。
+- **科研增强与自动统计显著性标注（`scripts/stats_engine.py`）**：
+  - 支持 `bar` 原始样本 `raw_groups` 自动汇总均值与 `sd`/`sem`/`ci95` 误差棒，及 `bar`/`box`/`violin` 叠加确定性抖动散点 `show_points: true`。
+  - 面板 `stats` 配置自动执行假设检验（`welch` 默认 / `ttest` / `paired_t` / `mannwhitney` / `wilcoxon` / `anova` / `kruskal` / `auto` Shapiro-Wilk+Levene 透明择法）、多重比较校正（`holm` 默认 / `bonferroni` / `fdr_bh` / `none`）与效应量计算，按区间碰撞高度堆叠算法自动排布防重叠显著性支架（`****`/`***`/`**`/`*`/`ns` 或 `stars+p`）并动态扩展 `ylim`，多组可标注总体 ANOVA/Kruskal p 值。
+  - 支持 `--csv <data.csv> --group-col <g> --value-col <v> --chart-type box|violin|bar --stats-method auto --stats-out stats.json` 一步直出图与统计报告；亦支持独立调用 `stats_engine.py` 输出 JSON/Markdown 统计表、多面板 `(a)(b)`、色盲友好序列与中文字体绑定。
 - **矢量架构/流程图（`type: "diagram"`）**：原生圆角节点与有向箭头绘制科研方法框图，直接导出无损 SVG/PDF 嵌入 LaTeX 或 300 DPI PNG 嵌入 DOCX。
 
 ## 常用命令
@@ -17,4 +20,6 @@
 ```powershell
 python -X utf8 "<技能目录>/scripts/image_gen.py" --mode visual --style editorial --aspect 4:5 --palette botanical-night --prompt "夜间玻璃温室中的白色茶花特写" --brief-only
 python -X utf8 "<技能目录>/scripts/figure_chart.py" exp_data.json --out dist/fig1_results --formats png,svg,pdf --dpi 300 --palette academic-paper
+python -X utf8 "<技能目录>/scripts/figure_chart.py" --csv trial.csv --group-col group --value-col score --chart-type box --stats-method auto --show-points --out dist/fig2_stats --stats-out dist/fig2_stats.json
+python -X utf8 "<技能目录>/scripts/stats_engine.py" --csv trial.csv --group-col group --value-col score --method auto --format markdown
 ```

@@ -20,6 +20,8 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from palette import ALL_PALETTES, _parse_hex, resolve_theme
+import gbt7714
+import thesis_presets
 
 OMML_NS = "http://schemas.openxmlformats.org/officeDocument/2006/math"
 W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
@@ -200,18 +202,30 @@ _XREF_PREFIX_CN: dict[str, str] = {
 }
 
 
-def _format_cite_token_docx(raw_token: str, cite_map: dict[str, int] | None) -> str:
-    """将 [@k1; @k2] 映射为 [1, 2]；未知键保留原样不崩溃。"""
-    if not cite_map:
-        return raw_token
+def _format_cite_token_docx(
+    raw_token: str,
+    cite_map: dict[str, int] | None,
+    *,
+    bib_result: dict[str, Any] | None = None,
+) -> tuple[str, bool]:
+    """将 [@k1; @k2] 映射为顺序编码（支持 3+ 连续压缩）或著者-出版年引用；返回 (text, is_numeric_hit)。"""
     inner = raw_token[1:-1]
     keys = [part.strip().lstrip("@").strip() for part in inner.split(";") if part.strip().lstrip("@").strip()]
     if not keys:
-        return raw_token
+        return raw_token, False
+    if bib_result and bib_result.get("key_map"):
+        km = bib_result["key_map"]
+        if not any(k in km for k in keys):
+            return raw_token, False
+        rendered = gbt7714.format_inline_citation(keys, bib_result, superscript=False, output_format="text")
+        is_num = bib_result.get("style") != "author-year"
+        return rendered, is_num
+    if not cite_map:
+        return raw_token, False
     if not any(k in cite_map for k in keys):
-        return raw_token
+        return raw_token, False
     resolved = [str(cite_map[k]) if k in cite_map else f"@{k}" for k in keys]
-    return "[" + ", ".join(resolved) + "]"
+    return "[" + ", ".join(resolved) + "]", True
 
 
 def _is_currency_math_false_positive(inner: str) -> bool:
@@ -247,6 +261,8 @@ def _append_rich_runs(
     body_cn: str,
     code_bg: str = "F2F2F0",
     cite_map: dict[str, int] | None = None,
+    bib_result: dict[str, Any] | None = None,
+    cite_superscript: bool = False,
     xref_map: dict[str, str] | None = None,
     footnotes: dict[str, str] | None = None,
     fn_order: list[str] | None = None,
@@ -282,8 +298,10 @@ def _append_rich_runs(
             r_it.italic = True
             _bind_east_asia_font(r_it, body_en, body_cn)
         elif m.group("cite_tok"):
-            cite_txt = _format_cite_token_docx(m.group("cite_tok"), cite_map)
+            cite_txt, is_num_hit = _format_cite_token_docx(m.group("cite_tok"), cite_map, bib_result=bib_result)
             r_cite = paragraph.add_run(cite_txt)
+            if cite_superscript and is_num_hit:
+                r_cite.font.superscript = True
             _bind_east_asia_font(r_cite, body_en, body_cn)
         elif m.group("xref_tok"):
             lbl = m.group("xref_tok")
@@ -386,7 +404,7 @@ def _add_callout_box(
     title: str,
     body: str,
     *,
-    number: int = 1,
+    number: int | str = 1,
     accent_hex: str = "1F4E79",
     bg_hex: str = "F4F7FA",
     ink_hex: str = "1A1C20",
@@ -394,6 +412,8 @@ def _add_callout_box(
     body_cn: str = "SimSun",
     heading_cn: str = "SimHei",
     cite_map: dict[str, int] | None = None,
+    bib_result: dict[str, Any] | None = None,
+    cite_superscript: bool = False,
     xref_map: dict[str, str] | None = None,
     footnotes: dict[str, str] | None = None,
     fn_order: list[str] | None = None,
@@ -443,6 +463,8 @@ def _add_callout_box(
                 body_en=body_en,
                 body_cn=body_cn,
                 cite_map=cite_map,
+                bib_result=bib_result,
+                cite_superscript=cite_superscript,
                 xref_map=xref_map,
                 footnotes=footnotes,
                 fn_order=fn_order,
@@ -483,6 +505,8 @@ def _add_callout_box(
                 body_en=body_en,
                 body_cn=body_cn,
                 cite_map=cite_map,
+                bib_result=bib_result,
+                cite_superscript=cite_superscript,
                 xref_map=xref_map,
                 footnotes=footnotes,
                 fn_order=fn_order,
@@ -1266,11 +1290,15 @@ def build_docx(
     assert theme is not None
 
     style_mode = str(spec.get("template", "cn-paper")).lower()
-    is_cn_thesis = style_mode == "cn-thesis"
-    is_cn_academic = style_mode in ("cn-paper", "cn-thesis")
-    body_cn = "SimSun" if is_cn_academic else "Microsoft YaHei"
-    heading_cn = "SimHei" if is_cn_academic else "Microsoft YaHei"
-    body_en = "Times New Roman" if is_cn_academic else "Segoe UI"
+    is_cn_thesis = thesis_presets.is_thesis_template(style_mode)
+    is_cn_academic = style_mode == "cn-paper" or is_cn_thesis
+    tmeta = thesis_presets.resolve_thesis_meta(spec, style_mode)
+    formal_thesis = bool(is_cn_thesis and tmeta["formal_thesis_mode"])
+    chapter_numbering = bool(tmeta["chapter_numbering"]) if (is_cn_thesis or spec.get("chapter_numbering")) else False
+    num_sep = str(tmeta.get("number_sep") or "-")
+    body_cn = tmeta["body_font_cn"] if formal_thesis else ("SimSun" if is_cn_academic else "Microsoft YaHei")
+    heading_cn = tmeta["heading_font_cn"] if formal_thesis else ("SimHei" if is_cn_academic else "Microsoft YaHei")
+    body_en = tmeta["body_font_en"] if formal_thesis else ("Times New Roman" if is_cn_academic else "Segoe UI")
     ink_rgb = RGBColor(*_rgb_tuple(theme["ink"]))
     accent_rgb = RGBColor(*_rgb_tuple(theme["accent"]))
     muted_rgb = RGBColor(*_rgb_tuple(theme["semantic"]["text_secondary"]))
@@ -1283,10 +1311,17 @@ def build_docx(
         else:
             target_sec.page_width = Cm(21.0)
             target_sec.page_height = Cm(29.7)
-        target_sec.top_margin = Cm(2.54)
-        target_sec.bottom_margin = Cm(2.54)
-        target_sec.left_margin = Cm(2.8)
-        target_sec.right_margin = Cm(2.8)
+        if formal_thesis:
+            m_cm = tmeta["margins_cm"]
+            target_sec.top_margin = Cm(float(m_cm["top"]))
+            target_sec.bottom_margin = Cm(float(m_cm["bottom"]))
+            target_sec.left_margin = Cm(float(m_cm["left"]))
+            target_sec.right_margin = Cm(float(m_cm["right"]))
+        else:
+            target_sec.top_margin = Cm(2.54)
+            target_sec.bottom_margin = Cm(2.54)
+            target_sec.left_margin = Cm(2.8)
+            target_sec.right_margin = Cm(2.8)
 
     def _apply_body_header_footer(target_sec, header_text: str) -> None:
         if header_text:
@@ -1313,7 +1348,7 @@ def build_docx(
         fr3.font.color.rgb = muted_rgb
         _bind_east_asia_font(fr3, body_en, body_cn)
 
-    header_text = spec.get("running_header") or spec.get("title", "")
+    header_text = spec.get("running_header") or (tmeta.get("header_text") if formal_thesis else "") or spec.get("title", "")
     using_template = template_docx is not None and template_docx.is_file()
     tpl_profile: dict[str, Any] | None = inspect_template_docx(template_docx) if using_template else None
     doc = Document(str(template_docx)) if using_template else Document()
@@ -1334,9 +1369,9 @@ def build_docx(
 
         normal = doc.styles["Normal"]
         normal.font.name = body_en
-        normal.font.size = Pt(10.5 if is_cn_academic else 11)
+        normal.font.size = Pt(float(tmeta["body_size_pt"]) if formal_thesis else (10.5 if is_cn_academic else 11))
         normal.font.color.rgb = ink_rgb
-        normal.paragraph_format.line_spacing = 1.5
+        normal.paragraph_format.line_spacing = float(tmeta["line_spacing"]) if formal_thesis else 1.5
         normal.paragraph_format.space_after = Pt(4)
         _bind_east_asia_font(normal, body_en, body_cn)
 
@@ -1369,46 +1404,206 @@ def build_docx(
                 return doc.add_paragraph(text, style=mapped)
         return doc.add_heading(text, level=lvl)
 
-    # 标题、作者、单位、日期（cn-thesis 独立封面页）
-    title_p = doc.add_paragraph()
-    title_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    title_p.paragraph_format.space_before = Pt(72 if is_cn_thesis else 6)
-    title_p.paragraph_format.space_after = Pt(14 if is_cn_thesis else 8)
-    tr = title_p.add_run(spec.get("title", "未命名论文"))
-    tr.bold = True
-    tr.font.size = Pt(22 if is_cn_thesis else 18)
-    tr.font.color.rgb = ink_rgb
-    _bind_east_asia_font(tr, body_en, heading_cn)
+    # 标题、作者、单位、日期（formal_thesis 正式高校封面页 / 通用 cn-thesis / 期刊论文标题区）
+    if formal_thesis:
+        from docx.enum.table import WD_TABLE_ALIGNMENT
 
-    if spec.get("subtitle"):
-        sp = doc.add_paragraph()
-        sp.alignment = WD_ALIGN_PARAGRAPH.CENTER
-        sp.paragraph_format.space_after = Pt(18 if is_cn_thesis else 8)
-        sr = sp.add_run(spec["subtitle"])
-        sr.font.size = Pt(14 if is_cn_thesis else 12)
-        sr.font.color.rgb = muted_rgb
-        _bind_east_asia_font(sr, body_en, body_cn)
+        if tmeta.get("classification") or tmeta.get("udc"):
+            cls_p = doc.add_paragraph()
+            cls_p.alignment = WD_ALIGN_PARAGRAPH.LEFT
+            cls_p.paragraph_format.space_after = Pt(18)
+            cls_bits = []
+            if tmeta.get("classification"):
+                cls_bits.append(f"中图分类号：{tmeta['classification']}")
+            if tmeta.get("udc"):
+                cls_bits.append(f"UDC：{tmeta['udc']}")
+            cr_top = cls_p.add_run("    ".join(cls_bits))
+            cr_top.font.size = Pt(10)
+            cr_top.font.color.rgb = muted_rgb
+            _bind_east_asia_font(cr_top, body_en, body_cn)
 
-    authors = spec.get("authors")
-    if authors:
-        ap = doc.add_paragraph()
-        ap.alignment = WD_ALIGN_PARAGRAPH.CENTER
-        ap.paragraph_format.space_before = Pt(36 if is_cn_thesis else 0)
-        ap.paragraph_format.space_after = Pt(8 if is_cn_thesis else 4)
-        text = "，".join(authors) if isinstance(authors, list) else str(authors)
-        ar = ap.add_run(text)
-        ar.font.size = Pt(12 if is_cn_thesis else 11)
-        _bind_east_asia_font(ar, body_en, body_cn)
+        if tmeta.get("university"):
+            up = doc.add_paragraph()
+            up.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            up.paragraph_format.space_before = Pt(28)
+            up.paragraph_format.space_after = Pt(8)
+            ur = up.add_run(str(tmeta["university"]))
+            ur.bold = True
+            ur.font.size = Pt(24)
+            ur.font.color.rgb = accent_rgb
+            _bind_east_asia_font(ur, body_en, heading_cn)
 
-    if spec.get("affiliation") or spec.get("date"):
-        mp = doc.add_paragraph()
-        mp.alignment = WD_ALIGN_PARAGRAPH.CENTER
-        mp.paragraph_format.space_after = Pt(12)
-        meta_text = " · ".join(x for x in (spec.get("affiliation"), spec.get("date")) if x)
-        mr = mp.add_run(meta_text)
-        mr.font.size = Pt(10.5 if is_cn_thesis else 9.5)
-        mr.font.color.rgb = muted_rgb
-        _bind_east_asia_font(mr, body_en, body_cn)
+        if tmeta.get("degree"):
+            dp = doc.add_paragraph()
+            dp.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            dp.paragraph_format.space_after = Pt(32)
+            dr = dp.add_run(str(tmeta["degree"]))
+            dr.bold = True
+            dr.font.size = Pt(16)
+            dr.font.color.rgb = ink_rgb
+            _bind_east_asia_font(dr, body_en, heading_cn)
+
+        title_p = doc.add_paragraph()
+        title_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        title_p.paragraph_format.space_before = Pt(12)
+        title_p.paragraph_format.space_after = Pt(10)
+        tr = title_p.add_run(spec.get("title", "未命名论文"))
+        tr.bold = True
+        tr.font.size = Pt(22)
+        tr.font.color.rgb = ink_rgb
+        _bind_east_asia_font(tr, body_en, heading_cn)
+
+        if tmeta.get("title_en"):
+            te_p = doc.add_paragraph()
+            te_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            te_p.paragraph_format.space_after = Pt(18)
+            ter = te_p.add_run(str(tmeta["title_en"]))
+            ter.bold = bool(tmeta.get("bilingual_cover"))
+            ter.font.size = Pt(14)
+            ter.font.color.rgb = ink_rgb if tmeta.get("bilingual_cover") else muted_rgb
+            _bind_east_asia_font(ter, body_en, body_cn)
+        elif spec.get("subtitle"):
+            sp = doc.add_paragraph()
+            sp.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            sp.paragraph_format.space_after = Pt(18)
+            sr = sp.add_run(spec["subtitle"])
+            sr.font.size = Pt(14)
+            sr.font.color.rgb = muted_rgb
+            _bind_east_asia_font(sr, body_en, body_cn)
+
+        authors_raw = spec.get("authors")
+        authors_str = "、".join(authors_raw) if isinstance(authors_raw, list) else str(authors_raw or "")
+        school_val = str(tmeta.get("school") or tmeta.get("department") or spec.get("affiliation") or "").strip()
+        cover_rows: list[tuple[str, str]] = []
+        if authors_str:
+            cover_rows.append(("作　　者：", authors_str))
+        if tmeta.get("student_id"):
+            cover_rows.append(("学　　号：", str(tmeta["student_id"])))
+        if school_val:
+            cover_rows.append(("学　　院：", school_val))
+        if tmeta.get("major"):
+            cover_rows.append(("专　　业：", str(tmeta["major"])))
+        if tmeta.get("advisor"):
+            cover_rows.append(("指导教师：", str(tmeta["advisor"])))
+        if tmeta.get("co_advisor"):
+            cover_rows.append(("合作导师：", str(tmeta["co_advisor"])))
+        if tmeta.get("date") or spec.get("date"):
+            cover_rows.append(("完成日期：", str(tmeta.get("date") or spec.get("date"))))
+
+        if cover_rows:
+            spacer = doc.add_paragraph()
+            spacer.paragraph_format.space_before = Pt(36)
+            mtbl = doc.add_table(rows=len(cover_rows), cols=2)
+            mtbl.alignment = WD_TABLE_ALIGNMENT.CENTER
+            mtbl.autofit = False
+            underline_bdr = {"val": "single", "sz": 6, "color": _hex6(theme["ink"])}
+            for r_i, (lbl_txt, val_txt) in enumerate(cover_rows):
+                c0 = mtbl.cell(r_i, 0)
+                c1 = mtbl.cell(r_i, 1)
+                c0.width = Cm(3.4)
+                c1.width = Cm(7.6)
+                _set_cell_borders(c0)
+                _set_cell_borders(c1, bottom=underline_bdr)
+                _set_cell_margins(c0, top=70, bottom=70, left=60, right=60)
+                _set_cell_margins(c1, top=70, bottom=70, left=80, right=80)
+                p0 = c0.paragraphs[0]
+                p0.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+                p0.paragraph_format.space_after = Pt(0)
+                r0 = p0.add_run(lbl_txt)
+                r0.bold = True
+                r0.font.size = Pt(12)
+                _bind_east_asia_font(r0, body_en, heading_cn)
+                p1 = c1.paragraphs[0]
+                p1.alignment = WD_ALIGN_PARAGRAPH.CENTER
+                p1.paragraph_format.space_after = Pt(0)
+                r1 = p1.add_run(val_txt)
+                r1.font.size = Pt(12)
+                _bind_east_asia_font(r1, body_en, body_cn)
+
+        if tmeta.get("declaration_enabled"):
+            doc.add_page_break()
+            dh1 = doc.add_paragraph()
+            dh1.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            dh1.paragraph_format.space_before = Pt(18)
+            dh1.paragraph_format.space_after = Pt(12)
+            dr1 = dh1.add_run("独创性声明")
+            dr1.bold = True
+            dr1.font.size = Pt(15)
+            _bind_east_asia_font(dr1, body_en, heading_cn)
+
+            dp1 = _add_body_paragraph(str(tmeta["declaration_text"]))
+            dp1.paragraph_format.first_line_indent = Pt(24)
+            for rr in dp1.runs:
+                _bind_east_asia_font(rr, body_en, body_cn)
+
+            sig1 = doc.add_paragraph()
+            sig1.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+            sig1.paragraph_format.space_before = Pt(18)
+            sig1.paragraph_format.space_after = Pt(28)
+            sr1 = sig1.add_run("学位论文作者签名：______________　　日期：____年__月__日")
+            sr1.font.size = Pt(11)
+            _bind_east_asia_font(sr1, body_en, body_cn)
+
+            dh2 = doc.add_paragraph()
+            dh2.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            dh2.paragraph_format.space_before = Pt(12)
+            dh2.paragraph_format.space_after = Pt(12)
+            dr2 = dh2.add_run("学位论文版权使用授权书")
+            dr2.bold = True
+            dr2.font.size = Pt(15)
+            _bind_east_asia_font(dr2, body_en, heading_cn)
+
+            dp2 = _add_body_paragraph(str(tmeta["copyright_text"]))
+            dp2.paragraph_format.first_line_indent = Pt(24)
+            for rr in dp2.runs:
+                _bind_east_asia_font(rr, body_en, body_cn)
+
+            sig2 = doc.add_paragraph()
+            sig2.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+            sig2.paragraph_format.space_before = Pt(18)
+            sr2 = sig2.add_run("作者签名：____________　导师签名：____________　日期：____年__月__日")
+            sr2.font.size = Pt(11)
+            _bind_east_asia_font(sr2, body_en, body_cn)
+    else:
+        title_p = doc.add_paragraph()
+        title_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        title_p.paragraph_format.space_before = Pt(72 if is_cn_thesis else 6)
+        title_p.paragraph_format.space_after = Pt(14 if is_cn_thesis else 8)
+        tr = title_p.add_run(spec.get("title", "未命名论文"))
+        tr.bold = True
+        tr.font.size = Pt(22 if is_cn_thesis else 18)
+        tr.font.color.rgb = ink_rgb
+        _bind_east_asia_font(tr, body_en, heading_cn)
+
+        if spec.get("subtitle"):
+            sp = doc.add_paragraph()
+            sp.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            sp.paragraph_format.space_after = Pt(18 if is_cn_thesis else 8)
+            sr = sp.add_run(spec["subtitle"])
+            sr.font.size = Pt(14 if is_cn_thesis else 12)
+            sr.font.color.rgb = muted_rgb
+            _bind_east_asia_font(sr, body_en, body_cn)
+
+        authors = spec.get("authors")
+        if authors:
+            ap = doc.add_paragraph()
+            ap.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            ap.paragraph_format.space_before = Pt(36 if is_cn_thesis else 0)
+            ap.paragraph_format.space_after = Pt(8 if is_cn_thesis else 4)
+            text = "，".join(authors) if isinstance(authors, list) else str(authors)
+            ar = ap.add_run(text)
+            ar.font.size = Pt(12 if is_cn_thesis else 11)
+            _bind_east_asia_font(ar, body_en, body_cn)
+
+        if spec.get("affiliation") or spec.get("date"):
+            mp = doc.add_paragraph()
+            mp.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            mp.paragraph_format.space_after = Pt(12)
+            meta_text = " · ".join(x for x in (spec.get("affiliation"), spec.get("date")) if x)
+            mr = mp.add_run(meta_text)
+            mr.font.size = Pt(10.5 if is_cn_thesis else 9.5)
+            mr.font.color.rgb = muted_rgb
+            _bind_east_asia_font(mr, body_en, body_cn)
 
     if is_cn_thesis:
         # 前置节：大写罗马页码，输出中英文摘要与目录
@@ -1423,15 +1618,23 @@ def build_docx(
         ffp.alignment = WD_ALIGN_PARAGRAPH.CENTER
         _add_field(ffp, "PAGE", font_size_pt=9)
 
-    # 预扫描章节树构建交叉引用映射 xref_map、文献引用映射 cite_map 与脚注表（提前至摘要渲染前以支持摘要行内引用与公式）
+    # 预扫描章节树构建交叉引用映射 xref_map、文献引用映射 cite_map / bib_result 与脚注表
     xref_map: dict[str, str] = {}
+    _pre_ch = 0
     _pre_fig = 0
     _pre_tbl = 0
     _pre_eq = 0
     _pre_callout: dict[str, int] = {"theorem": 0, "lemma": 0, "algorithm": 0, "note": 0}
 
-    def _prescan_xrefs(sec_obj: dict[str, Any]) -> None:
-        nonlocal _pre_fig, _pre_tbl, _pre_eq
+    def _prescan_xrefs(sec_obj: dict[str, Any], level: int = 1) -> None:
+        nonlocal _pre_ch, _pre_fig, _pre_tbl, _pre_eq
+        if level == 1 and chapter_numbering:
+            _pre_ch += 1
+            _pre_fig = 0
+            _pre_tbl = 0
+            _pre_eq = 0
+            for ck in _pre_callout:
+                _pre_callout[ck] = 0
         for co in sec_obj.get("callouts", []):
             if isinstance(co, dict):
                 ckind = str(co.get("kind", "note")).strip().lower()
@@ -1442,41 +1645,80 @@ def build_docx(
                     lbl = str(co["label"]).strip()
                     pref = lbl.split(":", 1)[0].lower() if ":" in lbl else ""
                     cn_lbl = _XREF_PREFIX_CN.get(pref, _CALLOUT_CN_NAMES.get(ckind, "说明"))
-                    xref_map[lbl] = f"{cn_lbl} {_pre_callout[ckind]}"
+                    num_str = f"{_pre_ch}{num_sep}{_pre_callout[ckind]}" if chapter_numbering else str(_pre_callout[ckind])
+                    xref_map[lbl] = f"{cn_lbl} {num_str}"
         for eq in sec_obj.get("equations", []):
             _pre_eq += 1
             if isinstance(eq, dict):
-                num = str(eq.get("number", str(_pre_eq))).strip().strip("()")
+                if chapter_numbering:
+                    num = f"{_pre_ch}{num_sep}{_pre_eq}"
+                else:
+                    num = str(eq.get("number", str(_pre_eq))).strip().strip("()")
                 if eq.get("label"):
                     xref_map[str(eq["label"]).strip()] = f"式 ({num})"
         for tbl in sec_obj.get("tables", []):
             _pre_tbl += 1
             if isinstance(tbl, dict) and tbl.get("label"):
-                xref_map[str(tbl["label"]).strip()] = f"表 {_pre_tbl}"
+                xref_map[str(tbl["label"]).strip()] = thesis_presets.format_numbered_label(
+                    "tab", _pre_ch, _pre_tbl, chapter_numbering=chapter_numbering, sep=num_sep
+                )
         for fig in sec_obj.get("figures", []):
             _pre_fig += 1
             if isinstance(fig, dict):
+                fig_lbl_disp = thesis_presets.format_numbered_label(
+                    "fig", _pre_ch, _pre_fig, chapter_numbering=chapter_numbering, sep=num_sep
+                )
                 if fig.get("label"):
-                    xref_map[str(fig["label"]).strip()] = f"图 {_pre_fig}"
+                    xref_map[str(fig["label"]).strip()] = fig_lbl_disp
                 for j, sf in enumerate(fig.get("subfigures") or []):
                     if isinstance(sf, dict) and sf.get("label"):
-                        xref_map[str(sf["label"]).strip()] = f"图 {_pre_fig}({chr(97 + j)})"
+                        xref_map[str(sf["label"]).strip()] = f"{fig_lbl_disp}({chr(97 + j)})"
         for sub in sec_obj.get("subsections", []):
             if isinstance(sub, dict):
-                _prescan_xrefs(sub)
+                _prescan_xrefs(sub, level + 1)
 
     for _sec in spec.get("sections", []):
         if isinstance(_sec, dict):
-            _prescan_xrefs(_sec)
+            _prescan_xrefs(_sec, level=1)
 
     footnotes_map: dict[str, str] = {
         str(k).strip(): str(v) for k, v in (spec.get("footnotes") or {}).items()
     }
     fn_order: list[str] = []
+
+    refs_raw = spec.get("references", [])
+    raw_bib_style = str(spec.get("bib_style") or (tmeta["bib_style"] if formal_thesis else "")).strip().lower()
+    _structured_bib_keys = (
+        "entry_type", "type", "ref_type", "journal", "booktitle", "publisher",
+        "address", "school", "institution", "volume", "number", "pages",
+        "doi", "url", "urldate", "eprint", "patent_no", "standard_no",
+    )
+    has_structured_refs = any(
+        isinstance(r, dict) and any(r.get(k) for k in _structured_bib_keys)
+        for r in refs_raw
+    )
+    use_gbt7714 = (
+        raw_bib_style.startswith("gbt7714")
+        or raw_bib_style in ("numeric", "author-year")
+        or formal_thesis
+        or (is_cn_academic and has_structured_refs)
+    )
+    gbt_mode = "author-year" if "author-year" in raw_bib_style else "numeric"
+    cite_superscript = bool(tmeta["cite_superscript"]) if (formal_thesis or "cite_superscript" in spec) else False
+    if gbt_mode == "author-year":
+        cite_superscript = False
+
+    bib_result: dict[str, Any] | None = (
+        gbt7714.format_bibliography(refs_raw, style=gbt_mode) if (use_gbt7714 and refs_raw) else None
+    )
     cite_map: dict[str, int] = {}
-    for _c_idx, _ref in enumerate(spec.get("references", []), start=1):
-        if isinstance(_ref, dict) and _ref.get("key"):
-            cite_map[str(_ref["key"]).strip()] = _c_idx
+    if bib_result:
+        for _k, _item in bib_result["key_map"].items():
+            cite_map[_k] = int(_item["index"])
+    else:
+        for _c_idx, _ref in enumerate(refs_raw, start=1):
+            if isinstance(_ref, dict) and _ref.get("key"):
+                cite_map[str(_ref["key"]).strip()] = _c_idx
 
     # 中文摘要与关键词
     if spec.get("abstract"):
@@ -1494,6 +1736,8 @@ def build_docx(
             body_en=body_en,
             body_cn=body_cn,
             cite_map=cite_map,
+            bib_result=bib_result,
+            cite_superscript=cite_superscript,
             xref_map=xref_map,
             footnotes=footnotes_map,
             fn_order=fn_order,
@@ -1528,6 +1772,8 @@ def build_docx(
             body_en=body_en,
             body_cn=body_cn,
             cite_map=cite_map,
+            bib_result=bib_result,
+            cite_superscript=cite_superscript,
             xref_map=xref_map,
             footnotes=footnotes_map,
             fn_order=fn_order,
@@ -1584,26 +1830,61 @@ def build_docx(
         cols_el.set(qn("w:num"), "2")
         cols_el.set(qn("w:space"), "420")
 
+    chapter_idx = 0
     fig_count = 0
     tbl_count = 0
     eq_count = 0
+    total_fig_count = 0
+    total_tbl_count = 0
+    total_eq_count = 0
     callout_counts: dict[str, int] = {"theorem": 0, "lemma": 0, "algorithm": 0, "note": 0}
     root_dir = base_dir or out_path.parent
 
+    def _prefix_caption(raw_cap: str, label: str) -> str:
+        c = str(raw_cap or "").strip()
+        if not c:
+            return label
+        if not chapter_numbering:
+            return c
+        if re.match(r"^(?:图|表)\s*\d+[\-.]\d+", c):
+            return c
+        stripped = re.sub(r"^(?:图|表)\s*\d+\s*", "", c).strip()
+        return f"{label} {stripped}" if stripped else label
+
     def _render_section(sec_obj: dict[str, Any], level: int = 1) -> None:
-        nonlocal fig_count, tbl_count, eq_count
+        nonlocal chapter_idx, fig_count, tbl_count, eq_count, total_fig_count, total_tbl_count, total_eq_count
+        if level == 1:
+            chapter_idx += 1
+            if chapter_numbering:
+                fig_count = 0
+                tbl_count = 0
+                eq_count = 0
+                for ck in callout_counts:
+                    callout_counts[ck] = 0
         if sec_obj.get("heading"):
-            _add_styled_heading(sec_obj["heading"], level=min(3, level))
+            h_text = (
+                thesis_presets.format_chapter_heading(chapter_idx, sec_obj["heading"], tmeta["chapter_style"])
+                if (formal_thesis and level == 1)
+                else sec_obj["heading"]
+            )
+            hp = _add_styled_heading(h_text, level=min(3, level))
+            if formal_thesis and level == 1:
+                if tmeta.get("chapter_align") == "center":
+                    hp.alignment = WD_ALIGN_PARAGRAPH.CENTER
+                if tmeta.get("chapter_page_break") and chapter_idx > 1:
+                    hp.paragraph_format.page_break_before = True
         for para_text in sec_obj.get("paragraphs", []):
             p = _add_body_paragraph()
             if is_cn_academic:
-                p.paragraph_format.first_line_indent = Pt(21)
+                p.paragraph_format.first_line_indent = Pt(24 if formal_thesis else 21)
             _append_rich_runs(
                 p,
                 str(para_text),
                 body_en=body_en,
                 body_cn=body_cn,
                 cite_map=cite_map,
+                bib_result=bib_result,
+                cite_superscript=cite_superscript,
                 xref_map=xref_map,
                 footnotes=footnotes_map,
                 fn_order=fn_order,
@@ -1616,6 +1897,8 @@ def build_docx(
                 body_en=body_en,
                 body_cn=body_cn,
                 cite_map=cite_map,
+                bib_result=bib_result,
+                cite_superscript=cite_superscript,
                 xref_map=xref_map,
                 footnotes=footnotes_map,
                 fn_order=fn_order,
@@ -1628,6 +1911,8 @@ def build_docx(
                 body_en=body_en,
                 body_cn=body_cn,
                 cite_map=cite_map,
+                bib_result=bib_result,
+                cite_superscript=cite_superscript,
                 xref_map=xref_map,
                 footnotes=footnotes_map,
                 fn_order=fn_order,
@@ -1639,12 +1924,13 @@ def build_docx(
             if ckind not in callout_counts:
                 ckind = "note"
             callout_counts[ckind] += 1
+            co_num: int | str = f"{chapter_idx}{num_sep}{callout_counts[ckind]}" if chapter_numbering else callout_counts[ckind]
             _add_callout_box(
                 doc,
                 ckind,
                 str(co.get("title") or ""),
                 str(co.get("body") or ""),
-                number=callout_counts[ckind],
+                number=co_num,
                 accent_hex=theme["accent"],
                 bg_hex=theme["accent_scale"]["50"],
                 ink_hex=theme["ink"],
@@ -1652,6 +1938,8 @@ def build_docx(
                 body_cn=body_cn,
                 heading_cn=heading_cn,
                 cite_map=cite_map,
+                bib_result=bib_result,
+                cite_superscript=cite_superscript,
                 xref_map=xref_map,
                 footnotes=footnotes_map,
                 fn_order=fn_order,
@@ -1674,16 +1962,24 @@ def build_docx(
             )
         for eq in sec_obj.get("equations", []):
             eq_count += 1
+            total_eq_count += 1
             expr = eq["expr"] if isinstance(eq, dict) else str(eq)
-            num = eq.get("number", str(eq_count)) if isinstance(eq, dict) else str(eq_count)
+            if chapter_numbering:
+                num = f"{chapter_idx}{num_sep}{eq_count}"
+            else:
+                num = eq.get("number", str(eq_count)) if isinstance(eq, dict) else str(eq_count)
             _add_equation_block(doc, expr, num, body_en=body_en)
         for tbl in sec_obj.get("tables", []):
             tbl_count += 1
+            total_tbl_count += 1
+            tbl_lbl = thesis_presets.format_numbered_label(
+                "tab", chapter_idx, tbl_count, chapter_numbering=chapter_numbering, sep=num_sep
+            )
             _add_booktabs_table(
                 doc,
                 tbl.get("headers", []),
                 tbl.get("rows", []),
-                caption=tbl.get("caption") or f"表 {tbl_count}",
+                caption=_prefix_caption(tbl.get("caption", ""), tbl_lbl),
                 accent_hex=theme["accent"],
                 ink_hex=theme["ink"],
                 body_cn=body_cn,
@@ -1702,12 +1998,16 @@ def build_docx(
                 if not valid_subfigs:
                     continue
                 fig_count += 1
+                total_fig_count += 1
+                fig_lbl = thesis_presets.format_numbered_label(
+                    "fig", chapter_idx, fig_count, chapter_numbering=chapter_numbering, sep=num_sep
+                )
                 ncols = int(fig.get("ncols", min(2, len(valid_subfigs))))
                 default_sf_w = 3.0 if is_two_col else 5.8
                 _add_subfigures_block(
                     doc,
                     valid_subfigs,
-                    caption=fig.get("caption") or f"图 {fig_count}",
+                    caption=_prefix_caption(fig.get("caption", ""), fig_lbl),
                     root_dir=root_dir,
                     ncols=ncols,
                     total_width_in=float(fig.get("width_in", default_sf_w)),
@@ -1720,6 +2020,10 @@ def build_docx(
                 if not raw_path:
                     continue
                 fig_count += 1
+                total_fig_count += 1
+                fig_lbl = thesis_presets.format_numbered_label(
+                    "fig", chapter_idx, fig_count, chapter_numbering=chapter_numbering, sep=num_sep
+                )
                 img_path = Path(raw_path)
                 if not img_path.is_absolute():
                     img_path = (root_dir / img_path).resolve()
@@ -1736,7 +2040,7 @@ def build_docx(
                 cap_p = doc.add_paragraph()
                 cap_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
                 cap_p.paragraph_format.space_after = Pt(8)
-                cr = cap_p.add_run(fig.get("caption") or f"图 {fig_count}")
+                cr = cap_p.add_run(_prefix_caption(fig.get("caption", ""), fig_lbl))
                 cr.font.size = Pt(9.5)
                 cr.font.color.rgb = muted_rgb
                 _bind_east_asia_font(cr, body_en, body_cn)
@@ -1763,6 +2067,8 @@ def build_docx(
                 body_en=body_en,
                 body_cn=body_cn,
                 cite_map=cite_map,
+                bib_result=bib_result,
+                cite_superscript=cite_superscript,
                 xref_map=xref_map,
             )
             for run in fp_fn.runs:
@@ -1771,38 +2077,67 @@ def build_docx(
 
     refs = spec.get("references", [])
     if refs:
-        _add_styled_heading("参考文献", level=1)
-        for idx, ref_text in enumerate(refs, start=1):
-            rp = doc.add_paragraph()
-            rp.paragraph_format.left_indent = Cm(0.75)
-            rp.paragraph_format.first_line_indent = Cm(-0.75)
-            rp.paragraph_format.line_spacing = 1.25
-            rp.paragraph_format.space_after = Pt(3)
-            if isinstance(ref_text, dict):
-                ref_parts: list[str] = []
-                r_author = str(ref_text.get("author") or "").strip().rstrip(".")
-                r_title = str(ref_text.get("title") or "").strip().rstrip(".")
-                r_venue = str(
-                    ref_text.get("booktitle") or ref_text.get("journal") or ref_text.get("publisher") or ""
-                ).strip().rstrip(".")
-                r_year = str(ref_text.get("year") or "").strip().rstrip(".")
-                if r_author:
-                    ref_parts.append(f"{r_author}.")
-                if r_title:
-                    ref_parts.append(f"{r_title}.")
-                if r_venue and r_year:
-                    ref_parts.append(f"{r_venue}, {r_year}.")
-                elif r_venue:
-                    ref_parts.append(f"{r_venue}.")
-                elif r_year:
-                    ref_parts.append(f"{r_year}.")
-                formatted = " ".join(ref_parts) if ref_parts else str(ref_text.get("key") or "")
-            else:
-                formatted = str(ref_text).strip()
-            prefix = "" if re.match(r"^\[\d+\]", formatted) else f"[{idx}] "
-            rr = rp.add_run(f"{prefix}{formatted}")
-            rr.font.size = Pt(9.5)
-            _bind_east_asia_font(rr, body_en, body_cn)
+        ref_h = _add_styled_heading("参考文献", level=1)
+        if formal_thesis:
+            ref_h.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            ref_h.paragraph_format.page_break_before = True
+        if bib_result:
+            for it in bib_result["items"]:
+                rp = doc.add_paragraph()
+                rp.paragraph_format.left_indent = Cm(0.75)
+                rp.paragraph_format.first_line_indent = Cm(-0.75)
+                rp.paragraph_format.line_spacing = 1.25
+                rp.paragraph_format.space_after = Pt(3)
+                rr = rp.add_run(it["full_text"])
+                rr.font.size = Pt(9.5)
+                _bind_east_asia_font(rr, body_en, body_cn)
+        else:
+            for idx, ref_text in enumerate(refs, start=1):
+                rp = doc.add_paragraph()
+                rp.paragraph_format.left_indent = Cm(0.75)
+                rp.paragraph_format.first_line_indent = Cm(-0.75)
+                rp.paragraph_format.line_spacing = 1.25
+                rp.paragraph_format.space_after = Pt(3)
+                if isinstance(ref_text, dict):
+                    parts: list[str] = []
+                    auth_s = str(ref_text.get("author") or "").strip().rstrip(".")
+                    title_s = str(ref_text.get("title") or "").strip().rstrip(".")
+                    venue_s = str(ref_text.get("venue") or "").strip().rstrip(",.")
+                    year_s = str(ref_text.get("year") or "").strip().rstrip(".")
+                    if auth_s:
+                        parts.append(f"{auth_s}.")
+                    if title_s:
+                        parts.append(f"{title_s}.")
+                    tail_bits = [b for b in (venue_s, year_s) if b]
+                    if tail_bits:
+                        parts.append(", ".join(tail_bits) + ".")
+                    formatted = " ".join(parts).strip() or str(ref_text.get("text") or ref_text.get("key") or "")
+                else:
+                    formatted = str(ref_text).strip()
+                prefix = "" if re.match(r"^\[\d+\]", formatted) else f"[{idx}] "
+                rr = rp.add_run(f"{prefix}{formatted}")
+                rr.font.size = Pt(9.5)
+                _bind_east_asia_font(rr, body_en, body_cn)
+
+    ack_text = tmeta.get("acknowledgements")
+    if ack_text:
+        ack_h = _add_styled_heading("致谢", level=1)
+        if formal_thesis:
+            ack_h.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            ack_h.paragraph_format.page_break_before = True
+        for para_line in [ln.strip() for ln in str(ack_text).splitlines() if ln.strip()]:
+            ap_ack = _add_body_paragraph()
+            ap_ack.paragraph_format.first_line_indent = Pt(24 if formal_thesis else 21)
+            _append_rich_runs(
+                ap_ack,
+                para_line,
+                body_en=body_en,
+                body_cn=body_cn,
+                cite_map=cite_map,
+                bib_result=bib_result,
+                cite_superscript=cite_superscript,
+                xref_map=xref_map,
+            )
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     doc.save(out_path)
@@ -1814,9 +2149,9 @@ def build_docx(
         "template": style_mode,
         "used_template_docx": str(template_docx) if using_template else None,
         "template_profile": tpl_profile if using_template else None,
-        "tables": tbl_count,
-        "figures": fig_count,
-        "equations": eq_count,
+        "tables": total_tbl_count,
+        "figures": total_fig_count,
+        "equations": total_eq_count,
         "references": len(refs),
         "audit": audit,
     }

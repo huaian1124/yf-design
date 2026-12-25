@@ -1,4 +1,4 @@
-"""yf-design v4.0.0 全量并发与按依赖路由测试调度器。"""
+"""yf-design v4.1.0 全量并发与按依赖路由测试调度器。"""
 from __future__ import annotations
 
 import argparse
@@ -73,7 +73,7 @@ def main(argv: list[str] | None = None) -> int:
 
     main_py = sys.executable
     rt_py = _discover_runtime(args.runtime_python)
-    all_mods = ("playwright", "psd_tools", "cv2", "docx", "openpyxl", "pymupdf", "matplotlib")
+    all_mods = ("playwright", "psd_tools", "cv2", "docx", "openpyxl", "pymupdf", "matplotlib", "scipy")
     mods_main = _probe(main_py, all_mods)
     mods_rt = _probe(rt_py, all_mods) if rt_py else set()
 
@@ -106,6 +106,9 @@ def main(argv: list[str] | None = None) -> int:
         "test_v380_qr_v10_review_board.py": {"playwright", "cv2"},
         "test_v400_audit_fixes_docs.py": {"playwright", "docx", "openpyxl", "pymupdf", "matplotlib"},
         "test_v400_cli_showcase_hardening.py": {"playwright", "docx", "openpyxl", "pymupdf", "matplotlib", "cv2"},
+        "test_v410_thesis_gbt7714.py": {"docx", "pymupdf"},
+        "test_v410_stats_figures.py": {"matplotlib", "scipy"},
+        "test_v410_poster_studio.py": {"playwright", "psd_tools"},
     }
     split_targets = {
         "test_poster.py": [
@@ -130,14 +133,15 @@ def main(argv: list[str] | None = None) -> int:
             jobs.append((path.stem, [chosen, "-X", "utf8", "-B", "-m", "unittest", f"tests.{path.stem}"]))
 
     heavy_priority = {
-        "test_v400_cli_showcase_hardening": 0, "test_v400_audit_fixes_docs": 1,
-        "test_v200_aesthetics_and_2k": 2, "test_v380_roundtrip_blocks_crossrun": 3,
-        "test_v370_poster_factory_hygiene": 4, "test_v380_qr_v10_review_board": 5,
-        "test_v360_xref_footnotes_layout": 6, "test_v350_paper_pipeline": 7,
-        "test_v340_latex_viz_brand": 8, "test_pdf_and_latex": 9, "test_v340_doc_pdf": 10,
-        "test_v350_table_ui_doctor": 11, "test_poster.psd_clip": 12, "test_poster.batch": 13,
-        "test_poster.psd_core": 14, "test_poster.psd_preview": 15, "test_poster.json_cli": 16,
-        "test_image_to_psd": 17,
+        "test_v410_thesis_gbt7714": 0, "test_v410_poster_studio": 1, "test_v400_cli_showcase_hardening": 2,
+        "test_v400_audit_fixes_docs": 3, "test_v410_stats_figures": 4,
+        "test_v200_aesthetics_and_2k": 5, "test_v380_roundtrip_blocks_crossrun": 6,
+        "test_v370_poster_factory_hygiene": 7, "test_v380_qr_v10_review_board": 8,
+        "test_v360_xref_footnotes_layout": 9, "test_v350_paper_pipeline": 10,
+        "test_v340_latex_viz_brand": 11, "test_pdf_and_latex": 12, "test_v340_doc_pdf": 13,
+        "test_v350_table_ui_doctor": 14, "test_poster.psd_clip": 15, "test_poster.batch": 16,
+        "test_poster.psd_core": 17, "test_poster.psd_preview": 18, "test_poster.json_cli": 19,
+        "test_image_to_psd": 20,
     }
     if not args.serial:
         jobs.sort(key=lambda item: (heavy_priority.get(item[0], 50), item[0]))
