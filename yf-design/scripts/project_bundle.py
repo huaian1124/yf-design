@@ -1,8 +1,9 @@
-"""yf-design v4.8.0 声明式一键全栈交付编排器（零新增第三方依赖）。
+"""yf-design v5.7.0 声明式一键全栈交付编排器（11 阶段全栈编排 + 跨资产 OKLCH 品牌 DNA 审计，零新增第三方依赖）。
 
 支持从单个 `yf-project.json` 或 `yf-project.yaml` / `yf-project.yml` 声明式配置出发，
-按依赖顺序自动编排 figures → paper → audit → poster → graphical_abstract → brand → review，
-并输出结构化 `bundle_manifest.json` 与离线双模式交互式 `review.html`。
+按依赖顺序自动编排 figures → editorial_charts → paper → audit → poster → graphical_abstract →
+cards → ui_kit → brand → brand_collateral → review，
+并自动执行跨资产 OKLCH 品牌 DNA 一致性审计，输出 `bundle_manifest.json`、`audits/brand_dna_audit.json` 与离线双模式交互式 `review.html`。
 """
 from __future__ import annotations
 
@@ -22,24 +23,42 @@ CONFIG_FILENAMES: tuple[str, ...] = ("yf-project.json", "yf-project.yaml", "yf-p
 
 STAGE_ORDER: tuple[str, ...] = (
     "figures",
+    "editorial_charts",
     "paper",
     "audit",
     "poster",
     "graphical_abstract",
+    "cards",
+    "ui_kit",
     "brand",
+    "brand_collateral",
     "review",
 )
 
 STAGE_ALIASES: dict[str, str] = {
     "figures": "figures",
     "figure": "figures",
+    "editorial_charts": "editorial_charts",
+    "editorial-charts": "editorial_charts",
+    "editorial": "editorial_charts",
+    "charts": "editorial_charts",
+    "storyboard": "editorial_charts",
     "paper": "paper",
     "audit": "audit",
     "poster": "poster",
     "graphical_abstract": "graphical_abstract",
     "graphical-abstract": "graphical_abstract",
     "ga": "graphical_abstract",
+    "cards": "cards",
+    "social-cards": "cards",
+    "social_cards": "cards",
+    "ui_kit": "ui_kit",
+    "ui-kit": "ui_kit",
+    "ui": "ui_kit",
     "brand": "brand",
+    "brand_collateral": "brand_collateral",
+    "brand-collateral": "brand_collateral",
+    "collateral": "brand_collateral",
     "review": "review",
 }
 
@@ -663,6 +682,11 @@ def _stage_is_configured(stage: str, config: dict[str, Any]) -> bool:
         if not isinstance(fc, dict) or fc.get("enabled") is False:
             return False
         return bool(fc.get("charts") or fc.get("composites"))
+    if stage == "editorial_charts":
+        ec = config.get("editorial_charts")
+        if not isinstance(ec, dict) or ec.get("enabled") is False:
+            return False
+        return bool(ec.get("charts") or ec.get("data_files") or ec.get("storyboard"))
     if stage == "paper":
         pc = config.get("paper")
         return isinstance(pc, dict) and pc.get("enabled") is not False and bool(pc.get("markdown"))
@@ -683,9 +707,34 @@ def _stage_is_configured(stage: str, config: dict[str, Any]) -> bool:
         if not isinstance(gc, dict) or gc.get("enabled") is False:
             return False
         return bool(gc.get("spec") or gc.get("stages") or gc.get("title"))
+    if stage == "cards":
+        cc = config.get("cards")
+        if not isinstance(cc, dict) or cc.get("enabled") is False:
+            return False
+        return bool(cc.get("spec") or cc.get("slides"))
+    if stage == "ui_kit":
+        uc = config.get("ui_kit")
+        if not isinstance(uc, dict) or uc.get("enabled") is False:
+            return False
+        return bool(
+            uc.get("enabled") is True
+            or uc.get("tokens") is not False
+            or uc.get("react")
+            or uc.get("scaffold")
+            or uc.get("palette")
+            or uc.get("brand")
+            or uc.get("brand_name")
+        )
     if stage == "brand":
         bc = config.get("brand")
         return isinstance(bc, dict) and bc.get("enabled") is not False and bool(bc.get("name"))
+    if stage == "brand_collateral":
+        bcc = config.get("brand_collateral")
+        if not isinstance(bcc, dict) or bcc.get("enabled") is False:
+            return False
+        brand_cfg = config.get("brand") if isinstance(config.get("brand"), dict) else {}
+        proj_cfg = config.get("project") if isinstance(config.get("project"), dict) else {}
+        return bool(bcc.get("name") or brand_cfg.get("name") or proj_cfg.get("title") or config.get("title"))
     if stage == "review":
         rc = config.get("review")
         if rc is False:
@@ -791,6 +840,74 @@ def validate_bundle_config(config_path: Path) -> dict[str, Any]:
             if not p.is_file():
                 errors.append(f"graphical_abstract.spec 文件不存在：{ga_cfg['spec']}")
 
+    # 6. editorial_charts 校验
+    ed_cfg = config.get("editorial_charts")
+    if isinstance(ed_cfg, dict) and ed_cfg.get("enabled") is not False:
+        for idx, item in enumerate(ed_cfg.get("charts") or []):
+            if not isinstance(item, dict):
+                errors.append(f"editorial_charts.charts[{idx}] 必须为对象")
+                continue
+            spec_ref = item.get("spec")
+            if isinstance(spec_ref, str):
+                p = _resolve_rel(spec_ref, project_root)
+                if not p.is_file():
+                    errors.append(f"editorial_charts.charts[{idx}].spec 文件不存在：{spec_ref}")
+            elif not isinstance(spec_ref, dict):
+                errors.append(f"editorial_charts.charts[{idx}] 缺少有效 spec（文件路径或内联对象）")
+        for idx, item in enumerate(ed_cfg.get("data_files") or []):
+            if isinstance(item, str):
+                raw_data_ref = item
+            elif isinstance(item, dict):
+                raw_data_ref = item.get("path") or item.get("file") or item.get("data")
+            else:
+                errors.append(f"editorial_charts.data_files[{idx}] 必须为路径或对象")
+                continue
+            if not raw_data_ref:
+                errors.append(f"editorial_charts.data_files[{idx}] 缺少数据文件路径")
+            else:
+                p = _resolve_rel(str(raw_data_ref), project_root)
+                if not p.is_file():
+                    errors.append(f"editorial_charts.data_files[{idx}] 数据文件不存在：{raw_data_ref}")
+        sb_ref = ed_cfg.get("storyboard")
+        if isinstance(sb_ref, str):
+            p = _resolve_rel(sb_ref, project_root)
+            if not p.is_file():
+                errors.append(f"editorial_charts.storyboard 文件不存在：{sb_ref}")
+        elif isinstance(sb_ref, dict) and isinstance(sb_ref.get("spec"), str):
+            p = _resolve_rel(sb_ref["spec"], project_root)
+            if not p.is_file():
+                errors.append(f"editorial_charts.storyboard.spec 文件不存在：{sb_ref['spec']}")
+
+    # 7. cards 校验
+    cards_cfg = config.get("cards")
+    if isinstance(cards_cfg, dict) and cards_cfg.get("enabled") is not False:
+        if isinstance(cards_cfg.get("spec"), str):
+            p = _resolve_rel(cards_cfg["spec"], project_root)
+            if not p.is_file():
+                errors.append(f"cards.spec 文件不存在：{cards_cfg['spec']}")
+        for opt_key in ("theme", "reference_image"):
+            opt_val = cards_cfg.get(opt_key)
+            if isinstance(opt_val, str) and opt_val.strip():
+                p = _resolve_rel(opt_val, project_root)
+                if not p.is_file():
+                    errors.append(f"cards.{opt_key} 文件不存在：{opt_val}")
+
+    # 8. ui_kit 校验
+    ui_cfg = config.get("ui_kit")
+    if isinstance(ui_cfg, dict) and ui_cfg.get("enabled") is not False:
+        ref_img = ui_cfg.get("reference_image")
+        if isinstance(ref_img, str) and ref_img.strip():
+            p = _resolve_rel(ref_img, project_root)
+            if not p.is_file():
+                errors.append(f"ui_kit.reference_image 文件不存在：{ref_img}")
+
+    # 9. brand_collateral 校验
+    bc_cfg = config.get("brand_collateral")
+    if isinstance(bc_cfg, dict) and bc_cfg.get("enabled") is not False:
+        brand_fb = config.get("brand") if isinstance(config.get("brand"), dict) else {}
+        if not (bc_cfg.get("name") or brand_fb.get("name") or project_title):
+            errors.append("brand_collateral 缺少品牌名称（请配置 name 或 brand.name）")
+
     if not any(s != "review" for s in enabled_stages):
         warnings.append("配置中未启用任何内容生成阶段，仅启用了 review 看板阶段。")
 
@@ -823,8 +940,8 @@ def init_bundle_project(
 ) -> dict[str, Any]:
     """在 `target_dir` 创建可一键运行的声明式全栈示范工程脚手架。"""
     norm_mode = mode.strip().lower()
-    if norm_mode not in ("academic", "brand", "full"):
-        raise ValueError(f"未知脚手架模式 {mode!r}，可选：academic, brand, full")
+    if norm_mode not in ("academic", "brand", "full", "flagship"):
+        raise ValueError(f"未知脚手架模式 {mode!r}，可选：academic, brand, full, flagship")
 
     root = Path(target_dir).resolve()
     root.mkdir(parents=True, exist_ok=True)
@@ -1052,10 +1169,93 @@ $$
             "export_png": True,
         }
 
+    if norm_mode == "flagship":
+        import social_cards
+
+        flagship_pal = clean_palette if clean_palette in social_cards.ALL_PALETTES else "warm-editorial"
+        config["project"]["palette"] = flagship_pal
+
+        ed_dir = root / "editorial_charts"
+        ed_dir.mkdir(parents=True, exist_ok=True)
+        ed_chart_path = ed_dir / "kpi_growth.chart.json"
+        ed_chart_spec: dict[str, Any] = {
+            "type": "bar_ranked",
+            "title": "各业务线年度净留存与设计一致性表现",
+            "subtitle": "全栈 OKLCH 令牌统一驱动后，核心产品线留存显著高于 110% 标杆线",
+            "source": f"{clean_brand} 年度产品分析报告",
+            "unit": "%",
+            "labels": ["设计系统云平台", "数据叙事工作台", "社媒视觉工厂", "出版排版引擎"],
+            "values": [126.4, 118.2, 113.5, 108.9],
+            "reference_line": {"value": 110.0, "label": "行业标杆 110%"},
+        }
+        ed_chart_path.write_text(json.dumps(ed_chart_spec, ensure_ascii=False, indent=2), encoding="utf-8")
+        created_files.append(ed_chart_path)
+
+        cards_dir = root / "cards"
+        cards_dir.mkdir(parents=True, exist_ok=True)
+        cards_spec_path = cards_dir / "launch_cards.json"
+        social_cards.init_cards_spec(
+            cards_spec_path,
+            style="editorial-magazine",
+            fmt="xiaohongshu",
+            palette_name=flagship_pal,
+            title=clean_title,
+        )
+        created_files.append(cards_spec_path)
+
+        config["editorial_charts"] = {
+            "charts": [
+                {
+                    "spec": "editorial_charts/kpi_growth.chart.json",
+                    "out_name": "kpi_growth",
+                    "style": "editorial",
+                    "palette": flagship_pal,
+                    "formats": ["svg", "png", "html"],
+                    "scale": 2,
+                }
+            ]
+        }
+        config["cards"] = {
+            "spec": "cards/launch_cards.json",
+            "format": "xiaohongshu",
+            "style": "editorial-magazine",
+            "palette": flagship_pal,
+            "pdf": True,
+            "psd": False,
+        }
+        config["ui_kit"] = {
+            "palette": flagship_pal,
+            "brand_name": clean_brand,
+            "react": True,
+            "scaffold": "landing",
+        }
+        config["brand"] = {
+            "name": clean_brand,
+            "style": "golden-spiral",
+            "palette": flagship_pal,
+            "subtitle": "Full-Stack Visual Identity & Design System",
+            "tagline": f"以共享 OKLCH 感知色板构筑 {clean_brand} 全链路视觉秩序",
+            "website": "https://example.org/yf-design",
+            "contact": "hello@example.org",
+            "export_pdf": True,
+            "export_png": True,
+        }
+        config["brand_collateral"] = {
+            "enabled": True,
+            "style": "golden-spiral",
+            "palette": flagship_pal,
+            "person_name": clean_author,
+            "person_title": "首席设计师 · Principal Designer",
+            "include_icons": True,
+            "export_docx": True,
+            "export_pdf": True,
+        }
+
+    review_pal = config["project"]["palette"]
     config["review"] = {
         "enabled": True,
         "title": f"{clean_title} · 交付审阅看板",
-        "palette": clean_palette,
+        "palette": review_pal,
     }
 
     if as_yaml:
@@ -1083,6 +1283,136 @@ def _write_json(path: Path, payload: Any) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     return path
+
+
+_DNA_HEX_RE = re.compile(r"#([0-9a-fA-F]{6}|[0-9a-fA-F]{3})\b")
+_DNA_SKIP_DIRS: frozenset[str] = frozenset({
+    ".git",
+    "__pycache__",
+    "node_modules",
+    ".yf-design-runtime",
+    "audits",
+    "ui_audit",
+})
+
+
+def _norm_hex6(raw: str) -> str | None:
+    s = str(raw or "").strip().lstrip("#").upper()
+    if len(s) == 3 and all(c in "0123456789ABCDEF" for c in s):
+        return "".join(c * 2 for c in s)
+    if len(s) == 6 and all(c in "0123456789ABCDEF" for c in s):
+        return s
+    return None
+
+
+def audit_bundle_brand_dna(
+    out_dir: Path,
+    *,
+    palette_name: str = "warm-editorial",
+    expected_accent: str | None = None,
+) -> dict[str, Any]:
+    """跨资产 OKLCH 品牌 DNA 一致性审计：拦截禁止 Tailwind 色值并核对主题色家族覆盖率。"""
+    import os
+    import palette as palette_mod
+
+    root = Path(out_dir).resolve()
+    theme = palette_mod.resolve_theme(palette_name=palette_name) or palette_mod.build_poster_palette()
+    raw_accent = expected_accent or str(theme.get("accent") or "#B84A27")
+    norm_acc = _norm_hex6(raw_accent) or "B84A27"
+    accent_hex = f"#{norm_acc}"
+
+    tokens = palette_mod.build_semantic_tokens(accent_hex)
+    light_vars = palette_mod.build_mode_vars(tokens["light"], is_dark=False)
+    dark_vars = palette_mod.build_mode_vars(tokens["dark"], is_dark=True)
+
+    family_hexes: set[str] = {norm_acc}
+    for k in ("accent", "bg", "ink", "muted", "surface", "border", "secondary"):
+        v = theme.get(k)
+        if isinstance(v, str):
+            h = _norm_hex6(v)
+            if h:
+                family_hexes.add(h)
+    acc_scale = theme.get("accent_scale")
+    if isinstance(acc_scale, dict):
+        for v in acc_scale.values():
+            if isinstance(v, str):
+                h = _norm_hex6(v)
+                if h:
+                    family_hexes.add(h)
+    for mapping in (tokens.get("light") or {}, tokens.get("dark") or {}, light_vars, dark_vars):
+        if isinstance(mapping, dict):
+            for v in mapping.values():
+                if isinstance(v, str):
+                    h = _norm_hex6(v)
+                    if h:
+                        family_hexes.add(h)
+
+    scanned_files = 0
+    consistent_files = 0
+    warning_count = 0
+    tailwind_leaks: list[dict[str, Any]] = []
+    issues: list[str] = []
+
+    if root.is_dir():
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = sorted(
+                d for d in dirnames
+                if d not in _DNA_SKIP_DIRS and not d.lower().endswith("_ui_audit")
+            )
+            cur = Path(dirpath)
+            for fname in sorted(filenames):
+                low_name = fname.lower()
+                if low_name == "review.html" or "before" in low_name:
+                    continue
+                ext = Path(fname).suffix.lower()
+                if ext not in (".html", ".css", ".svg"):
+                    continue
+                fpath = cur / fname
+                try:
+                    text = fpath.read_text(encoding="utf-8", errors="ignore")
+                except Exception:
+                    continue
+
+                scanned_files += 1
+                rel_path = fpath.relative_to(root).as_posix()
+                found_hexes: set[str] = set()
+                for m in _DNA_HEX_RE.finditer(text):
+                    h = _norm_hex6(m.group(1))
+                    if h:
+                        found_hexes.add(h)
+
+                leaks = palette_mod.detect_tailwind_hexes(found_hexes)
+                if leaks:
+                    leak_tags = [f"#{h}" for h in leaks]
+                    tailwind_leaks.append({"file": rel_path, "hexes": leak_tags})
+                    issues.append(f"[ERROR] {rel_path}: 检测到禁止 Tailwind 默认色值 {', '.join(leak_tags)}")
+                    continue
+
+                uses_vars = ("--yf-" in text) or ("--brand-" in text)
+                uses_family = bool(found_hexes & family_hexes)
+                if uses_family or uses_vars or not found_hexes:
+                    consistent_files += 1
+                else:
+                    warning_count += 1
+                    issues.append(f"[WARN] {rel_path}: 未检测到当前 OKLCH 主题色家族（{palette_name}）或语义变量")
+
+    error_count = sum(len(item["hexes"]) for item in tailwind_leaks)
+    consistency_ratio = round(consistent_files / scanned_files, 4) if scanned_files > 0 else 1.0
+    consistency_score = int(round(consistency_ratio * 100))
+
+    return {
+        "ok": error_count == 0,
+        "palette": palette_name,
+        "expected_accent": accent_hex,
+        "scanned_files": scanned_files,
+        "consistent_files": consistent_files,
+        "consistency_ratio": consistency_ratio,
+        "consistency_score": consistency_score,
+        "error_count": error_count,
+        "warning_count": warning_count,
+        "tailwind_leaks": tailwind_leaks,
+        "issues": issues,
+    }
 
 
 def run_bundle(
@@ -1115,6 +1445,7 @@ def run_bundle(
     review_html_path: str | None = None
     produced_docx: Path | None = None
     produced_pdf: Path | None = None
+    brand_dna_audit: dict[str, Any] | None = None
     overall_ok = True
     aborted = False
 
@@ -1208,6 +1539,117 @@ def run_bundle(
                         artifacts[f"composite_{raw_out}_stats_tex"] = str(stats_tex)
 
                 artifacts["figures"] = fig_artifacts
+
+            elif stage == "editorial_charts":
+                import data_to_chart
+                import viz_editorial
+                import viz_storyboard
+
+                ed_cfg = config["editorial_charts"]
+                ed_dir = out_root / "editorial_charts"
+                ed_dir.mkdir(parents=True, exist_ok=True)
+                ed_artifacts: list[str] = []
+
+                for idx, item in enumerate(ed_cfg.get("charts") or []):
+                    spec_obj, _ = _load_spec_or_inline(item["spec"], project_root)
+                    raw_out = item.get("out_name")
+                    if not raw_out:
+                        if isinstance(item.get("spec"), str):
+                            raw_out = Path(item["spec"]).stem.replace(".chart", "")
+                        else:
+                            raw_out = f"editorial_chart_{idx + 1}"
+                    fmts = tuple(str(f).lower() for f in (item.get("formats") or ["svg", "png", "html"]))
+                    pal = str(item.get("palette") or spec_obj.get("palette") or default_palette)
+                    st = item.get("style") or spec_obj.get("style") or "editorial"
+                    res = viz_editorial.render_editorial_chart(
+                        spec_obj,
+                        ed_dir / str(raw_out),
+                        style=str(st),
+                        palette_name=pal,
+                        theme_mode=str(item.get("theme_mode") or spec_obj.get("theme_mode") or "light"),
+                        width=int(item.get("width") or 920),
+                        height=int(item["height"]) if item.get("height") else None,
+                        formats=fmts,
+                        scale=int(item.get("scale") or 2),
+                    )
+                    for fmt_k, out_p in (res.get("outputs") or {}).items():
+                        step_outputs.append(str(out_p))
+                        ed_artifacts.append(str(out_p))
+                        artifacts[f"editorial_chart_{raw_out}_{fmt_k}"] = str(out_p)
+
+                for idx, item in enumerate(ed_cfg.get("data_files") or []):
+                    entry = {"path": item} if isinstance(item, str) else dict(item)
+                    data_p = _resolve_rel(str(entry.get("path") or entry.get("file") or entry.get("data")), project_root)
+                    raw_out = str(entry.get("out_name") or data_p.stem)
+                    fmts = tuple(str(f).lower() for f in entry["formats"]) if entry.get("formats") else None
+                    pal = str(entry.get("palette") or default_palette)
+                    res = data_to_chart.chart_from_data(
+                        data_p,
+                        ed_dir / raw_out,
+                        mode=str(entry.get("mode") or "auto"),
+                        chart_type=str(entry.get("chart_type") or "auto"),
+                        style=str(entry.get("style") or "editorial"),
+                        palette_name=pal,
+                        theme_mode=str(entry.get("theme_mode") or "light"),
+                        x_col=entry.get("x_col"),
+                        y_cols=entry.get("y_cols"),
+                        group_col=entry.get("group_col"),
+                        sheet=entry.get("sheet"),
+                        title=str(entry.get("title") or ""),
+                        subtitle=str(entry.get("subtitle") or ""),
+                        source=str(entry.get("source") or ""),
+                        unit=str(entry.get("unit") or ""),
+                        formats=fmts,
+                        width=int(entry.get("width") or 920),
+                        scale=int(entry.get("scale") or 2),
+                        dpi=int(entry.get("dpi") or 300),
+                    )
+                    for fmt_k, out_p in (res.get("outputs") or {}).items():
+                        step_outputs.append(str(out_p))
+                        ed_artifacts.append(str(out_p))
+                        artifacts[f"data_chart_{raw_out}_{fmt_k}"] = str(out_p)
+
+                sb_cfg = ed_cfg.get("storyboard")
+                if sb_cfg:
+                    sb_fn = getattr(viz_storyboard, "build_storyboard", viz_storyboard.render_storyboard)
+                    if isinstance(sb_cfg, str):
+                        sb_spec, sb_base = _load_spec_or_inline(sb_cfg, project_root)
+                        sb_out_name = Path(sb_cfg).stem
+                        sb_opts: dict[str, Any] = {}
+                    else:
+                        sb_opts = dict(sb_cfg)
+                        if sb_opts.get("spec"):
+                            sb_spec, sb_base = _load_spec_or_inline(sb_opts["spec"], project_root)
+                            sb_out_name = str(
+                                sb_opts.get("out_name")
+                                or (Path(sb_opts["spec"]).stem if isinstance(sb_opts["spec"], str) else "storyboard")
+                            )
+                        else:
+                            sb_spec = {
+                                k: v
+                                for k, v in sb_opts.items()
+                                if k not in ("out_name", "formats", "scale")
+                            }
+                            sb_base = project_root
+                            sb_out_name = str(sb_opts.get("out_name") or "storyboard")
+                    sb_fmts = tuple(str(f).lower() for f in (sb_opts.get("formats") or ["html", "png", "pdf"]))
+                    sb_res = sb_fn(
+                        sb_spec,
+                        ed_dir / sb_out_name,
+                        layout=str(sb_opts.get("layout") or sb_spec.get("layout") or "a4-portrait"),
+                        style=str(sb_opts.get("style") or sb_spec.get("style") or "editorial"),
+                        palette_name=str(sb_opts.get("palette") or sb_spec.get("palette") or default_palette),
+                        theme_mode=str(sb_opts.get("theme_mode") or sb_spec.get("theme_mode") or "light"),
+                        formats=sb_fmts,
+                        scale=int(sb_opts.get("scale") or 2),
+                        base_dir=sb_base,
+                    )
+                    for fmt_k, out_p in (sb_res.get("outputs") or {}).items():
+                        step_outputs.append(str(out_p))
+                        ed_artifacts.append(str(out_p))
+                        artifacts[f"storyboard_{sb_out_name}_{fmt_k}"] = str(out_p)
+
+                artifacts["editorial_charts"] = ed_artifacts
 
             elif stage == "paper":
                 import paper_ingest
@@ -1379,6 +1821,144 @@ def run_bundle(
                 if not res.get("ok"):
                     raise RuntimeError("graphical abstract 生成失败")
 
+            elif stage == "cards":
+                import social_cards
+
+                cards_cfg = config["cards"]
+                cards_dir = out_root / "cards"
+                cards_dir.mkdir(parents=True, exist_ok=True)
+                if cards_cfg.get("spec") is not None:
+                    cards_spec, _ = _load_spec_or_inline(cards_cfg["spec"], project_root)
+                else:
+                    cards_spec = {
+                        k: v
+                        for k, v in cards_cfg.items()
+                        if k not in (
+                            "enabled", "format", "fmt", "style", "palette",
+                            "theme", "reference_image", "scale", "pdf", "psd", "psd_grouped",
+                        )
+                    }
+                cards_theme = _resolve_rel(str(cards_cfg["theme"]), project_root) if cards_cfg.get("theme") else None
+                cards_ref = (
+                    _resolve_rel(str(cards_cfg["reference_image"]), project_root)
+                    if cards_cfg.get("reference_image")
+                    else None
+                )
+                res = social_cards.build_social_cards(
+                    cards_spec,
+                    cards_dir,
+                    fmt=cards_cfg.get("format") or cards_cfg.get("fmt"),
+                    style=cards_cfg.get("style"),
+                    palette_name=str(cards_cfg.get("palette") or default_palette),
+                    theme_path=cards_theme,
+                    reference_image=cards_ref,
+                    scale=int(cards_cfg.get("scale") or 1),
+                    pdf=bool(cards_cfg.get("pdf", True)),
+                    psd=bool(cards_cfg.get("psd", False)),
+                    psd_grouped=bool(cards_cfg.get("psd_grouped", False)),
+                )
+                for p_str in res.get("pngs") or []:
+                    step_outputs.append(str(p_str))
+                if res.get("pdf"):
+                    artifacts["cards_pdf"] = str(res["pdf"])
+                    step_outputs.append(str(res["pdf"]))
+                if res.get("overview_grid"):
+                    artifacts["cards_overview_grid"] = str(res["overview_grid"])
+                    step_outputs.append(str(res["overview_grid"]))
+                if res.get("psds"):
+                    artifacts["cards_psds"] = [str(p) for p in res["psds"]]
+                    step_outputs.extend(str(p) for p in res["psds"])
+                if res.get("manifest"):
+                    artifacts["cards_manifest"] = str(res["manifest"])
+                    step_outputs.append(str(res["manifest"]))
+                artifacts["cards_pngs"] = [str(p) for p in (res.get("pngs") or [])]
+                if not res.get("ok"):
+                    raise RuntimeError("social cards 生成失败")
+
+            elif stage == "ui_kit":
+                import ui_kit
+
+                ui_cfg = config["ui_kit"]
+                ui_dir = out_root / "ui_kit"
+                ui_dir.mkdir(parents=True, exist_ok=True)
+                ui_pal = str(ui_cfg.get("palette") or default_palette)
+                brand_fb = config.get("brand") if isinstance(config.get("brand"), dict) else {}
+                ui_brand = str(
+                    ui_cfg.get("brand_name")
+                    or ui_cfg.get("brand")
+                    or brand_fb.get("name")
+                    or project_title
+                )
+                ui_accent = ui_cfg.get("accent_hex") or ui_cfg.get("accent")
+                ui_ref = (
+                    _resolve_rel(str(ui_cfg["reference_image"]), project_root)
+                    if ui_cfg.get("reference_image")
+                    else None
+                )
+                ui_font = ui_cfg.get("font_style")
+
+                export_tokens_fn = getattr(ui_kit, "export_tokens", ui_kit.export_design_tokens)
+                tok_res = export_tokens_fn(
+                    ui_dir,
+                    palette_name=ui_pal,
+                    accent_hex=ui_accent,
+                    reference_image=ui_ref,
+                    font_style=ui_font,
+                    brand_name=ui_brand,
+                )
+                tok_files = tok_res.get("files") or {}
+                artifacts["ui_kit_tokens"] = tok_files
+                for fk, fp in tok_files.items():
+                    artifacts[f"ui_kit_{fk}"] = str(fp)
+                    step_outputs.append(str(fp))
+
+                if ui_cfg.get("react"):
+                    react_dir = ui_dir / "react"
+                    react_res = ui_kit.export_react_kit(
+                        react_dir,
+                        palette_name=ui_pal,
+                        accent_hex=ui_accent,
+                        reference_image=ui_ref,
+                        brand_name=ui_brand,
+                    )
+                    react_files = react_res.get("files") or {}
+                    artifacts["ui_kit_react"] = react_files
+                    for fp in react_files.values():
+                        step_outputs.append(str(fp))
+
+                raw_scaffold = ui_cfg.get("scaffold")
+                if raw_scaffold:
+                    scaffold_fn = getattr(ui_kit, "generate_scaffold", ui_kit.scaffold_ui_page)
+                    if isinstance(raw_scaffold, str):
+                        scaffold_items: list[dict[str, Any]] = [{"template": raw_scaffold}]
+                    elif isinstance(raw_scaffold, dict):
+                        scaffold_items = [raw_scaffold]
+                    elif isinstance(raw_scaffold, list):
+                        scaffold_items = [
+                            {"template": it} if isinstance(it, str) else dict(it)
+                            for it in raw_scaffold
+                        ]
+                    else:
+                        scaffold_items = []
+                    for sc in scaffold_items:
+                        tpl = str(sc.get("template") or "landing").strip().lower()
+                        sc_out = ui_dir / str(sc.get("out_name") or f"scaffold_{tpl}.html")
+                        sc_res = scaffold_fn(
+                            tpl,
+                            sc_out,
+                            title=str(sc.get("title") or ""),
+                            subtitle=str(sc.get("subtitle") or ""),
+                            brand=str(sc.get("brand") or ui_brand),
+                            palette_name=str(sc.get("palette") or ui_pal),
+                            accent_hex=sc.get("accent_hex") or ui_accent,
+                            reference_image=ui_ref,
+                            font_style=sc.get("font_style") or ui_font,
+                            spec=sc.get("spec") if isinstance(sc.get("spec"), dict) else None,
+                        )
+                        if sc_res.get("output"):
+                            artifacts[f"ui_kit_scaffold_{tpl}"] = str(sc_res["output"])
+                            step_outputs.append(str(sc_res["output"]))
+
             elif stage == "brand":
                 import brand_guide
 
@@ -1409,18 +1989,101 @@ def run_bundle(
                 if not res.get("ok"):
                     raise RuntimeError("brand guidelines 生成失败")
 
+            elif stage == "brand_collateral":
+                import brand_guide
+
+                bc_cfg = config["brand_collateral"]
+                brand_fb = config.get("brand") if isinstance(config.get("brand"), dict) else {}
+                bc_dir = out_root / "brand_collateral"
+                bc_dir.mkdir(parents=True, exist_ok=True)
+                bc_name = str(bc_cfg.get("name") or brand_fb.get("name") or project_title)
+                bc_style = str(bc_cfg.get("style") or brand_fb.get("style") or "golden-spiral")
+                bc_pal = str(bc_cfg.get("palette") or brand_fb.get("palette") or default_palette)
+                bc_sub = str(bc_cfg.get("subtitle") or brand_fb.get("subtitle") or "")
+                bc_tag = str(bc_cfg.get("tagline") or brand_fb.get("tagline") or "")
+                bc_web = str(bc_cfg.get("website") or brand_fb.get("website") or "https://example.org")
+                bc_email = str(bc_cfg.get("email") or brand_fb.get("contact") or "studio@example.org")
+                bc_person = str(bc_cfg.get("person_name") or proj_meta.get("author") or "林知行")
+                bc_person_title = str(bc_cfg.get("person_title") or "设计总监 · Design Director")
+                bc_phone = str(bc_cfg.get("phone") or "+86 21 6800 2026")
+                bc_addr = str(bc_cfg.get("address") or "上海市徐汇区淮海中路 1024 号 12F")
+                res = brand_guide.build_brand_collateral(
+                    bc_name,
+                    bc_dir,
+                    style=bc_style,
+                    palette_name=bc_pal,
+                    subtitle=bc_sub,
+                    tagline=bc_tag,
+                    person_name=bc_person,
+                    person_title=bc_person_title,
+                    phone=bc_phone,
+                    email=bc_email,
+                    website=bc_web,
+                    address=bc_addr,
+                    bleed_mm=float(bc_cfg.get("bleed_mm", 3.0)),
+                    crop_marks=bool(bc_cfg.get("crop_marks", True)),
+                    include_icons=bool(bc_cfg.get("include_icons", True)),
+                    export_docx=bool(bc_cfg.get("export_docx", True)),
+                    export_pdf=bool(bc_cfg.get("export_pdf", True)),
+                )
+                bc_card = res.get("business_card") or {}
+                for ck in ("front_png", "back_png", "qr_svg", "prepress_pdf"):
+                    if bc_card.get(ck):
+                        artifacts[f"brand_collateral_card_{ck}"] = str(bc_card[ck])
+                        step_outputs.append(str(bc_card[ck]))
+                bc_lh = res.get("letterhead") or {}
+                for lk in ("docx", "pdf"):
+                    if bc_lh.get(lk):
+                        artifacts[f"brand_collateral_letterhead_{lk}"] = str(bc_lh[lk])
+                        step_outputs.append(str(bc_lh[lk]))
+                bc_sig = (res.get("email_signature") or {}).get("html")
+                if bc_sig:
+                    artifacts["brand_collateral_email_signature"] = str(bc_sig)
+                    step_outputs.append(str(bc_sig))
+                bc_banner = (res.get("social_banner") or {}).get("png")
+                if bc_banner:
+                    artifacts["brand_collateral_social_banner"] = str(bc_banner)
+                    step_outputs.append(str(bc_banner))
+                if res.get("manifest"):
+                    artifacts["brand_collateral_manifest"] = str(res["manifest"])
+                    step_outputs.append(str(res["manifest"]))
+                if not res.get("ok"):
+                    raise RuntimeError("brand collateral 生成失败")
+
             elif stage == "review":
                 import review_board
+
+                # 在审阅看板扫描前自动执行跨资产 OKLCH 品牌 DNA 一致性审计并落盘至 audits/
+                brand_dna_audit = audit_bundle_brand_dna(out_root, palette_name=default_palette)
+                dna_audit_path = _write_json(out_root / "audits" / "brand_dna_audit.json", brand_dna_audit)
+                artifacts["brand_dna_audit_json"] = str(dna_audit_path)
+                step_outputs.append(str(dna_audit_path))
 
                 review_cfg = config.get("review") if isinstance(config.get("review"), dict) else {}
                 review_out = out_root / "review.html"
                 review_title = str(review_cfg.get("title") or f"{project_title} · 交付审阅看板")
                 review_pal = str(review_cfg.get("palette") or default_palette)
+                raw_comps = review_cfg.get("comparisons")
+                resolved_comps: list[dict[str, Any]] | None = None
+                if isinstance(raw_comps, list) and raw_comps:
+                    resolved_comps = []
+                    for item in raw_comps:
+                        if not isinstance(item, dict):
+                            continue
+                        comp_entry = dict(item)
+                        for img_k in ("before_img", "after_img"):
+                            raw_img = comp_entry.get(img_k)
+                            if isinstance(raw_img, (str, Path)) and str(raw_img).strip():
+                                cand_proj = _resolve_rel(raw_img, project_root)
+                                cand_out = _resolve_rel(raw_img, out_root)
+                                comp_entry[img_k] = str(cand_proj if cand_proj.is_file() else cand_out)
+                        resolved_comps.append(comp_entry)
                 res = review_board.build_review_board(
                     out_root,
                     out_html=review_out,
                     title=review_title,
                     palette_name=review_pal,
+                    comparisons=resolved_comps,
                 )
                 review_html_path = str(review_out)
                 artifacts["review_html"] = review_html_path
@@ -1451,6 +2114,11 @@ def run_bundle(
             if not continue_on_error:
                 aborted = True
 
+    if brand_dna_audit is None:
+        brand_dna_audit = audit_bundle_brand_dna(out_root, palette_name=default_palette)
+        dna_audit_path = _write_json(out_root / "audits" / "brand_dna_audit.json", brand_dna_audit)
+        artifacts["brand_dna_audit_json"] = str(dna_audit_path)
+
     manifest: dict[str, Any] = {
         "ok": overall_ok,
         "project_title": project_title,
@@ -1459,6 +2127,7 @@ def run_bundle(
         "elapsed_sec": round(time.perf_counter() - t0, 3),
         "steps": steps,
         "artifacts": artifacts,
+        "brand_dna_audit": brand_dna_audit,
         "review_html": review_html_path,
     }
     _write_json(out_root / "bundle_manifest.json", manifest)
@@ -1478,7 +2147,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_init = sub.add_parser("init", help="创建可一键运行的声明式示范工程脚手架")
     p_init.add_argument("dir", type=Path, help="目标工程目录")
-    p_init.add_argument("--mode", choices=("academic", "brand", "full"), default="academic", help="工程模式")
+    p_init.add_argument("--mode", choices=("academic", "brand", "full", "flagship"), default="academic", help="工程模式")
     p_init.add_argument("--title", default="基于感知均匀色板的单源学术出版与视觉交付研究", help="项目标题")
     p_init.add_argument("--author", default="张明远", help="作者姓名")
     p_init.add_argument("--preset", default="cn-thesis-fudan", help="论文/高校模板预设")

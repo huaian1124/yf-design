@@ -45,6 +45,75 @@ PAGE_SLICE_RE = re.compile(r"^page-\d+\.(?:png|jpe?g|webp)$", re.IGNORECASE)
 RASTER_IMG_EXTS: frozenset[str] = frozenset({".png", ".jpg", ".jpeg", ".webp"})
 MAX_CORE_CARDS_PER_SECTION = 10
 
+DOMAIN_META: tuple[tuple[str, str], ...] = (
+    ("brand", "品牌物料"),
+    ("charts", "数据图表"),
+    ("posters", "海报与卡片"),
+    ("ui", "界面与组件"),
+    ("docs", "出版文档"),
+    ("audits", "审计报告"),
+)
+
+_BRAND_KEYWORDS: tuple[str, ...] = (
+    "brand",
+    "logo",
+    "icon",
+    "letterhead",
+    "business_card",
+    "email_signature",
+    "social_banner",
+    "collateral",
+    "qr",
+)
+_CHART_KEYWORDS: tuple[str, ...] = (
+    "chart",
+    "figure",
+    "editorial",
+    "storyboard",
+    "pgf",
+    "plot",
+    "stats",
+    "composite",
+)
+_POSTER_KEYWORDS: tuple[str, ...] = (
+    "poster",
+    "card",
+    "slide",
+    "cutout",
+    "prepress",
+    "overview-grid",
+    "product",
+)
+_UI_KEYWORDS: tuple[str, ...] = (
+    "ui_kit",
+    "ui-kit",
+    "react",
+    "scaffold",
+    "compare",
+    "refined",
+    "tokens",
+)
+
+
+def _classify_asset_domain(rel_path: str, cat: str) -> str:
+    """按路径关键词与分类将资产归入 6 大语义领域之一。"""
+    if cat == "documents":
+        return "docs"
+    if cat == "reports":
+        return "audits"
+    low = str(rel_path or "").lower()
+    if any(k in low for k in _BRAND_KEYWORDS):
+        return "brand"
+    if any(k in low for k in _CHART_KEYWORDS):
+        return "charts"
+    if any(k in low for k in _UI_KEYWORDS):
+        return "ui"
+    if any(k in low for k in _POSTER_KEYWORDS):
+        return "posters"
+    if cat == "pages":
+        return "ui"
+    return "posters"
+
 
 def _should_skip_dir(dirname: str) -> bool:
     low = dirname.lower()
@@ -188,6 +257,7 @@ def _scan_project(project_dir: Path, out_html: Path) -> dict[str, list[dict[str,
                 "size_human": _human_size(st.st_size),
                 "mtime": datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M"),
                 "category": cat,
+                "domain": _classify_asset_domain(rel_display, cat),
             }
             if cat == "visuals":
                 entry["previewable"] = ext in INLINE_IMG_EXTS
@@ -282,8 +352,9 @@ def _render_visual_card(item: dict[str, Any], *, show_dir_tag: bool = False) -> 
             f'<span class="meta-text">源文件（非浏览器直览格式）</span>'
             f"</div>"
         )
+    esc_domain = html.escape(str(item.get("domain") or _classify_asset_domain(item["rel_path"], "visuals")), quote=True)
     return (
-        '<article class="card visual-card" data-category="visuals">'
+        f'<article class="card visual-card" data-category="visuals" data-domain="{esc_domain}">'
         f"{preview}"
         '<div class="card-body">'
         f'<div class="card-head"><h3 class="card-title">{display_name}</h3><span class="ext-pill">{esc_ext}</span></div>'
@@ -303,8 +374,9 @@ def _render_doc_card(item: dict[str, Any], *, show_dir_tag: bool = False) -> str
     esc_meta = html.escape(f"{item['size_human']} · {item['mtime']}")
     dir_tag = _parent_dir_tag(item["rel_path"]) if show_dir_tag else ""
     dir_badge_html = f'<span class="dir-pill">{html.escape(dir_tag)}</span>' if dir_tag else ""
+    esc_domain = html.escape(str(item.get("domain") or "docs"), quote=True)
     return (
-        '<article class="card item-card" data-category="documents">'
+        f'<article class="card item-card" data-category="documents" data-domain="{esc_domain}">'
         f'<div class="card-head"><h3 class="card-title">{display_name}</h3><span class="ext-pill">{esc_ext}</span></div>'
         f"{dir_badge_html}"
         f'<p class="card-path">{esc_rel}</p>'
@@ -321,8 +393,9 @@ def _render_page_card(item: dict[str, Any], *, show_dir_tag: bool = False) -> st
     esc_meta = html.escape(f"{item['size_human']} · {item['mtime']}")
     dir_tag = _parent_dir_tag(item["rel_path"]) if show_dir_tag else ""
     dir_badge_html = f'<span class="dir-pill">{html.escape(dir_tag)}</span>' if dir_tag else ""
+    esc_domain = html.escape(str(item.get("domain") or "ui"), quote=True)
     return (
-        '<article class="card item-card" data-category="pages">'
+        f'<article class="card item-card" data-category="pages" data-domain="{esc_domain}">'
         f'<div class="card-head"><h3 class="card-title">{display_name}</h3><span class="ext-pill">HTML</span></div>'
         f"{dir_badge_html}"
         f'<p class="card-path">{esc_rel}</p>'
@@ -345,8 +418,9 @@ def _render_report_card(item: dict[str, Any], *, show_dir_tag: bool = False) -> 
     else:
         badge_html = '<span class="ext-pill">JSON</span>'
     esc_summary = html.escape(str(item.get("summary") or ""))
+    esc_domain = html.escape(str(item.get("domain") or "audits"), quote=True)
     return (
-        '<article class="card item-card" data-category="reports">'
+        f'<article class="card item-card" data-category="reports" data-domain="{esc_domain}">'
         f'<div class="card-head"><h3 class="card-title">{display_name}</h3>{badge_html}</div>'
         f"{dir_badge_html}"
         f'<p class="card-path">{esc_rel}</p>'
@@ -497,14 +571,136 @@ def _render_cards_html(buckets: dict[str, list[dict[str, Any]]]) -> str:
     return "\n".join(sections)
 
 
+def _resolve_comparisons(
+    comparisons: list[dict[str, Any]] | None,
+    src_dir: Path,
+    out_parent: Path,
+) -> list[dict[str, str]]:
+    """校验并规范化前后对比滑块条目，仅保留前后图均真实存在的条目。"""
+    if not comparisons:
+        return []
+    valid: list[dict[str, str]] = []
+    for idx, raw in enumerate(comparisons):
+        if not isinstance(raw, dict):
+            continue
+        b_raw = raw.get("before_img")
+        a_raw = raw.get("after_img")
+        if not b_raw or not a_raw:
+            continue
+        b_path = Path(b_raw)
+        if not b_path.is_absolute():
+            b_path = (src_dir / b_path).resolve()
+        else:
+            b_path = b_path.resolve()
+        a_path = Path(a_raw)
+        if not a_path.is_absolute():
+            a_path = (src_dir / a_path).resolve()
+        else:
+            a_path = a_path.resolve()
+        if not (b_path.is_file() and a_path.is_file()):
+            continue
+        valid.append({
+            "title": str(raw.get("title") or f"改版对比 #{idx + 1}"),
+            "before_label": str(raw.get("before_label") or "改版前"),
+            "after_label": str(raw.get("after_label") or "改版后"),
+            "caption": str(raw.get("caption") or ""),
+            "before_href": _rel_href(b_path, out_parent),
+            "after_href": _rel_href(a_path, out_parent),
+        })
+    return valid
+
+
+def _render_comparisons_html(valid_comparisons: list[dict[str, str]]) -> str:
+    """渲染交互式前后对比滑块分区（自然宽高比 + clip-path 实时裁切 + 无障碍 range 滑块）。"""
+    if not valid_comparisons:
+        return ""
+    cards: list[str] = []
+    for idx, comp in enumerate(valid_comparisons):
+        esc_title = html.escape(comp["title"])
+        esc_before = html.escape(comp["before_label"])
+        esc_after = html.escape(comp["after_label"])
+        esc_b_href = html.escape(comp["before_href"], quote=True)
+        esc_a_href = html.escape(comp["after_href"], quote=True)
+        esc_caption = html.escape(comp["caption"]) if comp["caption"] else ""
+        caption_html = f'<p class="compare-caption">{esc_caption}</p>' if esc_caption else ""
+        cards.append(
+            f'<article class="compare-card" data-compare-index="{idx}">'
+            '<div class="compare-head">'
+            f'<h3 class="compare-title">{esc_title}</h3>'
+            '<div class="compare-labels">'
+            f'<span class="compare-pill">左：{esc_before}</span>'
+            f'<span class="compare-pill">右：{esc_after}</span>'
+            "</div>"
+            "</div>"
+            '<div class="ba-stage" style="--pos: 50%;">'
+            f'<img class="ba-img ba-after" src="{esc_a_href}" alt="{esc_title} - {esc_after}">'
+            f'<img class="ba-img ba-before" src="{esc_b_href}" alt="{esc_title} - {esc_before}">'
+            '<div class="ba-divider" aria-hidden="true">'
+            '<span class="ba-handle">'
+            '<svg width="20" height="20" viewBox="0 0 20 20" fill="none" aria-hidden="true">'
+            '<path d="M7 5L3 10L7 15M13 5L17 10L13 15" stroke="currentColor" stroke-width="2" '
+            'stroke-linecap="round" stroke-linejoin="round"/>'
+            "</svg>"
+            "</span>"
+            "</div>"
+            "</div>"
+            '<div class="ba-controls">'
+            f'<input type="range" class="ba-range" min="0" max="100" value="50" '
+            f'aria-label="拖动对比滑块：{esc_title}">'
+            '<span class="ba-readout" aria-live="polite">50%</span>'
+            '<div class="ba-presets" role="group" aria-label="快捷对比位置">'
+            '<button type="button" class="ba-preset-btn" data-pos="0">0%</button>'
+            '<button type="button" class="ba-preset-btn" data-pos="50">50%</button>'
+            '<button type="button" class="ba-preset-btn" data-pos="100">100%</button>'
+            "</div>"
+            "</div>"
+            f"{caption_html}"
+            "</article>"
+        )
+    return (
+        '<section class="board-section" data-section="comparisons" aria-labelledby="sec-comparisons">'
+        f'<div class="sec-head"><h2 id="sec-comparisons">前后视觉对比</h2>'
+        f'<span class="sec-count">{len(valid_comparisons)} 组</span></div>'
+        f'<div class="compare-grid">{"".join(cards)}</div>'
+        "</section>"
+    )
+
+
+def _render_domain_bar_html(buckets: dict[str, list[dict[str, Any]]]) -> str:
+    """当扫描到 >=2 个不同语义业务领域时，渲染细粒度领域筛选胶囊栏。"""
+    domain_counts: dict[str, int] = {}
+    for items in buckets.values():
+        for it in items:
+            dom = str(it.get("domain") or "")
+            if dom:
+                domain_counts[dom] = domain_counts.get(dom, 0) + 1
+    active_domains = [(k, lbl, domain_counts[k]) for k, lbl in DOMAIN_META if domain_counts.get(k, 0) > 0]
+    if len(active_domains) < 2:
+        return ""
+    pills = [
+        '<button type="button" class="domain-pill" data-domain="all" aria-pressed="true">全部领域</button>'
+    ]
+    for dom_key, dom_label, cnt in active_domains:
+        pills.append(
+            f'<button type="button" class="domain-pill" data-domain="{dom_key}" '
+            f'aria-pressed="false">{html.escape(dom_label)} ({cnt})</button>'
+        )
+    return (
+        '<div class="domain-bar" role="group" aria-label="按业务领域筛选">'
+        f'{"".join(pills)}'
+        "</div>"
+    )
+
+
 def build_review_board(
     project_dir: Path,
     out_html: Path,
     *,
     title: str = "yf-design 交付审阅看板",
     palette_name: str = "warm-editorial",
+    comparisons: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """递归扫描项目目录并生成单文件离线交互式交付审阅看板（浅/深双模式 + 灰度切换 + 模态灯箱）。"""
+    """递归扫描项目目录并生成单文件离线交互式交付审阅看板（浅/深双模式 + 灰度切换 + 对比滑块 + 领域筛选 + 模态灯箱）。"""
     src_dir = Path(project_dir).resolve()
     if not src_dir.is_dir():
         raise FileNotFoundError(f"项目目录不存在：{src_dir}")
@@ -522,11 +718,17 @@ def build_review_board(
     counts["aux_visuals"] = sum(1 for v in buckets["visuals"] if v.get("auxiliary"))
     counts["core_visuals"] = counts["visuals"] - counts["aux_visuals"]
 
+    valid_comparisons = _resolve_comparisons(comparisons, src_dir, out_path.parent)
+    counts["comparisons"] = len(valid_comparisons)
+
     generated_at = datetime.now().strftime("%Y-%m-%d %H:%M")
     esc_title = html.escape(title)
     esc_project = html.escape(src_dir.name)
     esc_palette = html.escape(palette_name)
+    comparisons_html = _render_comparisons_html(valid_comparisons)
+    domain_bar_html = _render_domain_bar_html(buckets)
     sections_html = _render_cards_html(buckets)
+    main_html = f"{comparisons_html}\n{sections_html}" if comparisons_html else sections_html
 
     html_doc = f"""<!DOCTYPE html>
 <html lang="zh-CN">
@@ -618,7 +820,7 @@ h1 {{
   gap: 10px;
   align-items: center;
 }}
-.ctrl-btn, .tab-btn, .action-link, .dialog-close {{
+.ctrl-btn, .tab-btn, .domain-pill, .ba-preset-btn, .action-link, .dialog-close {{
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -639,11 +841,11 @@ h1 {{
   overflow-wrap: anywhere;
   transition: background-color 140ms ease, border-color 140ms ease, transform 140ms ease;
 }}
-.ctrl-btn:hover, .tab-btn:hover, .action-link:hover, .dialog-close:hover {{
+.ctrl-btn:hover, .tab-btn:hover, .domain-pill:hover, .ba-preset-btn:hover, .action-link:hover, .dialog-close:hover {{
   background-color: var(--surface-alt);
   border-color: var(--accent);
 }}
-.ctrl-btn[aria-pressed="true"], .tab-btn[aria-pressed="true"] {{
+.ctrl-btn[aria-pressed="true"], .tab-btn[aria-pressed="true"], .domain-pill[aria-pressed="true"] {{
   background-color: var(--accent-btn-bg);
   border-color: var(--accent-btn-bg);
   color: var(--accent-btn-fg);
@@ -680,13 +882,174 @@ h1 {{
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-  margin: 16px 0 28px;
+  margin: 16px 0 12px;
+}}
+.domain-bar {{
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 0 24px;
+}}
+.domain-pill {{
+  border-radius: 999px;
+  padding: 8px 14px;
+  font-size: 0.875rem;
 }}
 .board-section {{
   margin-bottom: 32px;
 }}
-.board-section[hidden] {{
+.board-section[hidden], .card[hidden], .aux-drawer[hidden] {{
   display: none;
+}}
+.compare-grid {{
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(420px, 100%), 1fr));
+  gap: 18px;
+}}
+.compare-card {{
+  background-color: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  box-shadow: var(--shadow);
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}}
+.compare-head {{
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}}
+.compare-title {{
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 700;
+  color: var(--fg);
+  overflow-wrap: anywhere;
+}}
+.compare-labels {{
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}}
+.compare-pill {{
+  display: inline-block;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background-color: var(--surface);
+  border: 1px solid var(--border-strong);
+  color: var(--fg);
+  font-size: 0.8125rem;
+  font-weight: 600;
+}}
+.ba-stage {{
+  position: relative;
+  width: 100%;
+  max-width: 100%;
+  overflow: hidden;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background-color: var(--surface-alt);
+  touch-action: none;
+  user-select: none;
+  cursor: ew-resize;
+}}
+.ba-img {{
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  transition: filter 160ms ease;
+}}
+.ba-after {{
+  height: auto;
+}}
+.ba-before {{
+  position: absolute;
+  inset: 0;
+  height: 100%;
+  object-fit: cover;
+  object-position: left top;
+  clip-path: inset(0 calc(100% - var(--pos, 50%)) 0 0);
+}}
+.ba-divider {{
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: var(--pos, 50%);
+  width: 3px;
+  background-color: #FFFFFF;
+  box-shadow: 0 0 0 1px rgba(15, 23, 20, 0.82), 0 0 10px rgba(0, 0, 0, 0.35);
+  transform: translateX(-50%);
+  pointer-events: none;
+}}
+.ba-handle {{
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: 38px;
+  height: 38px;
+  border-radius: 999px;
+  background-color: #FFFFFF;
+  color: #14171A;
+  border: 2px solid #14171A;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.92), 0 4px 12px rgba(0, 0, 0, 0.32);
+}}
+@media (max-width: 480px) {{
+  .ba-handle {{
+    width: 28px;
+    height: 28px;
+  }}
+  .ba-handle svg {{
+    width: 14px;
+    height: 14px;
+  }}
+}}
+.ba-controls {{
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}}
+.ba-range {{
+  flex: 1 1 160px;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 44px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: ew-resize;
+}}
+.ba-readout {{
+  min-width: 48px;
+  text-align: right;
+  font-family: var(--font-mono);
+  font-size: 0.9375rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--fg);
+}}
+.ba-presets {{
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}}
+.ba-preset-btn {{
+  padding: 8px 12px;
+  font-size: 0.875rem;
+}}
+.compare-caption {{
+  margin: 0;
+  font-size: 0.875rem;
+  color: var(--fg-sec);
+  overflow-wrap: anywhere;
 }}
 .sec-head {{
   display: flex;
@@ -771,7 +1134,8 @@ h1 {{
   padding: 6px;
 }}
 .is-grayscale .visual-thumb,
-.is-grayscale .lightbox-img {{
+.is-grayscale .lightbox-img,
+.is-grayscale .ba-img {{
   filter: grayscale(1);
 }}
 :root[data-theme="dark"] .visual-trigger {{
@@ -786,7 +1150,8 @@ h1 {{
 :root[data-theme="dark"] .visual-thumb.thumb-checker-dark {{
   filter: none;
 }}
-:root[data-theme="dark"] .is-grayscale .visual-thumb {{
+:root[data-theme="dark"] .is-grayscale .visual-thumb,
+:root[data-theme="dark"] .is-grayscale .ba-img {{
   filter: grayscale(1) brightness(0.94);
 }}
 @media (prefers-color-scheme: dark) {{
@@ -802,7 +1167,8 @@ h1 {{
   :root:not([data-theme="light"]) .visual-thumb.thumb-checker-dark {{
     filter: none;
   }}
-  :root:not([data-theme="light"]) .is-grayscale .visual-thumb {{
+  :root:not([data-theme="light"]) .is-grayscale .visual-thumb,
+  :root:not([data-theme="light"]) .is-grayscale .ba-img {{
     filter: grayscale(1) brightness(0.94);
   }}
 }}
@@ -1088,9 +1454,10 @@ dialog.lightbox::backdrop {{
     <button type="button" class="tab-btn" data-filter="pages" aria-pressed="false">页面 ({counts["pages"]})</button>
     <button type="button" class="tab-btn" data-filter="reports" aria-pressed="false">审计 ({counts["reports"]})</button>
   </nav>
+  {domain_bar_html}
 
   <main id="board-main">
-    {sections_html}
+    {main_html}
   </main>
 </div>
 
@@ -1112,6 +1479,7 @@ dialog.lightbox::backdrop {{
   const grayBtn = document.getElementById('btn-gray');
   const themeBtn = document.getElementById('btn-theme');
   const tabs = Array.from(document.querySelectorAll('.tab-btn'));
+  const domainPills = Array.from(document.querySelectorAll('.domain-pill'));
   const sections = Array.from(document.querySelectorAll('.board-section'));
   const dialog = document.getElementById('lightbox');
   const closeBtn = document.getElementById('lightbox-close');
@@ -1119,16 +1487,101 @@ dialog.lightbox::backdrop {{
   const lbTitle = document.getElementById('lightbox-title');
   const lbMeta = document.getElementById('lightbox-meta');
   let lastTrigger = null;
+  let activeCat = 'all';
+  let activeDomain = 'all';
+
+  const applyFilters = () => {{
+    sections.forEach((sec) => {{
+      const secName = sec.dataset.section || '';
+      if (secName === 'comparisons') {{
+        sec.hidden = !(activeCat === 'all' && activeDomain === 'all');
+        return;
+      }}
+      const catMatch = activeCat === 'all' || secName === activeCat;
+      if (!catMatch) {{
+        sec.hidden = true;
+        return;
+      }}
+      const cards = Array.from(sec.querySelectorAll('.card[data-domain]'));
+      if (cards.length === 0) {{
+        sec.hidden = false;
+        return;
+      }}
+      let visibleTotal = 0;
+      cards.forEach((card) => {{
+        const domMatch = activeDomain === 'all' || card.dataset.domain === activeDomain;
+        card.hidden = !domMatch;
+        if (domMatch) visibleTotal += 1;
+      }});
+      const drawer = sec.querySelector('.aux-drawer');
+      if (drawer) {{
+        const drawerCards = Array.from(drawer.querySelectorAll('.card[data-domain]'));
+        const drawerVisible = drawerCards.filter((c) => !c.hidden).length;
+        drawer.hidden = drawerVisible === 0;
+        if (activeDomain !== 'all' && drawerVisible > 0) {{
+          const primaryVisible = visibleTotal - drawerVisible;
+          if (primaryVisible === 0) drawer.open = true;
+        }}
+      }}
+      sec.hidden = visibleTotal === 0;
+    }});
+  }};
 
   tabs.forEach((btn) => {{
     btn.addEventListener('click', () => {{
-      const filter = btn.dataset.filter || 'all';
+      activeCat = btn.dataset.filter || 'all';
       tabs.forEach((b) => b.setAttribute('aria-pressed', String(b === btn)));
-      sections.forEach((sec) => {{
-        const match = filter === 'all' || sec.dataset.section === filter;
-        sec.hidden = !match;
-      }});
+      applyFilters();
     }});
+  }});
+
+  domainPills.forEach((pill) => {{
+    pill.addEventListener('click', () => {{
+      activeDomain = pill.dataset.domain || 'all';
+      domainPills.forEach((p) => p.setAttribute('aria-pressed', String(p === pill)));
+      applyFilters();
+    }});
+  }});
+
+  document.querySelectorAll('.compare-card').forEach((card) => {{
+    const stage = card.querySelector('.ba-stage');
+    const range = card.querySelector('.ba-range');
+    const readout = card.querySelector('.ba-readout');
+    if (!stage || !range) return;
+
+    const setPos = (val) => {{
+      const pct = Math.max(0, Math.min(100, Math.round(Number(val) || 0)));
+      stage.style.setProperty('--pos', pct + '%');
+      range.value = String(pct);
+      if (readout) readout.textContent = pct + '%';
+    }};
+
+    range.addEventListener('input', () => setPos(range.value));
+    card.querySelectorAll('.ba-preset-btn').forEach((pbtn) => {{
+      pbtn.addEventListener('click', () => setPos(pbtn.dataset.pos || 50));
+    }});
+
+    let dragging = false;
+    const updateFromClientX = (clientX) => {{
+      const rect = stage.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      const pct = ((clientX - rect.left) / rect.width) * 100;
+      setPos(pct);
+    }};
+    stage.addEventListener('pointerdown', (ev) => {{
+      dragging = true;
+      if (typeof stage.setPointerCapture === 'function') {{
+        try {{ stage.setPointerCapture(ev.pointerId); }} catch (_) {{}}
+      }}
+      updateFromClientX(ev.clientX);
+    }});
+    stage.addEventListener('pointermove', (ev) => {{
+      if (!dragging) return;
+      updateFromClientX(ev.clientX);
+    }});
+    const stopDrag = () => {{ dragging = false; }};
+    stage.addEventListener('pointerup', stopDrag);
+    stage.addEventListener('pointercancel', stopDrag);
   }});
 
   if (grayBtn && boardRoot) {{
@@ -1215,20 +1668,45 @@ dialog.lightbox::backdrop {{
     }
 
 
+def _parse_compare_cli_arg(raw: str) -> dict[str, str]:
+    """解析 CLI `--compare` 参数："标题|前图路径|后图路径" 或 "标题|前图路径|后图路径|前标签|后标签"。"""
+    parts = [p.strip() for p in str(raw or "").split("|")]
+    if len(parts) < 3 or not parts[1] or not parts[2]:
+        raise ValueError(f"--compare 格式无效：{raw!r}，应为 '标题|前图路径|后图路径[|前标签|后标签]'")
+    entry: dict[str, str] = {
+        "title": parts[0] or "改版前后对比",
+        "before_img": parts[1],
+        "after_img": parts[2],
+    }
+    if len(parts) >= 4 and parts[3]:
+        entry["before_label"] = parts[3]
+    if len(parts) >= 5 and parts[4]:
+        entry["after_label"] = parts[4]
+    return entry
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="生成 yf-design 单文件离线交互式交付审阅看板")
     parser.add_argument("project_dir", type=Path, help="要扫描的项目交付目录")
     parser.add_argument("--out", required=True, type=Path, help="输出离线 review.html 路径")
     parser.add_argument("--title", default="yf-design 交付审阅看板", help="看板标题")
     parser.add_argument("--palette", default="warm-editorial", help="OKLCH 策展或学术色板名")
+    parser.add_argument(
+        "--compare",
+        action="append",
+        default=[],
+        help='添加交互式前后对比滑块，格式 "标题|前图路径|后图路径" 或 "标题|前图路径|后图路径|前标签|后标签"',
+    )
     parser.add_argument("--json", dest="as_json", action="store_true", help="输出 JSON 摘要")
     args = parser.parse_args(argv)
 
+    parsed_comparisons = [_parse_compare_cli_arg(c) for c in (args.compare or [])]
     result = build_review_board(
         args.project_dir,
         args.out,
         title=args.title,
         palette_name=args.palette,
+        comparisons=parsed_comparisons or None,
     )
     if args.as_json:
         print(json.dumps(result, ensure_ascii=False, indent=2))

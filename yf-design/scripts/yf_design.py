@@ -1,4 +1,4 @@
-"""yf-design v5.6.0 统一薄总入口（零重依赖、毫秒级启动、36 项子命令透明透传 + 一键全栈 bundle 与 showcase）。"""
+"""yf-design v5.7.0 统一薄总入口（零重依赖、毫秒级启动、36 项子命令透明透传 + 一键 11 阶段全栈 bundle 与 showcase）。"""
 from __future__ import annotations
 
 import argparse
@@ -55,8 +55,8 @@ COMMAND_GROUPS: tuple[tuple[str, tuple[tuple[str, str, str], ...]], ...] = (
     (
         "品牌与生图",
         (
-            ("brand", "brand_kit.py", "品牌简报 BM25 检索、零 API 几何 SVG 与离线画廊"),
-            ("brand-guide", "brand_guide.py", "零 API 五变体矢量 Logo 套件、透明 PNG/OG 卡片与出版级品牌 VI 规范书（PDF + 双模式 HTML）"),
+            ("brand", "brand_kit.py", "品牌简报 BM25 检索、12 套结构化徽标（含 8 套黄金比例徽标）、全端图标包（icon-pack）与离线画廊"),
+            ("brand-guide", "brand_guide.py", "零 API 五变体矢量 Logo 套件、出版级品牌 VI 规范书与商务 VI 物料包（collateral：3mm 出血名片/A4 信纸/邮件签名/头图）"),
             ("qr", "qr_svg.py", "纯标准库 ISO/IEC 18004 V1–V10 矢量 QR Code SVG"),
             ("image-gen", "image_gen.py", "AI 生图提示词编排与生成接口"),
         ),
@@ -70,14 +70,14 @@ COMMAND_GROUPS: tuple[tuple[str, tuple[tuple[str, str, str], ...]], ...] = (
             ("ui-audit", "ui_audit.py", "网页/应用 UI 静态 + 浅/深色真浏览器 16 条门禁"),
             ("ui-kit", "ui_kit.py", "W3C DTCG/CSS/Tailwind v4 设计令牌、反 AI 味 UI 骨架与网页改版对比看板"),
             ("ui-fix", "ui_refiner.py", "存量 AI 味网页一键无损自动改版（OKLCH 双模式令牌重构、320px 修复与前后对比看板）"),
-            ("review", "review_board.py", "单文件离线交互式双模式交付审阅看板"),
+            ("review", "review_board.py", "单文件离线交互式双模式交付审阅看板 v2（前后对比滑块 + 6 大语义领域筛选胶囊）"),
         ),
     ),
     (
         "工具与演练",
         (
             ("doctor", "setup_runtime.py", "只读环境与能力就绪自检（无参数默认 --doctor）"),
-            ("bundle", "project_bundle.py", "声明式 yf-project.json/yaml 一键全栈交付编排器（论文/图表/审计/展板/GA/品牌/审阅看板）"),
+            ("bundle", "project_bundle.py", "声明式 yf-project.json/yaml 11 阶段全栈交付编排器（贯通四大模块 + 跨资产 OKLCH 品牌 DNA 审计）"),
             ("showcase", "__builtin__", "一键端到端串联全套核心子引擎并生成交付审阅看板"),
         ),
     ),

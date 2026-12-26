@@ -129,82 +129,20 @@ def _build_mark_inner(
     mono_fg: str,
     mono_mode: str | None = None,
 ) -> str:
-    """构建 120×120 坐标空间内的 5 种几何品牌徽标原语（支持全彩 / 单色深墨 / 单色反白）。"""
-    mono = html.escape(raw_mono)
-    mono_first = html.escape(raw_mono[0])
-    mono_size = 34 if len(raw_mono) == 1 else 28
-
-    if mono_mode in ("dark", "light"):
-        m_fg = "#141210" if mono_mode == "dark" else "#FAF8F4"
-        m_cut = "#FAF8F4" if mono_mode == "dark" else "#141210"
-        if style_key == "hexagon":
-            return (
-                f'<polygon points="60,12 102,36 102,84 60,108 18,84 18,36" fill="{m_fg}"/>'
-                f'<polygon points="60,21 94,40.5 94,79.5 60,99 26,79.5 26,40.5" fill="none" stroke="{m_cut}" stroke-opacity="0.72" stroke-width="2"/>'
-                f'<text x="60" y="62" text-anchor="middle" dominant-baseline="central" font-family="{_FONT_STACK_SANS}" font-size="{mono_size}" font-weight="700" fill="{m_cut}">{mono}</text>'
-            )
-        if style_key == "monogram":
-            return (
-                f'<rect x="14" y="14" width="92" height="92" rx="22" fill="none" stroke="{m_fg}" stroke-width="3.5"/>'
-                f'<line x1="28" y1="92" x2="92" y2="28" stroke="{m_fg}" stroke-opacity="0.32" stroke-width="2"/>'
-                f'<circle cx="90" cy="30" r="5" fill="{m_fg}"/>'
-                f'<text x="60" y="62" text-anchor="middle" dominant-baseline="central" font-family="{_FONT_STACK_SANS}" font-size="{mono_size + 2}" font-weight="700" fill="{m_fg}">{mono}</text>'
-            )
-        if style_key == "circle-badge":
-            return (
-                f'<circle cx="60" cy="60" r="48" fill="{m_fg}"/>'
-                f'<circle cx="60" cy="60" r="39" fill="none" stroke="{m_cut}" stroke-opacity="0.75" stroke-width="2" stroke-dasharray="4 3"/>'
-                f'<line x1="28" y1="60" x2="36" y2="60" stroke="{m_cut}" stroke-opacity="0.75" stroke-width="2" stroke-linecap="round"/>'
-                f'<line x1="84" y1="60" x2="92" y2="60" stroke="{m_cut}" stroke-opacity="0.75" stroke-width="2" stroke-linecap="round"/>'
-                f'<text x="60" y="62" text-anchor="middle" dominant-baseline="central" font-family="{_FONT_STACK_SANS}" font-size="{mono_size}" font-weight="700" fill="{m_cut}">{mono}</text>'
-            )
-        if style_key == "minimal-grid":
-            return (
-                f'<rect x="16" y="16" width="40" height="40" rx="9" fill="{m_fg}"/>'
-                f'<rect x="64" y="16" width="40" height="40" rx="9" fill="{m_fg}" fill-opacity="0.18" stroke="{m_fg}" stroke-width="2"/>'
-                f'<rect x="16" y="64" width="40" height="40" rx="9" fill="{m_fg}" fill-opacity="0.62"/>'
-                f'<circle cx="84" cy="84" r="20" fill="{m_fg}" fill-opacity="0.86"/>'
-                f'<text x="36" y="36.5" text-anchor="middle" dominant-baseline="central" font-family="{_FONT_STACK_SANS}" font-size="24" font-weight="700" fill="{m_cut}">{mono_first}</text>'
-            )
-        return (
-            f'<polygon points="60,10 110,60 60,110 10,60" fill="{m_fg}" fill-opacity="0.78"/>'
-            f'<polygon points="60,20 100,60 60,100 20,60" fill="{m_fg}" stroke="{m_cut}" stroke-opacity="0.75" stroke-width="2"/>'
-            f'<text x="60" y="62" text-anchor="middle" dominant-baseline="central" font-family="{_FONT_STACK_SANS}" font-size="{mono_size}" font-weight="700" fill="{m_cut}">{mono}</text>'
-        )
-
-    if style_key == "hexagon":
-        return (
-            f'<polygon points="60,12 102,36 102,84 60,108 18,84 18,36" fill="{badge_fill}"/>'
-            f'<polygon points="60,21 94,40.5 94,79.5 60,99 26,79.5 26,40.5" fill="none" stroke="{badge_ring}" stroke-width="2"/>'
-            f'<text x="60" y="62" text-anchor="middle" dominant-baseline="central" font-family="{_FONT_STACK_SANS}" font-size="{mono_size}" font-weight="700" fill="{on_accent}">{mono}</text>'
-        )
-    if style_key == "monogram":
-        return (
-            f'<rect x="14" y="14" width="92" height="92" rx="22" fill="{accent_soft}" stroke="{accent}" stroke-width="3"/>'
-            f'<line x1="28" y1="92" x2="92" y2="28" stroke="{border}" stroke-width="2"/>'
-            f'<circle cx="90" cy="30" r="5" fill="{accent}"/>'
-            f'<text x="60" y="62" text-anchor="middle" dominant-baseline="central" font-family="{_FONT_STACK_SANS}" font-size="{mono_size + 2}" font-weight="700" fill="{mono_fg}">{mono}</text>'
-        )
-    if style_key == "circle-badge":
-        return (
-            f'<circle cx="60" cy="60" r="48" fill="{badge_fill}"/>'
-            f'<circle cx="60" cy="60" r="39" fill="none" stroke="{badge_ring}" stroke-width="2" stroke-dasharray="4 3"/>'
-            f'<line x1="28" y1="60" x2="36" y2="60" stroke="{badge_ring}" stroke-width="2" stroke-linecap="round"/>'
-            f'<line x1="84" y1="60" x2="92" y2="60" stroke="{badge_ring}" stroke-width="2" stroke-linecap="round"/>'
-            f'<text x="60" y="62" text-anchor="middle" dominant-baseline="central" font-family="{_FONT_STACK_SANS}" font-size="{mono_size}" font-weight="700" fill="{on_accent}">{mono}</text>'
-        )
-    if style_key == "minimal-grid":
-        return (
-            f'<rect x="16" y="16" width="40" height="40" rx="9" fill="{badge_fill}"/>'
-            f'<rect x="64" y="16" width="40" height="40" rx="9" fill="{accent_soft}" stroke="{accent}" stroke-width="2"/>'
-            f'<rect x="16" y="64" width="40" height="40" rx="9" fill="{accent_dark}"/>'
-            f'<circle cx="84" cy="84" r="20" fill="{ink}"/>'
-            f'<text x="36" y="36.5" text-anchor="middle" dominant-baseline="central" font-family="{_FONT_STACK_SANS}" font-size="24" font-weight="700" fill="{on_accent}">{mono_first}</text>'
-        )
-    return (
-        f'<polygon points="60,10 110,60 60,110 10,60" fill="{accent_dark}"/>'
-        f'<polygon points="60,20 100,60 60,100 20,60" fill="{badge_fill}" stroke="{badge_ring}" stroke-width="2"/>'
-        f'<text x="60" y="62" text-anchor="middle" dominant-baseline="central" font-family="{_FONT_STACK_SANS}" font-size="{mono_size}" font-weight="700" fill="{on_accent}">{mono}</text>'
+    """委托 brand_kit.render_mark_primitives 构建全部 12 套几何品牌徽标原语（支持全彩 / 深墨单色 / 反白单色）。"""
+    return brand_kit.render_mark_primitives(
+        style_key,
+        raw_mono,
+        badge_fill=badge_fill,
+        badge_ring=badge_ring,
+        on_accent=on_accent,
+        accent=accent,
+        accent_dark=accent_dark,
+        accent_soft=accent_soft,
+        border=border,
+        ink=ink,
+        mono_fg=mono_fg,
+        mono_mode=mono_mode,
     )
 
 
@@ -309,6 +247,13 @@ def _mark_left_inset(style_key: str) -> int:
         "circle-badge": 12,
         "minimal-grid": 16,
         "diamond": 10,
+        "golden-spiral": 12,
+        "interlock-knot": 12,
+        "bauhaus-grid": 14,
+        "architect-arch": 14,
+        "prism-fold": 14,
+        "seal-stamp": 14,
+        "orbital-ring": 12,
     }.get(style_key, 12)
 
 
@@ -2261,6 +2206,945 @@ body {{
     }
 
 
+def _build_card_prepress(
+    front_png: Path,
+    back_png: Path,
+    out_dir: Path,
+    *,
+    bleed_mm: float = 3.0,
+    crop_marks: bool = True,
+    swatches: list[str] | None = None,
+) -> dict[str, Any]:
+    """自包含商务名片 300 DPI 印前出血延展 + 裁切线/套准标 + 2 页物理尺寸 PDF 导出（纯 Pillow + NumPy + PyMuPDF，绝不依赖 poster）。"""
+    import numpy as np
+    from PIL import Image, ImageDraw, ImageFont
+    from _common import find_system_font
+
+    dpi = 300.0
+    trim_w_mm, trim_h_mm = 90.0, 54.0
+    eff_bleed_mm = max(0.0, float(bleed_mm))
+    bleed_px = int(round(eff_bleed_mm * dpi / 25.4))
+    slug_mm = 6.0 if crop_marks else 0.0
+    slug_px = int(round(slug_mm * dpi / 25.4))
+
+    font_path = find_system_font(cjk=False)
+    try:
+        slug_font = ImageFont.truetype(str(font_path), 16) if font_path else ImageFont.load_default()
+    except Exception:
+        slug_font = ImageFont.load_default()
+
+    swatch_hexes = [nudge_away_from_tailwind(c) for c in (swatches or ["#141210", "#B84A27", "#D9A441", "#5E7B73", "#FAF8F4"])][:5]
+
+    front_prepress_path = out_dir / "business_card_front_prepress.png"
+    back_prepress_path = out_dir / "business_card_back_prepress.png"
+    pdf_prepress_path = out_dir / "business_card_prepress.pdf"
+
+    prepress_size = (0, 0)
+    for src_path, dst_path in ((front_png, front_prepress_path), (back_png, back_prepress_path)):
+        with Image.open(src_path) as im:
+            rgb = im.convert("RGB")
+            arr = np.asarray(rgb, dtype=np.uint8)
+        trim_h_px, trim_w_px = arr.shape[0], arr.shape[1]
+        if bleed_px > 0:
+            padded = np.pad(arr, ((bleed_px, bleed_px), (bleed_px, bleed_px), (0, 0)), mode="edge")
+        else:
+            padded = arr
+        bleed_h_px, bleed_w_px = padded.shape[0], padded.shape[1]
+        canvas_w = bleed_w_px + 2 * slug_px
+        canvas_h = bleed_h_px + 2 * slug_px
+        prepress_size = (canvas_w, canvas_h)
+
+        canvas = Image.new("RGB", (canvas_w, canvas_h), (255, 255, 255))
+        canvas.paste(Image.fromarray(padded, mode="RGB"), (slug_px, slug_px))
+
+        if crop_marks and slug_px >= 24:
+            draw = ImageDraw.Draw(canvas)
+            mark_col = (20, 20, 20)
+            bx0, by0 = slug_px, slug_px
+            bx1, by1 = slug_px + bleed_w_px, slug_px + bleed_h_px
+            tx0, ty0 = slug_px + bleed_px, slug_px + bleed_px
+            tx1, ty1 = tx0 + trim_w_px, ty0 + trim_h_px
+
+            gap = 8
+            mlen = max(18, min(38, slug_px - gap - 8))
+            # 8 根裁切线（严格绘制在出血区外侧，指向成品裁切线）
+            # 左上
+            draw.line([(tx0, by0 - gap - mlen), (tx0, by0 - gap)], fill=mark_col, width=2)
+            draw.line([(bx0 - gap - mlen, ty0), (bx0 - gap, ty0)], fill=mark_col, width=2)
+            # 右上
+            draw.line([(tx1, by0 - gap - mlen), (tx1, by0 - gap)], fill=mark_col, width=2)
+            draw.line([(bx1 + gap, ty0), (bx1 + gap + mlen, ty0)], fill=mark_col, width=2)
+            # 左下
+            draw.line([(tx0, by1 + gap), (tx0, by1 + gap + mlen)], fill=mark_col, width=2)
+            draw.line([(bx0 - gap - mlen, ty1), (bx0 - gap, ty1)], fill=mark_col, width=2)
+            # 右下
+            draw.line([(tx1, by1 + gap), (tx1, by1 + gap + mlen)], fill=mark_col, width=2)
+            draw.line([(bx1 + gap, ty1), (bx1 + gap + mlen, ty1)], fill=mark_col, width=2)
+
+            # 4 枚十字套准标（居中置于四边印前白边中点）
+            mid_x = (tx0 + tx1) // 2
+            mid_y = (ty0 + ty1) // 2
+            reg_centers = (
+                (mid_x, slug_px // 2),
+                (mid_x, canvas_h - slug_px // 2),
+                (slug_px // 2, mid_y),
+                (canvas_w - slug_px // 2, mid_y),
+            )
+            r_reg = 9
+            arm = 15
+            for rcx, rcy in reg_centers:
+                draw.ellipse([(rcx - r_reg, rcy - r_reg), (rcx + r_reg, rcy + r_reg)], outline=mark_col, width=2)
+                draw.line([(rcx - arm, rcy), (rcx + arm, rcy)], fill=mark_col, width=2)
+                draw.line([(rcx, rcy - arm), (rcx, rcy + arm)], fill=mark_col, width=2)
+
+            # 底部左下角安全内缩区：规格标识文字（远离左下裁切线与底部中央套准标）
+            slug_label = f"TRIM 90x54mm | BLEED {eff_bleed_mm:g}mm | 300 DPI"
+            label_x = tx0 + 28
+            label_y = canvas_h - slug_px // 2 - 9
+            draw.text((label_x, label_y), slug_label, fill=(45, 45, 45), font=slug_font)
+
+            # 底部右下角安全内缩区：OKLCH 5 色印前色标条（远离右下裁切线与底部中央套准标）
+            sw_w, sw_h, sw_gap = 26, 14, 4
+            strip_total_w = len(swatch_hexes) * sw_w + max(0, len(swatch_hexes) - 1) * sw_gap
+            sx0 = tx1 - 28 - strip_total_w
+            sy0 = canvas_h - slug_px // 2 - sw_h // 2
+            for idx, hx in enumerate(swatch_hexes):
+                rx = sx0 + idx * (sw_w + sw_gap)
+                draw.rectangle([(rx, sy0), (rx + sw_w, sy0 + sw_h)], fill=_parse_hex(hx), outline=(70, 70, 70), width=1)
+
+        canvas.save(dst_path, format="PNG", dpi=(300, 300))
+
+    # PyMuPDF 生成 2 页精准物理尺寸印前 PDF（单位 pt = mm × 72 / 25.4）
+    total_w_mm = trim_w_mm + 2.0 * eff_bleed_mm + 2.0 * slug_mm
+    total_h_mm = trim_h_mm + 2.0 * eff_bleed_mm + 2.0 * slug_mm
+    pt_w = total_w_mm * 72.0 / 25.4
+    pt_h = total_h_mm * 72.0 / 25.4
+
+    pymupdf = import_pymupdf()
+    doc = pymupdf.open()
+    try:
+        for img_p in (front_prepress_path, back_prepress_path):
+            page = doc.new_page(width=pt_w, height=pt_h)
+            page.insert_image(pymupdf.Rect(0, 0, pt_w, pt_h), filename=str(img_p))
+        doc.save(str(pdf_prepress_path), deflate=True)
+    finally:
+        doc.close()
+
+    return {
+        "front_prepress_png": str(front_prepress_path),
+        "back_prepress_png": str(back_prepress_path),
+        "prepress_pdf": str(pdf_prepress_path),
+        "bleed_mm": eff_bleed_mm,
+        "bleed_px": bleed_px,
+        "slug_mm": slug_mm,
+        "slug_px": slug_px,
+        "prepress_px": [prepress_size[0], prepress_size[1]],
+        "pdf_page_pt": [round(pt_w, 2), round(pt_h, 2)],
+        "pdf_pages": 2,
+    }
+
+
+def _build_letterhead_docx(
+    out_docx: Path,
+    *,
+    brand: str,
+    subtitle: str,
+    tagline: str,
+    person_name: str,
+    person_title: str,
+    phone: str,
+    email: str,
+    website: str,
+    address: str,
+    logo_png: Path,
+    accent_hex: str,
+    ink_hex: str,
+    muted_hex: str,
+) -> Path:
+    """使用 python-docx 构建标准 A4（210×297mm）企业官方信纸模板。"""
+    import docx
+    from docx.enum.table import WD_TABLE_ALIGNMENT
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+    from docx.shared import Inches, Mm, Pt, RGBColor
+
+    def _rgb(hx: str) -> RGBColor:
+        r, g, b = _parse_hex(hx)
+        return RGBColor(r, g, b)
+
+    def _set_cell_border_none(cell: Any) -> None:
+        tc_pr = cell._tc.get_or_add_tcPr()
+        tc_borders = OxmlElement("w:tcBorders")
+        for edge in ("top", "left", "bottom", "right"):
+            el = OxmlElement(f"w:{edge}")
+            el.set(qn("w:val"), "none")
+            tc_borders.append(el)
+        tc_pr.append(tc_borders)
+
+    def _set_para_bottom_border(para: Any, color_hex: str, sz: str = "12") -> None:
+        p_pr = para._p.get_or_add_pPr()
+        p_bdr = OxmlElement("w:pBdr")
+        bottom = OxmlElement("w:bottom")
+        bottom.set(qn("w:val"), "single")
+        bottom.set(qn("w:sz"), sz)
+        bottom.set(qn("w:space"), "4")
+        bottom.set(qn("w:color"), color_hex.lstrip("#").upper())
+        p_bdr.append(bottom)
+        p_pr.append(p_bdr)
+
+    def _set_para_top_border(para: Any, color_hex: str, sz: str = "6") -> None:
+        p_pr = para._p.get_or_add_pPr()
+        p_bdr = OxmlElement("w:pBdr")
+        top = OxmlElement("w:top")
+        top.set(qn("w:val"), "single")
+        top.set(qn("w:sz"), sz)
+        top.set(qn("w:space"), "6")
+        top.set(qn("w:color"), color_hex.lstrip("#").upper())
+        p_bdr.append(top)
+        p_pr.append(p_bdr)
+
+    doc = docx.Document()
+    sec = doc.sections[0]
+    sec.page_width = Mm(210)
+    sec.page_height = Mm(297)
+    sec.top_margin = Mm(22)
+    sec.bottom_margin = Mm(22)
+    sec.left_margin = Mm(24)
+    sec.right_margin = Mm(24)
+
+    normal = doc.styles["Normal"]
+    normal.font.name = "Microsoft YaHei"
+    normal.font.size = Pt(11)
+    normal.font.color.rgb = _rgb(ink_hex)
+
+    # 页眉：顶部 OKLCH 强调细条 + 横版品牌 Logo PNG + 右侧官网/邮箱
+    header = sec.header
+    hp_bar = header.paragraphs[0]
+    hp_bar.paragraph_format.space_before = Pt(0)
+    hp_bar.paragraph_format.space_after = Pt(6)
+    _set_para_bottom_border(hp_bar, accent_hex, sz="18")
+
+    htbl = header.add_table(rows=1, cols=2, width=Mm(162))
+    htbl.alignment = WD_TABLE_ALIGNMENT.CENTER
+    c_left, c_right = htbl.rows[0].cells
+    _set_cell_border_none(c_left)
+    _set_cell_border_none(c_right)
+
+    p_logo = c_left.paragraphs[0]
+    p_logo.paragraph_format.space_before = Pt(0)
+    p_logo.paragraph_format.space_after = Pt(0)
+    if logo_png.is_file():
+        p_logo.add_run().add_picture(str(logo_png), width=Inches(1.85))
+    else:
+        r_b = p_logo.add_run(brand)
+        r_b.bold = True
+        r_b.font.size = Pt(14)
+        r_b.font.color.rgb = _rgb(ink_hex)
+
+    web_disp = re.sub(r"^https?://", "", website).rstrip("/") or website
+    p_meta = c_right.paragraphs[0]
+    p_meta.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+    p_meta.paragraph_format.space_before = Pt(2)
+    p_meta.paragraph_format.space_after = Pt(0)
+    r_bn = p_meta.add_run(f"{brand}\n")
+    r_bn.bold = True
+    r_bn.font.size = Pt(10)
+    r_bn.font.color.rgb = _rgb(ink_hex)
+    r_info = p_meta.add_run(f"{web_disp}  ·  {email}\n{phone}")
+    r_info.font.size = Pt(8.5)
+    r_info.font.color.rgb = _rgb(muted_hex)
+
+    # 正文区：标准官方公函版式
+    p_date = doc.add_paragraph()
+    p_date.paragraph_format.space_before = Pt(14)
+    p_date.paragraph_format.space_after = Pt(12)
+    r_date = p_date.add_run(datetime.now().strftime("%Y 年 %m 月 %d 日"))
+    r_date.font.size = Pt(10.5)
+    r_date.font.color.rgb = _rgb(muted_hex)
+
+    p_title = doc.add_paragraph()
+    p_title.paragraph_format.space_before = Pt(0)
+    p_title.paragraph_format.space_after = Pt(14)
+    r_t = p_title.add_run(f"{brand}官方公函")
+    r_t.bold = True
+    r_t.font.size = Pt(16)
+    r_t.font.color.rgb = _rgb(ink_hex)
+    if subtitle:
+        r_sub = p_title.add_run(f"  ·  {subtitle}")
+        r_sub.font.size = Pt(10.5)
+        r_sub.font.color.rgb = _rgb(accent_hex)
+
+    p_sal = doc.add_paragraph("敬启者：")
+    p_sal.paragraph_format.space_after = Pt(10)
+
+    body_1 = (
+        f"感谢贵方长期以来对{brand}的信任与支持。本信笺模板严格遵循品牌视觉识别系统规范，"
+        "采用统一 OKLCH 色板秩序与标准 A4 公函版心，适用于对外正式函件、合作备忘与项目交付说明。"
+    )
+    p_b1 = doc.add_paragraph(body_1)
+    p_b1.paragraph_format.line_spacing = 1.48
+    p_b1.paragraph_format.space_after = Pt(10)
+
+    safe_tag = tagline.rstrip()
+    if safe_tag and safe_tag[-1] not in "。！？.!?":
+        safe_tag = f"{safe_tag}。"
+    body_2 = (
+        f"如需进一步核对项目细节或预约沟通，欢迎通过邮件（{email}）或电话（{phone}）与我们直接联络。"
+        f"{safe_tag}"
+    )
+    p_b2 = doc.add_paragraph(body_2)
+    p_b2.paragraph_format.line_spacing = 1.48
+    p_b2.paragraph_format.space_after = Pt(22)
+
+    p_sign = doc.add_paragraph()
+    p_sign.paragraph_format.space_before = Pt(10)
+    p_sign.paragraph_format.space_after = Pt(2)
+    r_sn = p_sign.add_run(f"{person_name}\n")
+    r_sn.bold = True
+    r_sn.font.size = Pt(12)
+    r_sn.font.color.rgb = _rgb(ink_hex)
+    r_st = p_sign.add_run(f"{person_title}  ·  {brand}")
+    r_st.font.size = Pt(10)
+    r_st.font.color.rgb = _rgb(muted_hex)
+
+    # 页脚：细横线 + 地址与联络信息（与 PDF 版保持统一格式）
+    footer = sec.footer
+    fp = footer.paragraphs[0]
+    fp.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    fp.paragraph_format.space_before = Pt(4)
+    _set_para_top_border(fp, accent_hex, sz="6")
+    rf = fp.add_run(f"{brand}  ·  {address}  ·  {phone}  ·  {web_disp}")
+    rf.font.size = Pt(8.5)
+    rf.font.color.rgb = _rgb(muted_hex)
+
+    out_docx.parent.mkdir(parents=True, exist_ok=True)
+    doc.save(str(out_docx))
+    return out_docx
+
+
+def build_brand_collateral(
+    brand: str,
+    out_dir: Path,
+    *,
+    style: str = "golden-spiral",
+    palette_name: str = "warm-editorial",
+    subtitle: str = "",
+    tagline: str = "",
+    person_name: str = "林知行",
+    person_title: str = "设计总监 · Design Director",
+    phone: str = "+86 21 6800 2026",
+    email: str = "studio@example.org",
+    website: str = "https://example.org",
+    address: str = "上海市徐汇区淮海中路 1024 号 12F",
+    bleed_mm: float = 3.0,
+    crop_marks: bool = True,
+    include_icons: bool = True,
+    export_docx: bool = True,
+    export_pdf: bool = True,
+    theme: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """零 API 商务 VI 物料包引擎：双面印刷级名片 + 3mm 出血裁切印前 PDF、A4 信纸 DOCX/PDF、双模式邮件签名、2:1 社媒头图与全端图标包。"""
+    style_key = style.strip().lower()
+    if style_key not in brand_kit.SVG_STYLES:
+        raise ValueError(f"未知品牌 SVG 样式 {style!r}，可选：{', '.join(brand_kit.SVG_STYLES)}")
+
+    resolved_theme = theme or resolve_theme(palette_name=palette_name) or build_poster_palette()
+    tokens = build_semantic_tokens(resolved_theme["accent"])
+    light_vars = build_mode_vars(tokens["light"], is_dark=False)
+    dark_vars = build_mode_vars(tokens["dark"], is_dark=True)
+
+    out_root = Path(out_dir).resolve()
+    out_root.mkdir(parents=True, exist_ok=True)
+
+    clean_brand = (brand or "Brand").strip() or "Brand"
+    clean_sub = (subtitle or "").strip() or "Visual Identity Studio"
+    clean_tag = (tagline or "").strip() or f"{clean_brand} · 以清晰秩序构建当代品牌识别"
+    clean_person = (person_name or "林知行").strip()
+    clean_title = (person_title or "设计总监 · Design Director").strip()
+    clean_phone = (phone or "+86 21 6800 2026").strip()
+    clean_email = (email or "studio@example.org").strip()
+    clean_web = (website or "https://example.org").strip()
+    clean_addr = (address or "上海市徐汇区淮海中路 1024 号 12F").strip()
+
+    esc_brand = html.escape(clean_brand)
+    esc_sub = html.escape(clean_sub)
+    esc_tag = html.escape(clean_tag)
+    esc_person = html.escape(clean_person)
+    esc_title = html.escape(clean_title)
+    esc_phone = html.escape(clean_phone)
+    esc_email = html.escape(clean_email)
+    esc_web = html.escape(clean_web)
+    esc_addr = html.escape(clean_addr)
+    web_display = re.sub(r"^https?://", "", clean_web).rstrip("/") or clean_web
+    esc_web_disp = html.escape(web_display)
+    tel_href = re.sub(r"[^+\d]", "", clean_phone) or "+862168002026"
+
+    accent = nudge_away_from_tailwind(resolved_theme["accent"])
+    accent_dark = nudge_away_from_tailwind(resolved_theme["accent_scale"]["700"])
+    accent_mid = nudge_away_from_tailwind(resolved_theme["accent_scale"]["300"])
+    accent_soft = nudge_away_from_tailwind(resolved_theme["accent_scale"]["100"])
+    border = light_vars["--border-strong"]
+    ink_light = light_vars["--fg"]
+    muted_light = light_vars["--fg-sec"]
+
+    badge_fill, on_accent = brand_kit._pick_badge_colors(accent, min_ratio=4.6)
+    badge_ring = accent_dark if on_accent == "#141210" else accent_soft
+    mono_fg = accent_dark
+    if contrast_ratio(_parse_hex(mono_fg), _parse_hex(accent_soft)) < 4.6:
+        _, mono_fg = brand_kit._pick_badge_colors(accent_soft, min_ratio=4.6)
+
+    raw_mono = brand_kit._extract_monogram(clean_brand)
+    mark_kwargs = dict(
+        badge_fill=badge_fill,
+        badge_ring=badge_ring,
+        on_accent=on_accent,
+        accent=accent,
+        accent_dark=accent_dark,
+        accent_soft=accent_soft,
+        border=border,
+        ink=ink_light,
+        mono_fg=mono_fg,
+    )
+    mark_color = _build_mark_inner(style_key, raw_mono, **mark_kwargs, mono_mode=None)
+    mark_light = _build_mark_inner(style_key, raw_mono, **mark_kwargs, mono_mode="light")
+
+    # 生成名片背面矢量 QR 码
+    qr_svg_path = out_root / "business_card_qr.svg"
+    qr_res = qr_svg.generate_qr_svg(
+        clean_web,
+        qr_svg_path,
+        fg=ink_light,
+        bg=light_vars["--surface"],
+        palette_name=palette_name,
+        ec_level="M",
+        quiet_zone=4,
+        module_px=6,
+    )
+    qr_inline = _strip_xml_decl(qr_svg_path.read_text(encoding="utf-8"))
+
+    # 深色正面底色（从品牌主色色相推导深沉低饱和底色并校正 WCAG >= 4.6:1）
+    _, c_acc, h_acc = hex_to_oklch(accent)
+    card_dark_bg = nudge_away_from_tailwind(oklch_to_hex(0.18, min(0.045, c_acc * 0.45), h_acc))
+    card_dark_fg = ensure_contrast("#FAF8F4", card_dark_bg, dark_bg=True, min_ratio=7.0)
+    card_dark_sec = ensure_contrast(accent_soft, card_dark_bg, dark_bg=True, min_ratio=4.85)
+    card_dark_accent = ensure_contrast(accent_mid, card_dark_bg, dark_bg=True, min_ratio=4.6)
+
+    # 1. 双面商务名片 HTML（90×54mm @ 300 DPI = 1063×638 px）
+    # 深底正面采用彩色主徽标（与深底同色系自然融合，避免纯白实体贴纸感），极淡几何装饰严格置于右上安全区内（绝不跨裁切边、绝不压盖网址）
+    card_front_html = f"""<!DOCTYPE html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"/>
+<style>
+*{{box-sizing:border-box;margin:0;padding:0;}}
+html,body{{width:1063px;height:638px;overflow:hidden;background:{card_dark_bg};color:{card_dark_fg};font-family:{_FONT_STACK_SANS};}}
+.card{{position:relative;width:1063px;height:638px;padding:68px 78px 64px;display:flex;flex-direction:column;justify-content:space-between;background:{card_dark_bg};overflow:hidden;}}
+.top-strip{{position:absolute;top:0;left:0;right:0;height:10px;display:flex;}}
+.top-strip span:nth-child(1){{flex:5;background:{accent};}}
+.top-strip span:nth-child(2){{flex:3;background:{accent_mid};}}
+.top-strip span:nth-child(3){{flex:2;background:{accent_soft};}}
+.wm-geo{{position:absolute;right:64px;top:52px;width:196px;height:196px;opacity:0.065;pointer-events:none;}}
+.head{{display:flex;align-items:center;gap:28px;position:relative;z-index:2;max-width:740px;}}
+.mark-box{{width:104px;height:104px;flex-shrink:0;border-radius:22px;padding:2px;background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.14);display:flex;align-items:center;justify-content:center;}}
+.mark-box svg{{width:98px;height:98px;display:block;}}
+.brand-name{{font-family:{_FONT_STACK_SERIF};font-size:48px;font-weight:700;letter-spacing:0.02em;line-height:1.15;color:{card_dark_fg};}}
+.brand-sub{{margin-top:8px;font-size:20px;font-weight:500;letter-spacing:0.12em;text-transform:uppercase;color:{card_dark_sec};}}
+.foot{{position:relative;z-index:2;border-top:2px solid {card_dark_accent};padding-top:24px;display:flex;align-items:flex-end;justify-content:space-between;gap:24px;}}
+.tagline{{font-size:24px;line-height:1.45;font-weight:500;color:{card_dark_fg};max-width:650px;}}
+.domain{{font-family:{_FONT_STACK_MONO};font-size:18px;font-weight:600;color:{card_dark_accent};white-space:nowrap;}}
+</style></head>
+<body>
+<div class="card">
+  <div class="top-strip"><span></span><span></span><span></span></div>
+  <svg class="wm-geo" viewBox="0 0 120 120" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">{mark_color}</svg>
+  <div class="head">
+    <div class="mark-box"><svg viewBox="0 0 120 120" xmlns="http://www.w3.org/2000/svg">{mark_color}</svg></div>
+    <div>
+      <div class="brand-name">{esc_brand}</div>
+      <div class="brand-sub">{esc_sub}</div>
+    </div>
+  </div>
+  <div class="foot">
+    <div class="tagline">{esc_tag}</div>
+    <div class="domain">{esc_web_disp}</div>
+  </div>
+</div>
+</body></html>"""
+
+    card_back_html = f"""<!DOCTYPE html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"/>
+<style>
+*{{box-sizing:border-box;margin:0;padding:0;}}
+html,body{{width:1063px;height:638px;overflow:hidden;background:{light_vars['--bg']};color:{light_vars['--fg']};font-family:{_FONT_STACK_SANS};}}
+.card{{position:relative;width:1063px;height:638px;padding:64px 74px;display:flex;align-items:stretch;justify-content:space-between;gap:44px;background:{light_vars['--bg']};}}
+.left-rail{{position:absolute;top:0;bottom:0;left:0;width:12px;background:{accent};}}
+.info{{flex:1;min-width:0;display:flex;flex-direction:column;justify-content:space-between;padding-left:12px;}}
+.person-name{{font-family:{_FONT_STACK_SERIF};font-size:46px;font-weight:700;line-height:1.15;color:{light_vars['--fg']};}}
+.person-title{{margin-top:10px;font-size:21px;font-weight:600;color:{light_vars['--accent']};letter-spacing:0.02em;}}
+.rule{{height:2px;width:96px;background:{accent};margin:26px 0 24px;}}
+.rows{{display:flex;flex-direction:column;gap:14px;}}
+.row{{display:flex;align-items:baseline;gap:16px;font-size:20px;line-height:1.4;}}
+.lbl{{width:64px;flex-shrink:0;font-family:{_FONT_STACK_MONO};font-size:15px;font-weight:700;letter-spacing:0.08em;color:{light_vars['--fg-sec']};}}
+.val{{color:{light_vars['--fg']};font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}}
+.val-mono{{font-family:{_FONT_STACK_MONO};font-size:19px;}}
+.qr-col{{width:248px;flex-shrink:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;border-left:1px solid {light_vars['--border']};padding-left:34px;}}
+.qr-frame{{width:204px;height:204px;padding:10px;border-radius:14px;background:{light_vars['--surface']};border:1px solid {light_vars['--border-strong']};display:flex;align-items:center;justify-content:center;}}
+.qr-frame svg{{width:184px;height:184px;display:block;}}
+.qr-cap{{font-size:16px;font-weight:600;color:{light_vars['--fg-sec']};letter-spacing:0.06em;}}
+</style></head>
+<body>
+<div class="card">
+  <div class="left-rail"></div>
+  <div class="info">
+    <div>
+      <div class="person-name">{esc_person}</div>
+      <div class="person-title">{esc_title}</div>
+      <div class="rule"></div>
+    </div>
+    <div class="rows">
+      <div class="row"><span class="lbl">TEL</span><span class="val val-mono">{esc_phone}</span></div>
+      <div class="row"><span class="lbl">MAIL</span><span class="val val-mono">{esc_email}</span></div>
+      <div class="row"><span class="lbl">WEB</span><span class="val val-mono">{esc_web_disp}</span></div>
+      <div class="row"><span class="lbl">ADDR</span><span class="val">{esc_addr}</span></div>
+    </div>
+  </div>
+  <div class="qr-col">
+    <div class="qr-frame">{qr_inline}</div>
+    <div class="qr-cap">扫码访问官网</div>
+  </div>
+</div>
+</body></html>"""
+
+    # 2. 紧致横版 Logo SVG（用于信纸 DOCX 与 PDF）
+    horiz_metrics = _compute_horiz_metrics(clean_brand, clean_sub, style_key)
+    horiz_w, horiz_h = horiz_metrics["vb_w"], horiz_metrics["vb_h"]
+    horiz_logo_svg = (
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {horiz_w} {horiz_h}" width="{horiz_w}" height="{horiz_h}" role="img">'
+        f'<g id="brand-mark">{mark_color}</g>'
+        f'<g id="brand-wordmark">'
+        f'<text x="124" y="56.5" font-family="{_FONT_STACK_SANS}" font-size="30" font-weight="700" fill="{ink_light}" letter-spacing="0.02em">{esc_brand}</text>'
+        f'<text x="124" y="86.5" font-family="{_FONT_STACK_SANS}" font-size="14" font-weight="500" fill="{muted_light}" letter-spacing="0.06em">{esc_sub}</text>'
+        f"</g></svg>"
+    )
+    horiz_logo_wrap_html = (
+        "<!DOCTYPE html><html><head><meta charset='utf-8'/>"
+        f"<style>html,body{{margin:0;padding:0;width:{horiz_w}px;height:{horiz_h}px;background:transparent;overflow:hidden;}}"
+        f"svg{{display:block;width:{horiz_w}px;height:{horiz_h}px;}}</style></head>"
+        f"<body>{horiz_logo_svg}</body></html>"
+    )
+
+    # 3. A4 官方信纸 HTML（严格单页 210×297mm）
+    today_cn = datetime.now().strftime("%Y 年 %m 月 %d 日")
+    letterhead_html = f"""<!DOCTYPE html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"/>
+<style>
+@page{{size:A4;margin:0;}}
+*{{box-sizing:border-box;margin:0;padding:0;}}
+html,body{{width:210mm;height:297mm;overflow:hidden;background:#FFFFFF;color:{light_vars['--fg']};font-family:{_FONT_STACK_SANS};}}
+.sheet{{position:relative;width:210mm;height:297mm;padding:18mm 22mm 16mm;display:flex;flex-direction:column;justify-content:space-between;background:#FFFFFF;overflow:hidden;page-break-after:avoid;break-after:avoid;}}
+.ribbon{{position:absolute;top:0;left:0;right:0;height:4.5mm;display:flex;}}
+.ribbon span:nth-child(1){{flex:5;background:{accent_dark};}}
+.ribbon span:nth-child(2){{flex:3;background:{accent};}}
+.ribbon span:nth-child(3){{flex:2;background:{accent_mid};}}
+.wm{{position:absolute;right:-14mm;bottom:24mm;width:84mm;height:84mm;opacity:0.05;pointer-events:none;}}
+.lh-head{{display:flex;align-items:center;justify-content:space-between;gap:12mm;padding-bottom:7mm;border-bottom:1.5pt solid {accent};position:relative;z-index:2;}}
+.lh-logo svg{{height:16mm;width:auto;max-width:104mm;display:block;}}
+.lh-meta{{text-align:right;font-size:9pt;line-height:1.65;color:{light_vars['--fg-sec']};font-family:{_FONT_STACK_MONO};}}
+.lh-body{{flex:1;padding:14mm 0 10mm;position:relative;z-index:2;}}
+.lh-date{{font-size:10pt;color:{light_vars['--fg-sec']};margin-bottom:8mm;}}
+.lh-title{{font-family:{_FONT_STACK_SERIF};font-size:18pt;font-weight:700;color:{light_vars['--fg']};margin-bottom:8mm;letter-spacing:0.02em;}}
+.lh-sal{{font-size:11pt;font-weight:600;margin-bottom:5mm;color:{light_vars['--fg']};}}
+.lh-p{{font-size:10.8pt;line-height:1.85;color:{light_vars['--fg']};margin-bottom:5.5mm;text-align:justify;}}
+.lh-sign{{margin-top:16mm;}}
+.lh-sign-name{{font-family:{_FONT_STACK_SERIF};font-size:13pt;font-weight:700;color:{light_vars['--fg']};}}
+.lh-sign-role{{margin-top:2mm;font-size:9.5pt;color:{light_vars['--accent']};font-weight:600;}}
+.lh-foot{{position:relative;z-index:2;border-top:0.8pt solid {light_vars['--border-strong']};padding-top:4.5mm;display:flex;justify-content:space-between;align-items:center;font-size:8.5pt;color:{light_vars['--fg-sec']};}}
+</style></head>
+<body>
+<div class="sheet">
+  <div class="ribbon"><span></span><span></span><span></span></div>
+  <svg class="wm" viewBox="0 0 120 120" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">{mark_color}</svg>
+  <header class="lh-head">
+    <div class="lh-logo">{horiz_logo_svg}</div>
+    <div class="lh-meta">
+      <div>{esc_web_disp}</div>
+      <div>{esc_email}</div>
+      <div>{esc_phone}</div>
+    </div>
+  </header>
+  <main class="lh-body">
+    <div class="lh-date">{today_cn}</div>
+    <h1 class="lh-title">{esc_brand}官方公函</h1>
+    <p class="lh-sal">敬启者：</p>
+    <p class="lh-p">感谢贵方长期以来对{esc_brand}的信任与支持。本官方信笺严格遵循品牌视觉识别系统规范，采用统一 OKLCH 色板秩序与标准 A4 公函版心，适用于对外正式函件、合作备忘与项目交付说明。</p>
+    <p class="lh-p">如需进一步核对项目细节或预约沟通，欢迎通过邮件（{esc_email}）或电话（{esc_phone}）与我们直接联络。{esc_tag if (clean_tag and clean_tag[-1] in '。！？.!?') else esc_tag + '。'}</p>
+    <div class="lh-sign">
+      <div class="lh-sign-name">{esc_person}</div>
+      <div class="lh-sign-role">{esc_title} · {esc_brand}</div>
+    </div>
+  </main>
+  <footer class="lh-foot">
+    <span>{esc_brand} · {esc_addr}</span>
+    <span>{esc_web_disp}</span>
+  </footer>
+</div>
+</body></html>"""
+
+    # 4. GitHub / 社媒 2:1 官方头图 HTML（1280×640 px，四周留白 >= 72px）
+    social_banner_html = f"""<!DOCTYPE html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"/>
+<style>
+*{{box-sizing:border-box;margin:0;padding:0;}}
+html,body{{width:1280px;height:640px;overflow:hidden;background:{light_vars['--bg']};color:{light_vars['--fg']};font-family:{_FONT_STACK_SANS};}}
+.banner{{position:relative;width:1280px;height:640px;padding:78px 86px;display:flex;align-items:stretch;justify-content:space-between;gap:48px;background:{light_vars['--bg']};overflow:hidden;}}
+.top-bar{{position:absolute;top:0;left:0;right:0;height:12px;display:flex;}}
+.top-bar span:nth-child(1){{flex:4;background:{accent_dark};}}
+.top-bar span:nth-child(2){{flex:3;background:{accent};}}
+.top-bar span:nth-child(3){{flex:2;background:{accent_mid};}}
+.top-bar span:nth-child(4){{flex:1;background:{accent_soft};}}
+.left{{flex:1;min-width:0;display:flex;flex-direction:column;justify-content:space-between;position:relative;z-index:2;}}
+.brand-row{{display:flex;align-items:center;gap:26px;}}
+.brand-row svg{{width:98px;height:98px;flex-shrink:0;display:block;}}
+.b-title{{font-family:{_FONT_STACK_SERIF};font-size:52px;font-weight:700;line-height:1.12;letter-spacing:-0.01em;color:{light_vars['--fg']};}}
+.b-sub{{margin-top:8px;font-size:19px;font-weight:600;letter-spacing:0.1em;color:{light_vars['--accent']};text-transform:uppercase;}}
+.b-tag{{font-size:28px;line-height:1.45;font-weight:500;color:{light_vars['--fg']};max-width:720px;}}
+.pills{{display:flex;flex-wrap:wrap;gap:12px;}}
+.pill{{display:inline-flex;align-items:center;gap:8px;padding:8px 16px;border-radius:999px;background:{light_vars['--surface']};border:1px solid {light_vars['--border-strong']};font-family:{_FONT_STACK_MONO};font-size:15px;font-weight:600;color:{light_vars['--fg-sec']};}}
+.right{{width:280px;flex-shrink:0;position:relative;display:flex;align-items:center;justify-content:flex-end;gap:24px;z-index:2;}}
+.motif-card{{width:214px;height:214px;border-radius:28px;background:{light_vars['--surface']};border:1px solid {light_vars['--border']};display:flex;align-items:center;justify-content:center;padding:28px;}}
+.motif-card svg{{width:152px;height:152px;opacity:0.92;display:block;}}
+.ruler{{display:flex;flex-direction:column;gap:10px;align-items:center;}}
+.sw{{width:26px;height:68px;border-radius:8px;border:1px solid {light_vars['--border-strong']};}}
+.bg-motif{{position:absolute;right:118px;bottom:-112px;width:300px;height:300px;opacity:0.045;pointer-events:none;z-index:1;}}
+</style></head>
+<body>
+<div class="banner">
+  <div class="top-bar"><span></span><span></span><span></span><span></span></div>
+  <svg class="bg-motif" viewBox="0 0 120 120" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">{mark_color}</svg>
+  <div class="left">
+    <div class="brand-row">
+      <svg viewBox="0 0 120 120" xmlns="http://www.w3.org/2000/svg">{mark_color}</svg>
+      <div>
+        <div class="b-title">{esc_brand}</div>
+        <div class="b-sub">{esc_sub}</div>
+      </div>
+    </div>
+    <div class="b-tag">{esc_tag}</div>
+    <div class="pills">
+      <span class="pill">{html.escape(palette_name)}</span>
+      <span class="pill">{html.escape(style_key)}</span>
+      <span class="pill">{esc_web_disp}</span>
+    </div>
+  </div>
+  <div class="right">
+    <div class="motif-card"><svg viewBox="0 0 120 120" xmlns="http://www.w3.org/2000/svg">{mark_color}</svg></div>
+    <div class="ruler">
+      <div class="sw" style="background:{accent_dark}"></div>
+      <div class="sw" style="background:{accent}"></div>
+      <div class="sw" style="background:{accent_mid}"></div>
+      <div class="sw" style="background:{accent_soft}"></div>
+    </div>
+  </div>
+</div>
+</body></html>"""
+
+    # 5. 零 CDN 高对比度双模式商务邮件签名 HTML（严格通过 ui_audit 静态+渲染态双模式 0 Error / 0 Warning）
+    email_sig_path = out_root / "email_signature.html"
+    email_sig_html = f"""<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>{esc_person} — {esc_brand} 商务邮件签名</title>
+<style>
+:root {{
+  color-scheme: light dark;
+{_css_var_lines(light_vars, "  ")}
+}}
+@media (prefers-color-scheme: dark) {{
+  :root:not([data-theme="light"]) {{
+{_css_var_lines(dark_vars, "    ")}
+  }}
+}}
+:root[data-theme="dark"] {{
+  color-scheme: dark;
+{_css_var_lines(dark_vars, "  ")}
+}}
+* {{ box-sizing: border-box; }}
+html, body {{
+  margin: 0;
+  padding: clamp(12px, 3vw, 24px);
+  background: var(--bg);
+  color: var(--fg);
+  font-family: {_FONT_STACK_SANS};
+  font-size: 16px;
+  line-height: 1.5;
+}}
+.sig-wrap {{
+  max-width: 600px;
+  margin: 0 auto;
+}}
+.sig-table {{
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-left: 4px solid var(--accent);
+  border-radius: 10px;
+}}
+.sig-mark-cell {{
+  width: 104px;
+  padding: 20px 16px 20px 20px;
+  vertical-align: top;
+  border-right: 1px solid var(--border);
+}}
+.sig-mark-cell svg {{
+  width: 68px;
+  height: 68px;
+  display: block;
+}}
+.sig-body-cell {{
+  padding: 18px 20px;
+  vertical-align: top;
+}}
+.sig-name {{
+  margin: 0 0 2px;
+  font-family: {_FONT_STACK_SERIF};
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 1.25;
+  color: var(--fg);
+}}
+.sig-role {{
+  margin: 0 0 10px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--accent);
+}}
+.sig-contacts {{
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin-bottom: 6px;
+}}
+.sig-link {{
+  display: inline-flex;
+  align-items: center;
+  min-height: 28px;
+  min-width: 28px;
+  padding: 2px 0;
+  font-size: 14px;
+  font-family: {_FONT_STACK_MONO};
+  color: var(--fg);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  overflow-wrap: anywhere;
+}}
+.sig-link:focus-visible {{
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+  border-radius: 4px;
+}}
+.sig-addr {{
+  margin: 2px 0 0;
+  font-size: 14px;
+  color: var(--fg-sec);
+  overflow-wrap: anywhere;
+}}
+.sig-tag {{
+  margin: 10px 0 0;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  font-size: 13.5px;
+  color: var(--fg);
+  opacity: 0.88;
+  text-wrap: balance;
+}}
+@media (max-width: 480px) {{
+  .sig-table, .sig-table tbody, .sig-table tr, .sig-mark-cell, .sig-body-cell {{
+    display: block;
+    width: 100%;
+  }}
+  .sig-mark-cell {{
+    border-right: none;
+    border-bottom: 1px solid var(--border);
+    padding: 16px 16px 12px;
+  }}
+  .sig-body-cell {{
+    padding: 14px 16px 16px;
+  }}
+}}
+</style>
+</head>
+<body>
+<main class="sig-wrap">
+  <table class="sig-table" role="presentation" cellpadding="0" cellspacing="0">
+    <tbody>
+      <tr>
+        <td class="sig-mark-cell">
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="68" height="68" role="img" aria-label="{esc_brand}">
+            <title>{esc_brand}</title>
+            {mark_color}
+          </svg>
+        </td>
+        <td class="sig-body-cell">
+          <h1 class="sig-name">{esc_person}</h1>
+          <p class="sig-role">{esc_title} · {esc_brand}</p>
+          <div class="sig-contacts">
+            <a class="sig-link" href="tel:{html.escape(tel_href, quote=True)}">{esc_phone}</a>
+            <a class="sig-link" href="mailto:{html.escape(clean_email, quote=True)}">{esc_email}</a>
+            <a class="sig-link" href="{html.escape(clean_web, quote=True)}">{esc_web_disp}</a>
+          </div>
+          <p class="sig-addr">{esc_addr}</p>
+          <p class="sig-tag">{esc_tag}</p>
+        </td>
+      </tr>
+    </tbody>
+  </table>
+</main>
+</body>
+</html>
+"""
+    email_sig_path.write_text(email_sig_html, encoding="utf-8")
+
+    # 统一在单个 Playwright Chromium 会话中光栅化名片正反面、社媒头图、信纸 Logo PNG 与 A4 信纸矢量 PDF
+    card_front_png = out_root / "business_card_front.png"
+    card_back_png = out_root / "business_card_back.png"
+    social_banner_png = out_root / "social_banner_1280x640.png"
+    letterhead_pdf_path = out_root / "letterhead.pdf"
+    letterhead_docx_path = out_root / "letterhead.docx"
+    temp_logo_png = out_root / "_letterhead_logo.png"
+
+    with open_browser() as browser:
+        shot_jobs: list[tuple[Path, str, int, int, int, bool]] = [
+            (card_front_png, card_front_html, 1063, 638, 1, False),
+            (card_back_png, card_back_html, 1063, 638, 1, False),
+            (social_banner_png, social_banner_html, 1280, 640, 1, False),
+        ]
+        if export_docx:
+            shot_jobs.append((temp_logo_png, horiz_logo_wrap_html, horiz_w, horiz_h, 2, True))
+
+        for dest, doc_html, vw, vh, scale, omit_bg in shot_jobs:
+            ctx = browser.new_context(viewport={"width": vw, "height": vh}, device_scale_factor=scale)
+            page = ctx.new_page()
+            try:
+                page.set_content(doc_html, wait_until="load")
+                page.evaluate("() => document.fonts ? document.fonts.ready : true")
+                page.screenshot(path=str(dest), omit_background=omit_bg)
+            finally:
+                page.close()
+                ctx.close()
+
+        if export_pdf:
+            ctx = browser.new_context(viewport={"width": 794, "height": 1123}, device_scale_factor=1)
+            page = ctx.new_page()
+            try:
+                page.set_content(letterhead_html, wait_until="load")
+                page.evaluate("() => document.fonts ? document.fonts.ready : true")
+                page.emulate_media(media="print")
+                page.pdf(
+                    path=str(letterhead_pdf_path),
+                    format="A4",
+                    print_background=True,
+                    prefer_css_page_size=True,
+                )
+            finally:
+                page.close()
+                ctx.close()
+
+    # 印前 3mm 出血 + 裁切线 + 2 页物理尺寸 PDF
+    prepress_info = _build_card_prepress(
+        card_front_png,
+        card_back_png,
+        out_root,
+        bleed_mm=bleed_mm,
+        crop_marks=crop_marks,
+        swatches=[accent_dark, accent, accent_mid, accent_soft, ink_light],
+    )
+
+    # A4 官方信纸 DOCX
+    docx_out_str: str | None = None
+    if export_docx:
+        _build_letterhead_docx(
+            letterhead_docx_path,
+            brand=clean_brand,
+            subtitle=clean_sub,
+            tagline=clean_tag,
+            person_name=clean_person,
+            person_title=clean_title,
+            phone=clean_phone,
+            email=clean_email,
+            website=clean_web,
+            address=clean_addr,
+            logo_png=temp_logo_png,
+            accent_hex=accent,
+            ink_hex=ink_light,
+            muted_hex=muted_light,
+        )
+        docx_out_str = str(letterhead_docx_path)
+        if temp_logo_png.exists():
+            try:
+                temp_logo_png.unlink()
+            except OSError:
+                pass
+
+    pdf_out_str: str | None = None
+    letterhead_pdf_pages = 0
+    if export_pdf and letterhead_pdf_path.is_file():
+        pdf_out_str = str(letterhead_pdf_path)
+        letterhead_pdf_pages = count_pdf_pages(letterhead_pdf_path)
+
+    # 可选全端图标包
+    icon_pack_res: dict[str, Any] | None = None
+    if include_icons:
+        icon_pack_res = brand_kit.export_icon_pack(
+            clean_brand,
+            out_root / "icons",
+            style=style_key,
+            palette_name=palette_name,
+            theme=resolved_theme,
+        )
+
+    manifest_path = out_root / "collateral_manifest.json"
+    result: dict[str, Any] = {
+        "ok": True,
+        "out_dir": str(out_root),
+        "brand": clean_brand,
+        "style": style_key,
+        "is_studio_emblem": style_key in brand_kit.STUDIO_EMBLEM_STYLES,
+        "palette": palette_name,
+        "business_card": {
+            "front_png": str(card_front_png),
+            "back_png": str(card_back_png),
+            "qr_svg": str(qr_svg_path),
+            "qr_info": qr_res,
+            "trim_mm": [90, 54],
+            "trim_px": [1063, 638],
+            **prepress_info,
+        },
+        "letterhead": {
+            "docx": docx_out_str,
+            "pdf": pdf_out_str,
+            "pdf_pages": letterhead_pdf_pages,
+        },
+        "email_signature": {
+            "html": str(email_sig_path),
+        },
+        "social_banner": {
+            "png": str(social_banner_png),
+            "size": [1280, 640],
+        },
+        "icon_pack": icon_pack_res,
+        "manifest": str(manifest_path),
+    }
+    manifest_path.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return result
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="yf-design v4.6.0 零 API 品牌五变体矢量 Logo 套件与出版级品牌 VI 规范书引擎",
@@ -2291,6 +3175,26 @@ def _build_parser() -> argparse.ArgumentParser:
     p_guide.add_argument("--no-png", action="store_true", help="跳过 PNG/OG 卡片光栅化")
     p_guide.add_argument("--json", dest="as_json", action="store_true", help="以 JSON 格式输出结果")
 
+    p_col = sub.add_parser("collateral", help="生成商务 VI 物料包（双面名片+3mm出血PDF、A4信纸DOCX/PDF、邮件签名、2:1社媒头图与全端图标包）")
+    p_col.add_argument("--brand", required=True, help="品牌名称（支持中英文）")
+    p_col.add_argument("--out-dir", type=Path, required=True, help="输出目录")
+    p_col.add_argument("--style", choices=brand_kit.SVG_STYLES, default="golden-spiral", help="几何原语风格")
+    p_col.add_argument("--palette", default="warm-editorial", choices=sorted(ALL_PALETTES.keys()), help="OKLCH 策展色板")
+    p_col.add_argument("--subtitle", default="", help="副标题")
+    p_col.add_argument("--tagline", default="", help="品牌口号")
+    p_col.add_argument("--person-name", default="林知行", help="名片与签名姓名")
+    p_col.add_argument("--person-title", default="设计总监 · Design Director", help="职位头衔")
+    p_col.add_argument("--phone", default="+86 21 6800 2026", help="联系电话")
+    p_col.add_argument("--email", default="studio@example.org", help="联络邮箱")
+    p_col.add_argument("--website", default="https://example.org", help="品牌官网 URL")
+    p_col.add_argument("--address", default="上海市徐汇区淮海中路 1024 号 12F", help="办公地址")
+    p_col.add_argument("--bleed-mm", type=float, default=3.0, help="名片印刷出血毫米数（默认 3.0）")
+    p_col.add_argument("--no-crop-marks", action="store_true", help="不绘制印前裁切线与套准标")
+    p_col.add_argument("--no-icons", action="store_true", help="跳过全端图标包导出")
+    p_col.add_argument("--no-docx", action="store_true", help="跳过 A4 信纸 DOCX 导出")
+    p_col.add_argument("--no-pdf", action="store_true", help="跳过 A4 信纸 PDF 导出")
+    p_col.add_argument("--json", dest="as_json", action="store_true", help="以 JSON 格式输出结果")
+
     return parser
 
 
@@ -2299,7 +3203,7 @@ def main(argv: list[str] | None = None) -> int:
 
     raw_args = list(sys.argv[1:] if argv is None else argv)
     # 省略子命令时默认路由至 guidelines（保留 -h/--help 顶层帮助）
-    if raw_args and raw_args[0] not in ("suite", "guidelines", "-h", "--help"):
+    if raw_args and raw_args[0] not in ("suite", "guidelines", "collateral", "-h", "--help"):
         raw_args = ["guidelines", *raw_args]
 
     parser = _build_parser()
@@ -2314,6 +3218,26 @@ def main(argv: list[str] | None = None) -> int:
             subtitle=args.subtitle,
             export_png=not args.no_png,
             tagline=args.tagline,
+        )
+    elif args.cmd == "collateral":
+        res = build_brand_collateral(
+            args.brand,
+            args.out_dir,
+            style=args.style,
+            palette_name=args.palette,
+            subtitle=args.subtitle,
+            tagline=args.tagline,
+            person_name=args.person_name,
+            person_title=args.person_title,
+            phone=args.phone,
+            email=args.email,
+            website=args.website,
+            address=args.address,
+            bleed_mm=args.bleed_mm,
+            crop_marks=not args.no_crop_marks,
+            include_icons=not args.no_icons,
+            export_docx=not args.no_docx,
+            export_pdf=not args.no_pdf,
         )
     else:
         res = build_brand_guidelines(
@@ -2335,6 +3259,8 @@ def main(argv: list[str] | None = None) -> int:
     else:
         if args.cmd == "suite":
             print(f"已生成品牌五变体 Logo 套件：{res['out_dir']}（6 SVG / {len(res['pngs'])} PNG）")
+        elif args.cmd == "collateral":
+            print(f"已生成品牌商务 VI 物料包：{res['out_dir']}（manifest：{res['manifest']}）")
         else:
             print(f"已生成品牌 VI 规范书：{res['html']}" + (f" | PDF ({res['pdf_pages']} 页)：{res['pdf']}" if res.get("pdf") else ""))
     return 0 if res.get("ok") else 1
