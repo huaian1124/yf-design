@@ -1,14 +1,14 @@
 ---
 name: yf-design
-description: 统一视觉设计与学术文档出版技能（融合 yf-image v2.1.0、yf-aesthetic v1.4.0 与品牌设计体系）。支持 W3C DTCG/CSS/Tailwind v4 设计令牌、React/TSX 无障碍组件库、4 套反 AI 味 UI 骨架与改版对比看板（ui-kit）、存量 AI 味网页一键无损自动改版（ui-fix）、网页与应用 UI 静态+浅/深色真浏览器渲染审美审查、声明式 yf-project.json/yaml 11 阶段全栈交付编排与跨资产 OKLCH 品牌 DNA 审计（bundle）、商业社媒多页视觉卡片套组与长信息图（cards，支持直嵌 14 类矢量商图）、海报 5 模板/商品实拍一键直出（product-flow）/3mm 印刷出血裁切与真分组 PSD、顶会 A0/A1 学术会议展板与 Elsevier/Cell/Nature 精准尺寸 Graphical Abstract、离线 GrabCut+导向滤波+PyMatting 前景去色溢与物理双层阴影实景合成转 PSD、12 套结构化品牌徽标（含 8 套黄金比例徽标）/全端图标包（icon-pack）/商务 VI 物料包（collateral：3mm 出血名片/A4 信纸/邮件签名/头图）/出版级 VI 规范书/ISO V1–V10 矢量 QR 码、交互式前后对比滑块与领域筛选离线审阅看板 v2（review）、存量 Word/PDF 反向导入与国内 6 校学位论文 + GB/T 7714-2015 DOCX/PDF（PyMuPDF 真罗马/正文页码重印）/LaTeX 11 模板真编译、形式审查与存量 Word 自动修复、XLSX 动态公式与三线表、FT/Economist/McKinsey/Editorial 14 类零 CDN 商业 SVG 图表（editorial-chart）、一页纸高管多图数据简报（storyboard）、纯矢量 LaTeX PGFPlots 科研出图（pgfplots）、原始 CSV/Excel 智能一键成图及存量 Word/Excel 丑图高清替换（from-data），以及 AI 生图、科研统计自动检验、顶刊 22 类全科配图/Sugiyama 分层架构图与期刊复合图组图器。
+description: 统一视觉设计与学术文档出版技能（融合 yf-image v2.1.0、yf-aesthetic v1.4.0 与品牌设计体系）。支持 W3C DTCG/CSS/Tailwind v4 设计令牌、React/TSX 无障碍组件库、4 套反 AI 味 UI 骨架与改版对比看板（ui-kit）、存量 AI 味网页一键无损自动改版（ui-fix）、网页与应用 UI 静态+浅/深色真浏览器渲染审美审查、声明式 yf-project.json/yaml 11 阶段全栈交付编排与跨资产 OKLCH 品牌 DNA 审计（bundle）、商业社媒多页视觉卡片套组与长信息图（cards，支持直嵌 18 类矢量商图）、海报 5 模板/商品实拍一键直出（product-flow）/3mm 印刷出血裁切与真分组 PSD、顶会 A0/A1 学术会议展板与 Elsevier/Cell/Nature 精准尺寸 Graphical Abstract、离线 GrabCut+导向滤波+PyMatting 前景去色溢与物理双层阴影实景合成转 PSD、12 套结构化品牌徽标（含 8 套黄金比例徽标）/全端图标包（icon-pack）/商务 VI 物料包（collateral：3mm 出血名片/A4 信纸/邮件签名/头图）/出版级 VI 规范书/ISO V1–V10 矢量 QR 码、交互式前后对比滑块与领域筛选离线审阅看板 v2（review）、存量 Word/PDF 反向导入与国内 6 校学位论文 + GB/T 7714-2015 DOCX/PDF（PyMuPDF 真罗马/正文页码重印）/LaTeX 11 模板真编译、形式审查与存量 Word 自动修复、XLSX 动态公式与三线表、FT/Economist/McKinsey/Editorial 18 类零 CDN 商业 SVG 图表（editorial-chart，含 Sparkline 评分卡表/中国34省及全球六边形瓦片地图/Squarified 矩形树图/山脊图）、一页纸高管多图数据简报（storyboard）、纯矢量 LaTeX PGFPlots 科研出图（pgfplots）、可二次拖拽编辑 .drawio 系统架构图与 2.5D 神经网络张量图（arch-diagram）、原始 CSV/Excel 智能一键成图及存量 Word/Excel 丑图高清替换（from-data），以及 AI 生图、科研统计自动检验、顶刊 23 类全科配图（含 UpSet 多集合交集图）/Sugiyama 分层架构图与期刊复合图组图器。
 license: MIT
 metadata:
-  version: "5.7.0"
+  version: "5.8.0"
 ---
 
-# yf-design v5.7.0
+# yf-design v5.8.0
 
-> **统一总入口**：所有能力均可通过 `scripts/yf_design.py <子命令>` 统一调用（36 项：`paper`/`docx`/`pdf`/`latex`/`bib`/`paper-audit`/`paper-fix`/`conference-poster`/`graphical-abstract`/`table`/`figure`/`stats`/`compose`/`editorial-chart`/`from-data`/`storyboard`/`pgfplots`/`poster`/`factory`/`studio`/`cards`/`cutout`/`brand`/`brand-guide`/`qr`/`image-gen`/`palette`/`extract-palette`/`audit-image`/`ui-audit`/`ui-kit`/`ui-fix`/`review`/`bundle`/`doctor`/`showcase`），亦 100% 兼容各子脚本直调。
+> **统一总入口**：所有能力均可通过 `scripts/yf_design.py <子命令>` 统一调用（37 项：`paper`/`docx`/`pdf`/`latex`/`bib`/`paper-audit`/`paper-fix`/`conference-poster`/`graphical-abstract`/`table`/`figure`/`stats`/`compose`/`editorial-chart`/`from-data`/`storyboard`/`pgfplots`/`arch-diagram`/`poster`/`factory`/`studio`/`cards`/`cutout`/`brand`/`brand-guide`/`qr`/`image-gen`/`palette`/`extract-palette`/`audit-image`/`ui-audit`/`ui-kit`/`ui-fix`/`review`/`bundle`/`doctor`/`showcase`），亦 100% 兼容各子脚本直调。
 
 ## 全局铁律（所有媒介通用）
 
@@ -29,5 +29,5 @@ metadata:
 | 专业 Excel（`.xlsx`）公式/三线表、原始 CSV/Excel 智能一键成图与存量 Word/Excel 丑图高清替换（`from-data`） | [表格与三线表](references/tables-xlsx.md) | `scripts/table_builder.py`、`scripts/data_to_chart.py` |
 | 出版级 PDF 排版（离线公式/代码块）、拆合转图、抽取、中文水印与视觉审计 | [出版级 PDF](references/pdf-publish.md) | `scripts/pdf_builder.py`、`scripts/aesthetic_audit.py` |
 | LaTeX 论文（11 模板含 6 校预设/GB7714/代码块/子图）静态校验、真编译日志诊断与视觉审计 | [LaTeX 论文双引擎](references/latex-paper.md) | `scripts/latex_builder.py`、`scripts/gbt7714.py`、`scripts/thesis_presets.py` |
-| 商业 14 类 SVG 商图（`editorial-chart`）、一页纸简报（`storyboard`）、纯矢量 LaTeX `pgfplots`、科研 22 类配图与复合组图器 | [生图与科研配图](references/image-and-figures.md) | `scripts/viz_editorial.py`、`scripts/viz_storyboard.py`、`scripts/figure_pgfplots.py`、`scripts/data_to_chart.py`、`scripts/stats_engine.py`、`scripts/figure_chart.py`、`scripts/figure_advanced.py`、`scripts/figure_clinical_omics.py`、`scripts/diagram_layout.py`、`scripts/figure_composer.py`、`scripts/image_gen.py` |
+| 商业 18 类 SVG 商图（`editorial-chart`）、一页纸简报、`.drawio`/2.5D 架构图（`arch-diagram`）、`pgfplots` 与科研 23 类配图 | [生图与科研配图](references/image-and-figures.md) | `scripts/viz_editorial.py`、`scripts/viz_storyboard.py`、`scripts/arch_diagram.py`、`scripts/figure_pgfplots.py`、`scripts/data_to_chart.py`、`scripts/stats_engine.py`、`scripts/figure_chart.py`、`scripts/figure_advanced.py`、`scripts/figure_clinical_omics.py`、`scripts/diagram_layout.py`、`scripts/figure_composer.py`、`scripts/image_gen.py` |
 | 首次初始化、分能力依赖安装与 `--doctor` 只读环境自检 | [安装与运行环境](references/install.md) | `scripts/setup_runtime.py` |

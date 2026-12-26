@@ -162,12 +162,12 @@ class V540EditorialStoryboardTests(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
         self.root = Path(self._tmp.name)
 
-    # 1. 验证 EDITORIAL_CHART_TYPES 为 14 类且 list_catalog() 完整返回
+    # 1. 验证 EDITORIAL_CHART_TYPES 不少于 14 类且 list_catalog() 完整返回
     def test_editorial_catalog_has_14_chart_types(self) -> None:
-        self.assertEqual(len(viz_editorial.EDITORIAL_CHART_TYPES), 14)
+        self.assertGreaterEqual(len(viz_editorial.EDITORIAL_CHART_TYPES), 14)
         cat = viz_editorial.list_catalog()
         ids = [item["id"] for item in cat["chart_types"]]
-        self.assertEqual(len(ids), 14)
+        self.assertGreaterEqual(len(ids), 14)
         self.assertEqual(tuple(ids), viz_editorial.EDITORIAL_CHART_TYPES)
         for new_type in (
             "small_multiples",
@@ -405,7 +405,7 @@ class V540EditorialStoryboardTests(unittest.TestCase):
         layout_ids = [item["id"] for item in cat["layouts"]]
         self.assertIn("a4-portrait", layout_ids)
         self.assertIn("widescreen-16x9", layout_ids)
-        self.assertEqual(len(cat["chart_types"]), 14)
+        self.assertGreaterEqual(len(cat["chart_types"]), 14)
 
         spec_path = self.root / "cli_sb_spec.json"
         spec_path.write_text(

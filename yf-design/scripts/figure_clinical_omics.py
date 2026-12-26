@@ -18,6 +18,7 @@ CLINICAL_OMICS_PANEL_TYPES: frozenset[str] = frozenset({
     "pca_ellipse",
     "bland_altman",
     "sankey",
+    "upset",
 })
 
 
@@ -1590,13 +1591,265 @@ def _draw_sankey(
     }
 
 
+def _draw_upset(
+    ax,
+    panel: dict[str, Any],
+    colors: list[str],
+    theme: dict[str, Any],
+) -> dict[str, Any]:
+    """绘制 Nature Methods 规范多集合交集矩阵图 UpSet（100% 单 ax 内嵌，兼容复合图编排）。"""
+    max_inter = max(1, int(panel.get("max_intersections", 12)))
+    sort_sets = bool(panel.get("sort_sets", True))
+    title = str(panel.get("title", ""))
+
+    memberships = panel.get("memberships")
+    set_list: list[dict[str, Any]] = []
+    inter_list: list[dict[str, Any]] = []
+    total_elements = 0
+
+    if isinstance(memberships, dict) and memberships:
+        # 原始集合成员模式：自动精确计算全部互斥交集
+        norm_sets: dict[str, set[Any]] = {}
+        elem_to_sets: dict[Any, list[str]] = {}
+        for s_name, members in memberships.items():
+            sname = str(s_name)
+            mset = set(members or [])
+            norm_sets[sname] = mset
+            for el in mset:
+                elem_to_sets.setdefault(el, []).append(sname)
+
+        for sname, mset in norm_sets.items():
+            set_list.append({"name": sname, "size": len(mset)})
+
+        combo_counts: dict[tuple[str, ...], int] = {}
+        for el, s_names in elem_to_sets.items():
+            key = tuple(sorted(set(s_names)))
+            combo_counts[key] = combo_counts.get(key, 0) + 1
+
+        ranked = sorted(combo_counts.items(), key=lambda kv: (-kv[1], len(kv[0]), kv[0]))
+        hl_combos = {
+            tuple(sorted(str(x) for x in h))
+            for h in (panel.get("highlight_sets") or [])
+            if isinstance(h, (list, tuple, set))
+        }
+        for combo, cnt in ranked[:max_inter]:
+            inter_list.append({
+                "sets": list(combo),
+                "size": int(cnt),
+                "highlight": combo in hl_combos,
+            })
+        total_elements = len(elem_to_sets)
+    else:
+        raw_sets = panel.get("sets") or []
+        raw_inter = panel.get("intersections") or []
+        if not raw_sets or not raw_inter:
+            raise ValueError("upset 图表需要 sets + intersections 或 memberships 输入。")
+        for idx, s in enumerate(raw_sets):
+            if not isinstance(s, dict):
+                continue
+            set_list.append({
+                "name": str(s.get("name") or s.get("label") or f"Set {idx + 1}"),
+                "size": max(0, int(round(float(s.get("size", 0))))),
+            })
+        for it in raw_inter[:max_inter]:
+            if not isinstance(it, dict):
+                continue
+            inter_list.append({
+                "sets": [str(x) for x in (it.get("sets") or [])],
+                "size": max(0, int(round(float(it.get("size", 0))))),
+                "highlight": bool(it.get("highlight", False)),
+            })
+        if panel.get("total_elements") is not None:
+            total_elements = int(panel["total_elements"])
+        else:
+            total_elements = sum(it["size"] for it in inter_list)
+
+    if not set_list or not inter_list:
+        raise ValueError("upset 缺少有效的集合或交集数据。")
+
+    if sort_sets:
+        set_list.sort(key=lambda d: (-d["size"], d["name"]))
+
+    n_sets = len(set_list)
+    n_inter = len(inter_list)
+    set_names = [s["name"] for s in set_list]
+    set_idx_map = {nm: i for i, nm in enumerate(set_names)}
+
+    # 关闭外层占位轴边框，通过 inset_axes 在单 ax 内精确划分四区（左条 / 中名 / 右上柱 / 右下点阵）
+    ax.axis("off")
+
+    bot_y = 0.13
+    mat_h = min(0.42, max(0.24, 0.068 * n_sets))
+    bar_y = bot_y + mat_h + 0.055
+    bar_h = max(0.30, 0.90 - bar_y)
+
+    max_lbl_len = max((len(nm) for nm in set_names), default=4)
+    left_w = 0.21
+    lbl_w = min(0.22, max(0.11, max_lbl_len * 0.0115))
+    gap_x = 0.014
+    left_x = 0.03
+    lbl_x = left_x + left_w + gap_x
+    mat_x = lbl_x + lbl_w + gap_x
+    mat_w = max(0.38, 0.98 - mat_x)
+
+    ax_top = ax.inset_axes([mat_x, bar_y, mat_w, bar_h])
+    ax_mat = ax.inset_axes([mat_x, bot_y, mat_w, mat_h])
+    ax_sets = ax.inset_axes([left_x, bot_y, left_w, mat_h])
+    ax_lbl = ax.inset_axes([lbl_x, bot_y, lbl_w, mat_h])
+
+    bg = theme["bg"]
+    ink = theme["ink"]
+    sec = theme["semantic"]["text_secondary"]
+    accent_col = colors[0] if colors else "#0B4F6C"
+    base_col = palette.ensure_contrast(colors[1] if len(colors) > 1 else ink, bg, dark_bg=False, min_ratio=3.5)
+    muted_dot = palette.nudge_away_from_tailwind("#D4D8DF")
+    zebra_bg = palette.nudge_away_from_tailwind("#F1F3F6")
+
+    # 1. 右上区：交集基数柱状图
+    ax_top.set_facecolor(bg)
+    ax_top.spines["top"].set_visible(False)
+    ax_top.spines["right"].set_visible(False)
+    ax_top.spines["bottom"].set_color(sec)
+    ax_top.spines["left"].set_color(sec)
+    ax_top.set_axisbelow(True)
+    ax_top.grid(True, axis="y", linestyle="--", linewidth=0.55, alpha=0.25)
+
+    xs_inter = np.arange(n_inter, dtype=float)
+    inter_sizes = [it["size"] for it in inter_list]
+    max_int_sz = max(inter_sizes) if inter_sizes else 1
+    bar_cols = [accent_col if it["highlight"] else base_col for it in inter_list]
+    bar_w = min(0.62, max(0.36, 0.72 - 0.015 * n_inter))
+
+    ax_top.bar(xs_inter, inter_sizes, width=bar_w, color=bar_cols, edgecolor="none", zorder=3)
+    for ci, sz in enumerate(inter_sizes):
+        ax_top.text(
+            ci,
+            sz + max_int_sz * 0.025,
+            str(sz),
+            ha="center",
+            va="bottom",
+            fontsize=7.4 if n_inter <= 10 else 6.6,
+            fontweight="bold",
+            color=accent_col if inter_list[ci]["highlight"] else ink,
+            zorder=4,
+        )
+    ax_top.set_xlim(-0.5, n_inter - 0.5)
+    ax_top.set_ylim(0, max_int_sz * 1.18 if max_int_sz > 0 else 1.0)
+    ax_top.set_xticks([])
+    ax_top.set_ylabel(_sanitize(panel.get("ylabel") or "Intersection Size"), fontsize=8.4, fontweight="bold", color=ink)
+    ax_top.tick_params(axis="y", labelsize=7.5, colors=sec)
+
+    # 2. 右下区：集合交集点阵（严格对齐上方柱中心 X）
+    ax_mat.set_facecolor(bg)
+    for sp in ax_mat.spines.values():
+        sp.set_visible(False)
+    ax_mat.set_xticks([])
+    ax_mat.set_yticks([])
+    ax_mat.set_xlim(-0.5, n_inter - 0.5)
+    ax_mat.set_ylim(n_sets - 0.5, -0.5)
+
+    for r in range(n_sets):
+        if r % 2 == 1:
+            ax_mat.axhspan(r - 0.5, r + 0.5, color=zebra_bg, alpha=0.65, zorder=0)
+
+    dot_s = 58 if n_inter <= 10 else 42
+    for ci, it in enumerate(inter_list):
+        active_rows = sorted(set_idx_map[s] for s in it["sets"] if s in set_idx_map)
+        col_c = accent_col if it["highlight"] else ink
+        for r in range(n_sets):
+            if r not in active_rows:
+                ax_mat.scatter([ci], [r], s=dot_s * 0.85, color=muted_dot, edgecolors="none", zorder=2)
+        if len(active_rows) >= 2:
+            ax_mat.plot(
+                [ci, ci],
+                [active_rows[0], active_rows[-1]],
+                color=col_c,
+                linewidth=1.8,
+                solid_capstyle="round",
+                zorder=3,
+            )
+        if active_rows:
+            ax_mat.scatter(
+                [ci] * len(active_rows),
+                active_rows,
+                s=dot_s,
+                color=col_c,
+                edgecolors="none",
+                zorder=4,
+            )
+
+    # 3. 左下区：各集合总规模水平条形图（向右对齐贴近集合名称栏，向左延伸）
+    ax_sets.set_facecolor(bg)
+    ax_sets.spines["top"].set_visible(False)
+    ax_sets.spines["left"].set_visible(False)
+    ax_sets.spines["right"].set_color(sec)
+    ax_sets.spines["bottom"].set_color(sec)
+    ax_sets.set_axisbelow(True)
+    ax_sets.grid(True, axis="x", linestyle="--", linewidth=0.5, alpha=0.22)
+
+    ys_sets = np.arange(n_sets, dtype=float)
+    set_sizes = [s["size"] for s in set_list]
+    max_set_sz = max(set_sizes) if set_sizes else 1
+    set_bar_col = colors[2] if len(colors) > 2 else base_col
+    ax_sets.barh(ys_sets, set_sizes, height=0.56, color=set_bar_col, edgecolor="none", zorder=3)
+    for ri, sz in enumerate(set_sizes):
+        ax_sets.text(
+            sz + max_set_sz * 0.04,
+            ri,
+            str(sz),
+            ha="right",
+            va="center",
+            fontsize=7.2,
+            fontweight="bold",
+            color=ink,
+            zorder=4,
+        )
+    ax_sets.set_xlim(max_set_sz * 1.32 if max_set_sz > 0 else 1.0, 0.0)
+    ax_sets.set_ylim(n_sets - 0.5, -0.5)
+    ax_sets.set_yticks([])
+    ax_sets.set_xlabel(_sanitize(panel.get("set_size_label") or "Set Size"), fontsize=8.0, fontweight="bold", color=ink)
+    ax_sets.tick_params(axis="x", labelsize=7.2, colors=sec)
+
+    # 4. 中间专属集合名称槽（严格与点阵与左侧条同行居中对齐，杜绝压线重叠）
+    ax_lbl.set_facecolor(bg)
+    ax_lbl.axis("off")
+    ax_lbl.set_xlim(0.0, 1.0)
+    ax_lbl.set_ylim(n_sets - 0.5, -0.5)
+    lbl_fs = 8.2 if max_lbl_len <= 10 else (7.4 if max_lbl_len <= 15 else 6.6)
+    for ri, nm in enumerate(set_names):
+        ax_lbl.text(
+            0.5,
+            ri,
+            _sanitize(nm),
+            ha="center",
+            va="center",
+            fontsize=lbl_fs,
+            fontweight="bold",
+            color=ink,
+        )
+
+    if title:
+        ax.set_title(_sanitize(title), fontsize=11.2, fontweight="bold", pad=8, loc="left")
+
+    return {
+        "stats": {
+            "n_sets": n_sets,
+            "n_intersections": n_inter,
+            "max_intersection": int(max_int_sz),
+            "total_elements": int(total_elements),
+        },
+        "brackets": [],
+        "diagram_nodes": None,
+    }
+
+
 def draw_clinical_omics_panel(
     ax,
     panel: dict[str, Any],
     colors: list[str],
     theme: dict[str, Any],
 ) -> dict[str, Any]:
-    """顶刊 5 类临床与生信科研图统一路由入口（kaplan_meier / clustermap / pca_ellipse / bland_altman / sankey）。"""
+    """顶刊 6 类临床与生信科研图统一路由入口（kaplan_meier / clustermap / pca_ellipse / bland_altman / sankey / upset）。"""
     kind = str(panel.get("type", "")).lower().strip()
     if kind == "kaplan_meier":
         return _draw_kaplan_meier(ax, panel, colors, theme)
@@ -1608,4 +1861,6 @@ def draw_clinical_omics_panel(
         return _draw_bland_altman(ax, panel, colors, theme)
     if kind == "sankey":
         return _draw_sankey(ax, panel, colors, theme)
+    if kind == "upset":
+        return _draw_upset(ax, panel, colors, theme)
     raise ValueError(f"不支持的临床/生信科研图类型：{kind}")

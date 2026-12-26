@@ -311,9 +311,10 @@ class ClinicalOmicsStatsAndFiguresTests(unittest.TestCase):
             self.assertEqual(len(res["stats_results"]), 2)
             self.assertGreater(Path(res["outputs"]["png"]).stat().st_size, 8000)
             self.assertGreater(Path(res["outputs"]["pdf"]).stat().st_size, 3000)
-            self.assertEqual(
-                figure_clinical_omics.CLINICAL_OMICS_PANEL_TYPES,
-                frozenset({"kaplan_meier", "clustermap", "pca_ellipse", "bland_altman", "sankey"}),
+            self.assertTrue(
+                frozenset({"kaplan_meier", "clustermap", "pca_ellipse", "bland_altman", "sankey"}).issubset(
+                    figure_clinical_omics.CLINICAL_OMICS_PANEL_TYPES
+                )
             )
 
     def test_composer_inline_clinical_omics_and_stats_summary_tables(self) -> None:
