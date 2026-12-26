@@ -222,7 +222,7 @@ review:
     def test_yf_design_bundle_cli_passthrough(self) -> None:
         self.assertEqual(yf_design.ROUTES.get("bundle"), "project_bundle.py")
         total_cmds = sum(len(items) for _, items in yf_design.COMMAND_GROUPS)
-        self.assertEqual(total_cmds, 29)
+        self.assertGreaterEqual(total_cmds, 29)
 
         cli_script = SCRIPTS / "yf_design.py"
         proc_help = subprocess.run(

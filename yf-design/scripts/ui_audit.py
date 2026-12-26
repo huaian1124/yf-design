@@ -15,6 +15,7 @@ if str(SCRIPT_DIR) not in sys.path:
 from palette import (
     AI_PURPLE_BLUE_HEXES,
     _parse_hex,
+    check_wcag_contrast,
     contrast_ratio,
     detect_tailwind_hexes,
 )
@@ -47,8 +48,133 @@ def _normalize_hex(raw: str) -> str:
     return s
 
 
+def _is_dtcg_payload(data: Any) -> bool:
+    """递归检测 JSON 对象是否包含 W3C DTCG 令牌字段（$value / $type）。"""
+    if not isinstance(data, dict):
+        return False
+    if "$value" in data or "$type" in data:
+        return True
+    return any(_is_dtcg_payload(v) for v in data.values() if isinstance(v, dict))
+
+
+def _is_dtcg_file(path: Path) -> bool:
+    """判断 JSON 文件是否为 W3C DTCG 令牌文件，避免对普通 JSON 误触发。"""
+    if path.name.lower().endswith(".dtcg.json"):
+        return True
+    if path.suffix.lower() != ".json":
+        return False
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except Exception:
+        return False
+    return _is_dtcg_payload(data)
+
+
+def audit_dtcg_tokens(path: Path) -> list[dict[str, Any]]:
+    """校验 W3C DTCG 设计令牌文件：检测 Tailwind 默认脏色、语义深浅对比度与缺失 $type。"""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except Exception:
+        return []
+    if not isinstance(data, dict):
+        return []
+    if not path.name.lower().endswith(".dtcg.json") and not _is_dtcg_payload(data):
+        return []
+
+    findings: list[dict[str, Any]] = []
+    rel = str(path)
+
+    def _walk(node: dict[str, Any], prefix: str, inherited_type: str | None) -> None:
+        node_type = node.get("$type")
+        eff_type = node_type if isinstance(node_type, str) and node_type.strip() else inherited_type
+        if "$value" in node:
+            token_path = prefix or "<root>"
+            if not eff_type:
+                findings.append({
+                    "rule": "dtcg",
+                    "code": "dtcg-missing-type",
+                    "severity": "warn",
+                    "location": f"{rel}:{token_path}",
+                    "evidence": f"DTCG 令牌 {token_path} 包含 $value 但缺少 $type 字段",
+                    "fix": "为该令牌或其父分组补充标准 W3C DTCG $type（如 color / dimension / fontFamily）。",
+                    "retest": "重新运行 ui_audit.py，确认 dtcg-missing-type 为 0。",
+                })
+            val = node.get("$value")
+            if eff_type == "color" and isinstance(val, str):
+                m = HEX_RE.search(val)
+                if m:
+                    hex_norm = _normalize_hex(m.group(1))
+                    tw_hits = detect_tailwind_hexes([hex_norm])
+                    if tw_hits:
+                        findings.append({
+                            "rule": "08/09/10",
+                            "code": "dtcg-tailwind-default",
+                            "severity": "error",
+                            "location": f"{rel}:{token_path}",
+                            "evidence": f"DTCG 颜色令牌 {token_path} 命中 Tailwind 默认原值色 #{tw_hits[0]}",
+                            "fix": "使用 palette.py 的 OKLCH 引擎与 nudge_away_from_tailwind 替换裸用 Tailwind 默认色。",
+                            "retest": "重新运行 ui_audit.py，确认 dtcg-tailwind-default 为 0。",
+                        })
+            return
+
+        for key, child in node.items():
+            if key.startswith("$"):
+                continue
+            if isinstance(child, dict):
+                next_prefix = f"{prefix}.{key}" if prefix else key
+                _walk(child, next_prefix, eff_type)
+
+    _walk(data, "", None)
+
+    def _extract_hex(group: Any, key: str) -> str | None:
+        if not isinstance(group, dict):
+            return None
+        tok = group.get(key)
+        if not isinstance(tok, dict):
+            return None
+        raw_val = tok.get("$value")
+        if not isinstance(raw_val, str):
+            return None
+        m = HEX_RE.search(raw_val)
+        return f"#{_normalize_hex(m.group(1))}" if m else None
+
+    semantic_root = data.get("color", {}).get("semantic") if isinstance(data.get("color"), dict) else None
+    if isinstance(semantic_root, dict):
+        for mode in ("light", "dark"):
+            mode_group = semantic_root.get(mode)
+            if not isinstance(mode_group, dict):
+                continue
+            fg_hex = _extract_hex(mode_group, "fg")
+            bg_hex = _extract_hex(mode_group, "bg")
+            surf_hex = _extract_hex(mode_group, "surface")
+            checked_pairs: list[tuple[str, str]] = []
+            if fg_hex and bg_hex:
+                checked_pairs.append(("bg", bg_hex))
+            if fg_hex and surf_hex and surf_hex != bg_hex:
+                checked_pairs.append(("surface", surf_hex))
+            for bg_name, target_bg in checked_pairs:
+                res = check_wcag_contrast(fg_hex, target_bg)
+                if not res["pass"]:
+                    findings.append({
+                        "rule": "14",
+                        "code": "dtcg-low-contrast",
+                        "severity": "error",
+                        "location": f"{rel}:color.semantic.{mode}",
+                        "evidence": (
+                            f"DTCG 语义令牌 {mode}.fg ({res['fg']}) / {mode}.{bg_name} ({res['bg']}) "
+                            f"对比度 {res['ratio']:.2f}:1 < 4.5:1"
+                        ),
+                        "fix": "使用 palette.ensure_contrast 拉大明度差，使语义前景与背景对比度 ≥ 4.5:1。",
+                        "retest": "重新运行 ui_audit.py，确认 dtcg-low-contrast 为 0。",
+                    })
+
+    return findings
+
+
 def audit_file(path: Path) -> list[dict[str, Any]]:
-    """对单个前端源文件执行 yf-aesthetic 16 条规则的静态可测项核查。"""
+    """对单个前端源文件或 DTCG 令牌文件执行 yf-aesthetic 规则静态核查。"""
+    if path.suffix.lower() == ".json":
+        return audit_dtcg_tokens(path)
     text = path.read_text(encoding="utf-8", errors="replace")
     findings: list[dict[str, Any]] = []
     rel = str(path)
@@ -439,11 +565,13 @@ def audit_rendered_html(
 def collect_targets(paths: list[Path]) -> list[Path]:
     files: list[Path] = []
     for p in paths:
-        if p.is_file() and p.suffix.lower() in TEXT_EXTS:
+        if p.is_file() and (p.suffix.lower() in TEXT_EXTS or _is_dtcg_file(p)):
             files.append(p)
         elif p.is_dir():
             for child in sorted(p.rglob("*")):
-                if child.is_file() and child.suffix.lower() in TEXT_EXTS:
+                if child.is_file() and (
+                    child.suffix.lower() in TEXT_EXTS or child.name.lower().endswith(".dtcg.json")
+                ):
                     if any(part in {"node_modules", ".git", "dist", ".yf-design-runtime", "__pycache__"} for part in child.parts):
                         continue
                     files.append(child)

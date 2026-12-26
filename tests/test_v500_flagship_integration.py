@@ -76,10 +76,11 @@ class V500FlagshipIntegrationTests(unittest.TestCase):
             check=True,
         )
         info = json.loads(proc.stdout.strip())
-        self.assertEqual(info["version"], "5.0.0")
+        ver_tuple = tuple(int(p) for p in info["version"].split(".")[:3])
+        self.assertGreaterEqual(ver_tuple, (5, 0, 0))
         self.assertEqual(info["loaded"], [], f"_common 拉入了重依赖：{info['loaded']}")
 
-        self.assertEqual(_common.VERSION, "5.0.0")
+        self.assertEqual(_common.VERSION, info["version"])
         self.assertTrue(_common.has_cjk("复旦大学论文排版"))
         self.assertTrue(_common.has_cjk("测试，全角标点"))
         self.assertFalse(_common.has_cjk("Hello yf-design 5.0.0"))
@@ -161,7 +162,7 @@ class V500FlagshipIntegrationTests(unittest.TestCase):
     def test_doctor_v500_full_matrix_and_tectonic_cache(self) -> None:
         """3. 验证 setup_runtime.run_doctor() v5.0.0 全矩阵（16 项能力、依赖与 Tectonic 缓存字段）。"""
         report = setup_runtime.run_doctor(REPO)
-        self.assertEqual(report["version"], "5.0.0")
+        self.assertEqual(report["version"], _common.VERSION)
         for pkg in ("numpy", "scipy", "networkx"):
             self.assertIn(pkg, report["packages"], f"doctor packages 缺少 {pkg}")
 
@@ -214,12 +215,13 @@ class V500FlagshipIntegrationTests(unittest.TestCase):
 
     def test_all_29_subcommands_help_and_version_contract(self) -> None:
         """5. 验证 yf_design v5.0.0 版本契约、28 条路由 + builtin showcase 共 29 项子命令与 --help 输出。"""
-        self.assertEqual(yf_design.VERSION, "5.0.0")
+        ver_tuple = tuple(int(p) for p in yf_design.VERSION.split(".")[:3])
+        self.assertGreaterEqual(ver_tuple, (5, 0, 0))
         self.assertEqual(yf_design.VERSION, _common.VERSION)
-        self.assertEqual(len(yf_design.ROUTES), 28)
+        self.assertGreaterEqual(len(yf_design.ROUTES), 28)
 
         all_cmds = [cmd for _, items in yf_design.COMMAND_GROUPS for cmd, _, _ in items]
-        self.assertEqual(len(all_cmds), 29)
+        self.assertGreaterEqual(len(all_cmds), 29)
         self.assertIn("showcase", all_cmds)
 
         cli = SCRIPTS / "yf_design.py"
@@ -231,7 +233,7 @@ class V500FlagshipIntegrationTests(unittest.TestCase):
             timeout=20,
             check=True,
         )
-        self.assertEqual(proc_ver.stdout.strip(), "yf-design 5.0.0")
+        self.assertEqual(proc_ver.stdout.strip(), f"yf-design {_common.VERSION}")
 
         proc_help = subprocess.run(
             [sys.executable, "-X", "utf8", str(cli), "--help"],

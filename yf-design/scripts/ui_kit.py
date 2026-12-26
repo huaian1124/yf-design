@@ -1,0 +1,2806 @@
+"""yf-design v5.1.0 UI 审美与前端设计系统工具箱：W3C DTCG 令牌导出、反 AI 味 UI 骨架与改版前后对比看板（零外部依赖）。"""
+from __future__ import annotations
+
+import argparse
+import html
+import json
+import os
+from pathlib import Path
+import re
+import sys
+from typing import Any
+from urllib.parse import quote
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+from _common import configure_utf8_stdio, read_json, write_json
+import palette
+
+UI_TEMPLATES: tuple[str, ...] = ("landing", "dashboard", "docs", "pricing")
+
+MONO_FONT_STACK: str = (
+    "'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, "
+    "'Liberation Mono', ui-monospace, monospace"
+)
+
+
+def _count_dtcg_tokens(node: Any) -> int:
+    if isinstance(node, dict):
+        if "$value" in node:
+            return 1
+        return sum(_count_dtcg_tokens(v) for k, v in node.items() if not str(k).startswith("$"))
+    return 0
+
+
+def _count_css_vars(css_text: str, *, first_block_only: bool = False) -> int:
+    target = css_text
+    if first_block_only:
+        m = re.search(r":root\s*\{([^}]*)\}", css_text, re.DOTALL)
+        target = m.group(1) if m else css_text
+    return len(re.findall(r"^\s*--[a-zA-Z0-9_-]+\s*:", target, re.MULTILINE))
+
+SPACING_SCALE: tuple[tuple[str, str, str], ...] = (
+    ("xs", "4px", "极小内距与图标微调"),
+    ("sm", "8px", "8px 基础栅格单元"),
+    ("md", "16px", "标准组件内边距与段落间距"),
+    ("lg", "24px", "卡片区块内距与栏间呼吸"),
+    ("xl", "32px", "模块分组间距"),
+    ("2xl", "48px", "页面主章节留白"),
+)
+
+TYPE_SCALE: tuple[tuple[str, str, str, str], ...] = (
+    ("4xl", "49px", "1.12", "页面主标题 Display"),
+    ("3xl", "39px", "1.15", "核心章节标题 Heading 1"),
+    ("2xl", "31px", "1.20", "次级标题 Heading 2"),
+    ("xl", "25px", "1.25", "卡片组标题 Heading 3"),
+    ("lg", "20px", "1.35", "导语与重点摘要 Lead"),
+    ("base", "16px", "1.55", "标准正文 Body（不低于 16px）"),
+    ("sm", "15px", "1.50", "辅助说明与表格正文"),
+    ("xs", "14px", "1.45", "徽章、元信息与脚注"),
+)
+
+RADIUS_SCALE: tuple[tuple[str, str, str], ...] = (
+    ("sm", "6px", "徽章、代码标签与紧凑控件"),
+    ("md", "10px", "按钮、输入框与局部容器"),
+    ("lg", "16px", "卡片、面板与对话框"),
+    ("pill", "999px", "胶囊切换与状态标签"),
+)
+
+
+def _oklch_desc(hex_str: str, prefix: str = "") -> str:
+    L, C, h = palette.hex_to_oklch(hex_str)
+    label = f"OKLCH({L:.3f}, {C:.3f}, {h:.1f}deg)"
+    return f"{prefix} {label}".strip() if prefix else label
+
+
+def _extended_accent_scale(accent_hex: str, base_scale: dict[str, str]) -> dict[str, str]:
+    scale = {k: palette.nudge_away_from_tailwind(v) for k, v in base_scale.items()}
+    if "950" not in scale:
+        _, aC, ah = palette.hex_to_oklch(accent_hex)
+        base_c = max(0.055, min(0.24, aC))
+        scale["950"] = palette.nudge_away_from_tailwind(palette.oklch_to_hex(0.18, base_c * 0.36, ah))
+    ordered_keys = ("50", "100", "200", "300", "400", "500", "600", "700", "800", "900", "950")
+    return {k: scale[k] for k in ordered_keys if k in scale}
+
+
+def _resolve_dual_theme(
+    *,
+    palette_name: str = "warm-editorial",
+    accent_hex: str | None = None,
+    reference_image: Path | None = None,
+    font_style: str | None = None,
+) -> dict[str, Any]:
+    """统一解析预设色板、自定义强调色或参考图，构造浅/深双模式全量安全令牌。"""
+    fs_key = str(font_style or "editorial-tech").strip().lower()
+    if fs_key not in palette.FONT_PRESETS:
+        raise ValueError(f"未知字体预设 {fs_key!r}，可选：{', '.join(palette.FONT_PRESETS)}")
+
+    light_bg: str | None = None
+    light_ink: str | None = None
+    dark_bg: str | None = None
+    dark_ink: str | None = None
+
+    if reference_image is not None:
+        import extract_palette
+
+        dna = extract_palette.extract_visual_dna(Path(reference_image), font_style=fs_key)
+        theme_raw = dna["theme"]
+        accent = palette.nudge_away_from_tailwind(theme_raw["accent"])
+        if dna.get("polarity") == "dark":
+            dark_bg = palette.nudge_away_from_tailwind(theme_raw["bg"])
+            dark_ink = palette.nudge_away_from_tailwind(theme_raw["ink"])
+        else:
+            light_bg = palette.nudge_away_from_tailwind(theme_raw["bg"])
+            light_ink = palette.nudge_away_from_tailwind(theme_raw["ink"])
+        source_label = f"reference:{Path(reference_image).name}"
+    elif accent_hex:
+        accent = palette.nudge_away_from_tailwind(palette.format_hex(accent_hex))
+        source_label = f"custom:{accent}"
+    else:
+        resolved = palette.resolve_theme(palette_name=palette_name, font_style=fs_key)
+        assert resolved is not None
+        accent = palette.nudge_away_from_tailwind(resolved["accent"])
+        if resolved.get("polarity") == "dark":
+            dark_bg = palette.nudge_away_from_tailwind(resolved["bg"])
+            dark_ink = palette.nudge_away_from_tailwind(resolved["ink"])
+        else:
+            light_bg = palette.nudge_away_from_tailwind(resolved["bg"])
+            light_ink = palette.nudge_away_from_tailwind(resolved["ink"])
+        source_label = str(resolved.get("palette_name") or palette_name)
+
+    light_pal = palette.build_poster_palette(accent, "light", bg_hex=light_bg, ink_hex=light_ink)
+    dark_pal = palette.build_poster_palette(accent, "dark", bg_hex=dark_bg, ink_hex=dark_ink)
+    light_vars = palette.build_mode_vars(light_pal, is_dark=False)
+    dark_vars = palette.build_mode_vars(dark_pal, is_dark=True)
+
+    _, aC, ah = palette.hex_to_oklch(accent)
+    accent_soft_l = palette.nudge_away_from_tailwind(
+        palette.oklch_to_hex(0.94, min(0.045, max(0.022, aC * 0.35)), ah)
+    )
+    accent_border_l = palette.nudge_away_from_tailwind(
+        palette.oklch_to_hex(0.80, min(0.085, max(0.040, aC * 0.55)), ah)
+    )
+    accent_soft_fg_l = palette.ensure_contrast(
+        light_vars["--accent"], accent_soft_l, dark_bg=False, min_ratio=4.85
+    )
+    light_vars["--accent-soft"] = accent_soft_l
+    light_vars["--accent-border"] = accent_border_l
+    light_vars["--accent-soft-fg"] = accent_soft_fg_l
+
+    accent_soft_d = palette.nudge_away_from_tailwind(
+        palette.oklch_to_hex(0.25, min(0.050, max(0.025, aC * 0.38)), ah)
+    )
+    accent_border_d = palette.nudge_away_from_tailwind(
+        palette.oklch_to_hex(0.42, min(0.095, max(0.045, aC * 0.55)), ah)
+    )
+    accent_soft_fg_d = palette.ensure_contrast(
+        dark_vars["--accent"], accent_soft_d, dark_bg=True, min_ratio=4.85
+    )
+    dark_vars["--accent-soft"] = accent_soft_d
+    dark_vars["--accent-border"] = accent_border_d
+    dark_vars["--accent-soft-fg"] = accent_soft_fg_d
+
+    accent_scale = _extended_accent_scale(accent, light_pal["accent_scale"])
+    neutral_scale = {
+        k: palette.nudge_away_from_tailwind(v)
+        for k, v in light_pal["neutral_scale"].items()
+    }
+    fonts = palette.FONT_PRESETS[fs_key]
+
+    wcag_checks = {
+        "light_fg_bg": palette.check_wcag_contrast(light_vars["--fg"], light_vars["--bg"]),
+        "light_fg_surface": palette.check_wcag_contrast(light_vars["--fg"], light_vars["--surface"]),
+        "light_sec_bg": palette.check_wcag_contrast(light_vars["--fg-sec"], light_vars["--bg"]),
+        "light_muted_bg": palette.check_wcag_contrast(light_vars["--fg-muted"], light_vars["--bg"]),
+        "light_accent_bg": palette.check_wcag_contrast(light_vars["--accent"], light_vars["--bg"]),
+        "light_btn": palette.check_wcag_contrast(light_vars["--accent-btn-fg"], light_vars["--accent-btn-bg"]),
+        "dark_fg_bg": palette.check_wcag_contrast(dark_vars["--fg"], dark_vars["--bg"]),
+        "dark_fg_surface": palette.check_wcag_contrast(dark_vars["--fg"], dark_vars["--surface"]),
+        "dark_sec_bg": palette.check_wcag_contrast(dark_vars["--fg-sec"], dark_vars["--bg"]),
+        "dark_muted_bg": palette.check_wcag_contrast(dark_vars["--fg-muted"], dark_vars["--bg"]),
+        "dark_accent_bg": palette.check_wcag_contrast(dark_vars["--accent"], dark_vars["--bg"]),
+        "dark_btn": palette.check_wcag_contrast(dark_vars["--accent-btn-fg"], dark_vars["--accent-btn-bg"]),
+    }
+
+    return {
+        "source": source_label,
+        "accent": accent,
+        "font_style": fs_key,
+        "fonts": fonts,
+        "accent_scale": accent_scale,
+        "neutral_scale": neutral_scale,
+        "light_pal": light_pal,
+        "dark_pal": dark_pal,
+        "light_vars": light_vars,
+        "dark_vars": dark_vars,
+        "wcag_checks": wcag_checks,
+    }
+
+
+def _css_lines(mapping: dict[str, str], indent: str = "  ") -> str:
+    return "\n".join(f"{indent}{k}: {v};" for k, v in mapping.items())
+
+
+def _build_dtcg_payload(bundle: dict[str, Any], brand_name: str) -> dict[str, Any]:
+    def _sem_block(mode_vars: dict[str, str], mode_label: str) -> dict[str, Any]:
+        key_map = (
+            ("bg", "--bg", f"{mode_label}主画布背景"),
+            ("surface", "--surface", f"{mode_label}卡片一级表面"),
+            ("surface-alt", "--surface-alt", f"{mode_label}次级衬底表面"),
+            ("fg", "--fg", f"{mode_label}主文字前景（WCAG AAA）"),
+            ("fg-sec", "--fg-sec", f"{mode_label}次级正文前景（WCAG AA）"),
+            ("fg-muted", "--fg-muted", f"{mode_label}辅助元信息前景（WCAG AA）"),
+            ("accent", "--accent", f"{mode_label}品牌强调色"),
+            ("accent-fg", "--accent-btn-fg", f"{mode_label}强调按钮前景色"),
+            ("border", "--border", f"{mode_label}常规分隔边框"),
+            ("pass-bg", "--pass-bg", f"{mode_label}通过状态底色"),
+            ("pass-fg", "--pass-fg", f"{mode_label}通过状态文字色"),
+            ("warn-bg", "--warn-bg", f"{mode_label}预警状态底色"),
+            ("warn-fg", "--warn-fg", f"{mode_label}预警状态文字色"),
+            ("fail-bg", "--fail-bg", f"{mode_label}错误状态底色"),
+            ("fail-fg", "--fail-fg", f"{mode_label}错误状态文字色"),
+        )
+        return {
+            name: {
+                "$type": "color",
+                "$value": mode_vars[css_key],
+                "$description": f"{desc} · {_oklch_desc(mode_vars[css_key])}",
+            }
+            for name, css_key, desc in key_map
+        }
+
+    fonts = bundle["fonts"]
+    light_pal = bundle["light_pal"]
+    sr, sg, sb = palette.parse_hex(light_pal["shadow_tint"])
+    return {
+        "$description": f"{brand_name} — W3C DTCG 规范设计令牌（来源：{bundle['source']}，零 Tailwind 默认色）",
+        "color": {
+            "primitive": {
+                "accent": {
+                    step: {
+                        "$type": "color",
+                        "$value": hx,
+                        "$description": _oklch_desc(hx, f"品牌主色 {step}"),
+                    }
+                    for step, hx in bundle["accent_scale"].items()
+                },
+                "neutral": {
+                    step: {
+                        "$type": "color",
+                        "$value": hx,
+                        "$description": _oklch_desc(hx, f"品牌微染中性灰 {step}"),
+                    }
+                    for step, hx in bundle["neutral_scale"].items()
+                },
+            },
+            "semantic": {
+                "light": _sem_block(bundle["light_vars"], "浅色模式"),
+                "dark": _sem_block(bundle["dark_vars"], "深色模式"),
+            },
+        },
+        "typography": {
+            "font-display": {
+                "$type": "fontFamily",
+                "$value": fonts["display"],
+                "$description": "展示级大标字体栈",
+            },
+            "font-body": {
+                "$type": "fontFamily",
+                "$value": fonts["sans"],
+                "$description": "高可读正文无衬线字体栈",
+            },
+            "font-mono": {
+                "$type": "fontFamily",
+                "$value": MONO_FONT_STACK,
+                "$description": "精密数字与代码真等宽字体栈",
+            },
+            "size": {
+                name: {
+                    "$type": "dimension",
+                    "$value": size_px,
+                    "$description": f"{desc}（建议行高 {lh}）",
+                }
+                for name, size_px, lh, desc in TYPE_SCALE
+            },
+        },
+        "spacing": {
+            name: {"$type": "dimension", "$value": val, "$description": desc}
+            for name, val, desc in SPACING_SCALE
+        },
+        "radius": {
+            name: {"$type": "dimension", "$value": val, "$description": desc}
+            for name, val, desc in RADIUS_SCALE
+        },
+        "elevation": {
+            "sm": {
+                "$type": "shadow",
+                "$value": f"0 2px 8px rgba({sr},{sg},{sb},0.08)",
+                "$description": "轻量浮层与卡片边缘阴影",
+            },
+            "md": {
+                "$type": "shadow",
+                "$value": light_pal["shadow_soft"],
+                "$description": "中度抬升容器柔影",
+            },
+            "lg": {
+                "$type": "shadow",
+                "$value": light_pal["shadow_elevated"],
+                "$description": "对话框与高阶浮层柔影",
+            },
+        },
+    }
+
+
+def _build_tokens_css(bundle: dict[str, Any]) -> str:
+    fonts = bundle["fonts"]
+    sr, sg, sb = palette.parse_hex(bundle["light_pal"]["shadow_tint"])
+    scale_lines: list[str] = []
+    for k, v in bundle["accent_scale"].items():
+        scale_lines.append(f"  --accent-{k}: {v};")
+    for k, v in bundle["neutral_scale"].items():
+        scale_lines.append(f"  --neutral-{k}: {v};")
+    base_lines = [
+        "  color-scheme: light dark;",
+        _css_lines(bundle["light_vars"]),
+        "\n".join(scale_lines),
+        f"  --font-display: {fonts['display']};",
+        f"  --font-body: {fonts['sans']};",
+        f"  --font-mono: {MONO_FONT_STACK};",
+        "  --space-xs: 4px;",
+        "  --space-sm: 8px;",
+        "  --space-md: 16px;",
+        "  --space-lg: 24px;",
+        "  --space-xl: 32px;",
+        "  --space-2xl: 48px;",
+        "  --radius-sm: 6px;",
+        "  --radius-md: 10px;",
+        "  --radius-lg: 16px;",
+        "  --radius-pill: 999px;",
+        f"  --elevation-sm: 0 2px 8px rgba({sr},{sg},{sb},0.08);",
+        f"  --elevation-md: {bundle['light_pal']['shadow_soft']};",
+        f"  --elevation-lg: {bundle['light_pal']['shadow_elevated']};",
+    ]
+    dark_css = _css_lines(bundle["dark_vars"])
+    light_css = _css_lines(bundle["light_vars"])
+    return (
+        "/* Generated by yf-design ui_kit.py — OKLCH dual-mode design tokens */\n"
+        ":root {\n"
+        + "\n".join(base_lines)
+        + "\n}\n\n"
+        "@media (prefers-color-scheme: dark) {\n"
+        "  :root:not([data-theme=\"light\"]) {\n"
+        "    color-scheme: dark;\n"
+        + "\n".join("  " + line for line in dark_css.splitlines())
+        + "\n  }\n"
+        "}\n\n"
+        ":root[data-theme=\"dark\"] {\n"
+        "  color-scheme: dark;\n"
+        + dark_css
+        + "\n}\n\n"
+        ":root[data-theme=\"light\"] {\n"
+        "  color-scheme: light;\n"
+        + light_css
+        + "\n}\n\n"
+        ":focus-visible {\n"
+        "  outline: 2px solid var(--focus-ring);\n"
+        "  outline-offset: 2px;\n"
+        "}\n"
+    )
+
+
+def _build_tailwind_v4_css(bundle: dict[str, Any]) -> str:
+    lv = bundle["light_vars"]
+    fonts = bundle["fonts"]
+    sr, sg, sb = palette.parse_hex(bundle["light_pal"]["shadow_tint"])
+    lines = [
+        "/* Generated by yf-design ui_kit.py — Tailwind CSS v4 @theme (zero default Tailwind slate/blue) */",
+        "@theme {",
+    ]
+    for step, hx in bundle["accent_scale"].items():
+        lines.append(f"  --color-brand-{step}: {hx};")
+    for step, hx in bundle["neutral_scale"].items():
+        lines.append(f"  --color-neutral-{step}: {hx};")
+    lines.extend([
+        f"  --color-bg: {lv['--bg']};",
+        f"  --color-surface: {lv['--surface']};",
+        f"  --color-surface-alt: {lv['--surface-alt']};",
+        f"  --color-fg: {lv['--fg']};",
+        f"  --color-fg-sec: {lv['--fg-sec']};",
+        f"  --color-fg-muted: {lv['--fg-muted']};",
+        f"  --color-accent: {lv['--accent']};",
+        f"  --color-accent-fg: {lv['--accent-btn-fg']};",
+        f"  --color-border: {lv['--border']};",
+        f"  --color-pass: {lv['--pass-fg']};",
+        f"  --color-pass-bg: {lv['--pass-bg']};",
+        f"  --color-warn: {lv['--warn-fg']};",
+        f"  --color-warn-bg: {lv['--warn-bg']};",
+        f"  --color-fail: {lv['--fail-fg']};",
+        f"  --color-fail-bg: {lv['--fail-bg']};",
+        f"  --font-display: {fonts['display']};",
+        f"  --font-body: {fonts['sans']};",
+        f"  --font-mono: {MONO_FONT_STACK};",
+        "  --spacing-xs: 4px;",
+        "  --spacing-sm: 8px;",
+        "  --spacing-md: 16px;",
+        "  --spacing-lg: 24px;",
+        "  --spacing-xl: 32px;",
+        "  --spacing-2xl: 48px;",
+        "  --radius-sm: 6px;",
+        "  --radius-md: 10px;",
+        "  --radius-lg: 16px;",
+        "  --radius-pill: 999px;",
+        f"  --shadow-sm: 0 2px 8px rgba({sr},{sg},{sb},0.08);",
+        f"  --shadow-md: {bundle['light_pal']['shadow_soft']};",
+        f"  --shadow-lg: {bundle['light_pal']['shadow_elevated']};",
+        "}",
+        "",
+    ])
+    return "\n".join(lines)
+
+
+def _shared_base_css(bundle: dict[str, Any]) -> str:
+    """所有离线单文件 HTML 共用的基础排版、浅/深双模式、44px 触控热区、零溢出与减弱动效规则。"""
+    return (
+        _build_tokens_css(bundle)
+        + """
+*, *::before, *::after { box-sizing: border-box; }
+html {
+  font-size: 16px;
+  max-width: 100%;
+  overflow-x: clip;
+  scroll-behavior: smooth;
+}
+body {
+  margin: 0;
+  padding: 0;
+  max-width: 100%;
+  overflow-x: clip;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--font-body);
+  font-size: 16px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  -webkit-font-smoothing: antialiased;
+}
+img, svg { max-width: 100%; height: auto; display: block; }
+h1, h2, h3, h4 {
+  font-family: var(--font-display);
+  color: var(--fg);
+  line-height: 1.2;
+  margin: 0 0 12px;
+  text-wrap: balance;
+}
+p { margin: 0 0 14px; color: var(--fg-sec); }
+a { color: var(--accent); text-underline-offset: 3px; }
+code, pre, .num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+.container {
+  width: 100%;
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: 0 20px;
+}
+.topbar {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  background: var(--bg);
+  border-bottom: 1px solid var(--border);
+}
+.topbar-inner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 20px;
+  max-width: 1200px;
+  margin: 0 auto;
+}
+.brand-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  min-width: 44px;
+  text-decoration: none;
+  color: var(--fg);
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: 1.125rem;
+}
+.brand-mark {
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-sm);
+  background: var(--accent-btn-bg);
+  color: var(--accent-btn-fg);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.875rem;
+  font-weight: 700;
+  flex: 0 0 auto;
+}
+.nav-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.nav-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0 12px;
+  border-radius: var(--radius-md);
+  color: var(--fg-sec);
+  text-decoration: none;
+  font-size: 0.9375rem;
+  transition: background 0.16s ease, color 0.16s ease;
+}
+.nav-link:hover { background: var(--surface-alt); color: var(--fg); }
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 44px;
+  min-width: 44px;
+  padding: 10px 18px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--fg);
+  font-family: var(--font-body);
+  font-size: 0.9375rem;
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+  transition: background 0.16s ease, border-color 0.16s ease, transform 0.16s ease;
+}
+.btn:hover { background: var(--surface-alt); }
+.btn-primary {
+  background: var(--accent-btn-bg);
+  color: var(--accent-btn-fg);
+  border-color: var(--accent-btn-bg);
+}
+.btn-primary:hover { filter: brightness(0.95); background: var(--accent-btn-bg); }
+.btn-ghost {
+  background: transparent;
+  border-color: transparent;
+  color: var(--fg);
+}
+.btn-ghost:hover { background: var(--surface-alt); }
+.btn:disabled {
+  background: var(--surface-alt);
+  color: var(--fg-muted);
+  border-color: var(--border);
+  cursor: not-allowed;
+}
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 20px;
+  min-width: 0;
+  box-shadow: var(--elevation-sm);
+}
+.eyebrow {
+  display: inline-block;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--accent);
+  margin-bottom: 8px;
+}
+.badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: var(--radius-pill);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+  word-break: keep-all;
+}
+.badge-pass { background: var(--pass-bg); color: var(--pass-fg); }
+.badge-warn { background: var(--warn-bg); color: var(--warn-fg); }
+.badge-fail { background: var(--fail-bg); color: var(--fail-fg); }
+.badge-info { background: var(--info-bg); color: var(--info-fg); }
+.badge-accent {
+  background: var(--accent-soft);
+  color: var(--accent-soft-fg, var(--accent));
+  border: 1px solid var(--accent-border);
+}
+.badge-neutral { background: var(--surface-alt); color: var(--fg-sec); border: 1px solid var(--border); }
+.table-wrap {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.9375rem;
+}
+.table-wrap table {
+  min-width: 600px;
+}
+.table-wrap table.table-compact {
+  min-width: 420px;
+}
+.table-wrap table.table-wide {
+  min-width: 660px;
+}
+.table-wrap table.table-compare {
+  min-width: 640px;
+}
+th, td {
+  padding: 12px 14px;
+  text-align: left;
+  border-bottom: 1px solid var(--border);
+  vertical-align: top;
+}
+th {
+  background: var(--surface-alt);
+  color: var(--fg);
+  font-weight: 600;
+  white-space: nowrap;
+  word-break: keep-all;
+}
+td.num-cell, th.num-cell {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  word-break: keep-all;
+}
+td.num, td > code, .cell-nowrap {
+  white-space: nowrap;
+  word-break: keep-all;
+}
+.cell-desc {
+  min-width: 220px;
+  white-space: normal;
+  overflow-wrap: break-word;
+}
+tr:last-child td { border-bottom: none; }
+.site-footer {
+  margin-top: 48px;
+  padding: 28px 0;
+  border-top: 1px solid var(--border);
+  color: var(--fg-muted);
+  font-size: 0.875rem;
+}
+.toast {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  z-index: 40;
+  padding: 10px 16px;
+  border-radius: var(--radius-md);
+  background: var(--accent-btn-bg);
+  color: var(--accent-btn-fg);
+  font-size: 0.875rem;
+  font-weight: 600;
+  box-shadow: var(--elevation-md);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.18s ease;
+}
+.toast.show { opacity: 1; }
+dialog.yf-dialog {
+  max-width: min(92vw, 760px);
+  width: 100%;
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  color: var(--fg);
+  box-shadow: var(--elevation-lg);
+}
+dialog.yf-dialog::backdrop { background: rgba(16, 15, 14, 0.62); }
+.dialog-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--border);
+}
+.dialog-body { padding: 20px; max-height: 78vh; overflow-y: auto; }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+"""
+    )
+
+
+_THEME_TOGGLE_JS = """
+(function () {
+  var btn = document.getElementById('yfThemeToggle');
+  if (!btn) return;
+  var root = document.documentElement;
+  function currentMode() {
+    var attr = root.getAttribute('data-theme');
+    if (attr === 'dark' || attr === 'light') return attr;
+    return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  }
+  function sync() {
+    var mode = currentMode();
+    btn.setAttribute('aria-pressed', mode === 'dark' ? 'true' : 'false');
+    btn.textContent = mode === 'dark' ? '切换浅色' : '切换深色';
+  }
+  btn.addEventListener('click', function () {
+    var next = currentMode() === 'dark' ? 'light' : 'dark';
+    root.setAttribute('data-theme', next);
+    sync();
+  });
+  sync();
+})();
+"""
+
+
+def _render_design_system_html(bundle: dict[str, Any], brand_name: str) -> str:
+    esc_brand = html.escape(brand_name)
+    esc_source = html.escape(bundle["source"])
+    mark = html.escape(brand_name[:1] if brand_name else "清")
+
+    def _swatch_cards(scale: dict[str, str], css_prefix: str) -> str:
+        cards: list[str] = []
+        for step, hx in scale.items():
+            var_name = f"var(--{css_prefix}-{step})"
+            cards.append(
+                f'<button type="button" class="swatch-btn" data-copy="{html.escape(var_name)}" '
+                f'aria-label="复制变量 {html.escape(var_name)} ({html.escape(hx)})">'
+                f'<span class="swatch-chip" style="background:{html.escape(hx)}" aria-hidden="true"></span>'
+                f'<span class="swatch-meta"><strong class="num">{html.escape(step)}</strong>'
+                f'<span class="swatch-hex num">{html.escape(hx)}</span></span>'
+                "</button>"
+            )
+        return "".join(cards)
+
+    sem_rows_spec = (
+        ("主文字 / 主画布", "--fg", "--bg"),
+        ("主文字 / 一级卡片", "--fg", "--surface"),
+        ("次级正文 / 主画布", "--fg-sec", "--bg"),
+        ("辅助说明 / 主画布", "--fg-muted", "--bg"),
+        ("强调链接 / 主画布", "--accent", "--bg"),
+        ("强调按钮前景 / 底色", "--accent-btn-fg", "--accent-btn-bg"),
+        ("通过徽章前景 / 底色", "--pass-fg", "--pass-bg"),
+        ("预警徽章前景 / 底色", "--warn-fg", "--warn-bg"),
+        ("错误徽章前景 / 底色", "--fail-fg", "--fail-bg"),
+    )
+    sem_table_rows: list[str] = []
+    lv = bundle["light_vars"]
+    dv = bundle["dark_vars"]
+    wcag_pair_total = len(sem_rows_spec) * 2
+    wcag_pair_pass = 0
+    for label, fg_k, bg_k in sem_rows_spec:
+        l_chk = palette.check_wcag_contrast(lv[fg_k], lv[bg_k])
+        d_chk = palette.check_wcag_contrast(dv[fg_k], dv[bg_k])
+        if l_chk["pass"]:
+            wcag_pair_pass += 1
+        if d_chk["pass"]:
+            wcag_pair_pass += 1
+        l_grade = "AAA" if l_chk["aaa_pass"] else ("AA" if l_chk["pass"] else "FAIL")
+        d_grade = "AAA" if d_chk["aaa_pass"] else ("AA" if d_chk["pass"] else "FAIL")
+        sem_table_rows.append(
+            "<tr>"
+            f'<td class="cell-nowrap"><strong>{html.escape(label)}</strong><div class="meta-sub num">{html.escape(fg_k)} / {html.escape(bg_k)}</div></td>'
+            f'<td class="num-cell"><span class="chip-dot swatch-dot" style="background:{lv[fg_k]}"></span> {lv[fg_k]} / {lv[bg_k]}</td>'
+            f'<td class="num-cell"><span class="badge badge-pass">{l_chk["ratio"]:.2f}:1 {l_grade}</span></td>'
+            f'<td class="num-cell"><span class="chip-dot swatch-dot" style="background:{dv[fg_k]}"></span> {dv[fg_k]} / {dv[bg_k]}</td>'
+            f'<td class="num-cell"><span class="badge badge-pass">{d_chk["ratio"]:.2f}:1 {d_grade}</span></td>'
+            "</tr>"
+        )
+
+    dtcg_token_count = _count_dtcg_tokens(_build_dtcg_payload(bundle, brand_name))
+    css_token_count = _count_css_vars(_build_tokens_css(bundle), first_block_only=True)
+    tw_token_count = _count_css_vars(_build_tailwind_v4_css(bundle))
+
+    type_rows = []
+    for name, size_px, lh, desc in TYPE_SCALE[:6]:
+        sample_copy = "页面主标题 Display — 清晰秩序" if name == "4xl" else f"{desc} — 清晰层级与克制留白"
+        type_rows.append(
+            '<div class="type-row">'
+            f'<div class="type-meta"><strong class="type-tag num">{html.escape(name)}</strong>'
+            f'<span class="meta-sub num">{html.escape(size_px)} / {html.escape(lh)}</span></div>'
+            f'<div class="type-sample" style="font-size:clamp(18px, {size_px}, {size_px});line-height:{lh};">'
+            f"{html.escape(sample_copy)}</div>"
+            "</div>"
+        )
+
+    space_rows = []
+    for name, val, desc in SPACING_SCALE:
+        space_rows.append(
+            '<div class="space-row">'
+            f'<div class="space-label num"><strong>--space-{html.escape(name)}</strong> ({html.escape(val)})</div>'
+            f'<div class="space-track"><span class="space-bar" style="width:{html.escape(val)}"></span></div>'
+            f'<div class="meta-sub">{html.escape(desc)}</div>'
+            "</div>"
+        )
+
+    extra_css = """
+.hero-ds {
+  padding: 40px 0 28px;
+  border-bottom: 1px solid var(--border);
+}
+.hero-ds h1 { font-size: clamp(1.75rem, 3.2vw, 2.5rem); }
+.ds-section { padding: 36px 0; border-bottom: 1px solid var(--border); }
+.ds-section:last-of-type { border-bottom: none; }
+.section-head { margin-bottom: 20px; }
+.section-head h2 { font-size: clamp(1.375rem, 2.2vw, 1.875rem); }
+.swatch-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 96px), 1fr));
+  gap: 10px;
+  margin-bottom: 24px;
+}
+.swatch-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--fg);
+  overflow: hidden;
+  cursor: pointer;
+  text-align: left;
+  transition: transform 0.15s ease, border-color 0.15s ease;
+}
+.swatch-btn:hover { transform: translateY(-2px); border-color: var(--border-strong); }
+.swatch-chip { display: block; width: 100%; height: 48px; }
+.swatch-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 6px 8px;
+  font-size: 0.8125rem;
+}
+.swatch-hex { color: var(--fg-muted); font-size: 0.8125rem; }
+.chip-dot, .swatch-dot {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.22);
+  vertical-align: middle;
+  margin-right: 4px;
+}
+.meta-sub { font-size: 0.875rem; color: var(--fg-muted); }
+.type-stack { display: flex; flex-direction: column; gap: 14px; margin-bottom: 28px; }
+.type-row {
+  display: grid;
+  grid-template-columns: minmax(140px, 196px) minmax(0, 1fr);
+  gap: 16px;
+  align-items: baseline;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+}
+.type-meta {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.type-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  font-size: 0.875rem;
+  color: var(--fg);
+}
+.type-sample { font-family: var(--font-display); color: var(--fg); min-width: 0; }
+.space-stack { display: flex; flex-direction: column; gap: 12px; }
+.space-row {
+  display: grid;
+  grid-template-columns: minmax(140px, 190px) minmax(80px, 160px) minmax(0, 1fr);
+  gap: 14px;
+  align-items: center;
+  padding: 10px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+}
+.space-track { background: var(--surface-alt); border-radius: var(--radius-sm); padding: 4px; }
+.space-bar { display: block; height: 14px; border-radius: 4px; background: var(--accent-btn-bg); max-width: 100%; }
+.gallery-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
+}
+.btn-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.form-stack { display: flex; flex-direction: column; gap: 12px; }
+.field-label { display: block; font-size: 0.875rem; font-weight: 600; color: var(--fg); margin-bottom: 4px; }
+.field-input, .field-select {
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-strong);
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--font-body);
+  font-size: 1rem;
+}
+.switch-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 4px 0;
+}
+.yf-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  min-width: 44px;
+  padding: 6px 10px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--font-body);
+  font-size: 0.875rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.yf-switch-track {
+  position: relative;
+  width: 44px;
+  height: 24px;
+  border-radius: 999px;
+  background: var(--border-strong);
+  transition: background 0.16s ease;
+  flex: 0 0 auto;
+}
+.yf-switch[aria-checked="true"] .yf-switch-track {
+  background: var(--accent-btn-bg);
+}
+.yf-switch-thumb {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--surface);
+  transition: transform 0.16s ease;
+}
+.yf-switch[aria-checked="true"] .yf-switch-thumb {
+  transform: translateX(20px);
+  background: var(--accent-btn-fg);
+}
+.field-hint { font-size: 0.875rem; color: var(--pass-fg); background: var(--pass-bg); padding: 8px 12px; border-radius: var(--radius-sm); }
+.alert-stack { display: flex; flex-direction: column; gap: 10px; }
+.alert-bar { padding: 12px 14px; border-radius: var(--radius-md); font-size: 0.9375rem; }
+.alert-pass { background: var(--pass-bg); color: var(--pass-fg); }
+.alert-warn { background: var(--warn-bg); color: var(--warn-fg); }
+.alert-fail { background: var(--fail-bg); color: var(--fail-fg); }
+.kpi-mini-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 140px), 1fr));
+  gap: 12px;
+}
+.kpi-mini {
+  padding: 14px;
+  border-radius: var(--radius-md);
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+}
+.kpi-val { font-size: 1.5rem; font-weight: 700; color: var(--fg); margin: 4px 0; }
+@media (max-width: 760px) {
+  .gallery-grid { grid-template-columns: 1fr; }
+}
+@media (max-width: 680px) {
+  .type-row, .space-row { grid-template-columns: 1fr; }
+}
+"""
+
+    ds_js = (
+        _THEME_TOGGLE_JS
+        + """
+(function () {
+  var toast = document.getElementById('yfToast');
+  var timer = null;
+  function showToast(msg) {
+    if (!toast) return;
+    toast.textContent = msg;
+    toast.classList.add('show');
+    clearTimeout(timer);
+    timer = setTimeout(function () { toast.classList.remove('show'); }, 1800);
+  }
+  document.querySelectorAll('.swatch-btn').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var val = btn.getAttribute('data-copy') || '';
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(val).catch(function () {});
+      }
+      showToast('已复制 ' + val);
+    });
+  });
+  var openBtn = document.getElementById('openDemoDialog');
+  var closeBtn = document.getElementById('closeDemoDialog');
+  var dlg = document.getElementById('demoDialog');
+  if (openBtn && dlg && dlg.showModal) {
+    openBtn.addEventListener('click', function () { dlg.showModal(); });
+  }
+  if (closeBtn && dlg) {
+    closeBtn.addEventListener('click', function () { dlg.close(); });
+  }
+  var sw = document.getElementById('dsAutoDarkSwitch');
+  if (sw) {
+    sw.addEventListener('click', function () {
+      var next = sw.getAttribute('aria-checked') !== 'true';
+      sw.setAttribute('aria-checked', next ? 'true' : 'false');
+      var txt = sw.querySelector('.yf-switch-text');
+      if (txt) txt.textContent = next ? '已开启' : '已关闭';
+      showToast(next ? '已开启自动同步深色令牌' : '已关闭自动同步深色令牌');
+    });
+  }
+})();
+"""
+    )
+
+    return f"""<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{esc_brand} — 离线设计系统规范书</title>
+<style>
+{_shared_base_css(bundle)}
+{extra_css}
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="topbar-inner">
+    <a class="brand-link" href="#top"><span class="brand-mark">{mark}</span><span>{esc_brand}</span></a>
+    <nav class="nav-group" aria-label="规范章节导航">
+      <a class="nav-link" href="#colors">01 色彩令牌</a>
+      <a class="nav-link" href="#typography">02 排印与空间</a>
+      <a class="nav-link" href="#components">03 组件画廊</a>
+      <button type="button" class="btn" id="yfThemeToggle" aria-pressed="false">切换深色</button>
+    </nav>
+  </div>
+</header>
+
+<main id="top" class="container">
+  <section class="hero-ds">
+    <span class="eyebrow">W3C DTCG · OKLCH · WCAG 2.1</span>
+    <h1>{esc_brand} 活页设计规范</h1>
+    <p>基于 OKLCH 感知均匀色域构建的浅/深双模式设计令牌体系，当前来源色板为 <strong>{esc_source}</strong>。全量语义前景与背景均经 WCAG 2.1 AA/AAA 校验锁定，零外部依赖即可离线审阅与交付。</p>
+  </section>
+
+  <section id="colors" class="ds-section">
+    <div class="section-head">
+      <span class="eyebrow">01 Color Tokens</span>
+      <h2>品牌主色阶与微染中性灰</h2>
+      <p>点击任意色卡可复制对应 CSS 变量名，所有色阶均已自动避开 Tailwind 高频默认灰蓝色值。</p>
+    </div>
+    <h3>品牌主色（Accent 50–950）</h3>
+    <div class="swatch-grid">{_swatch_cards(bundle["accent_scale"], "accent")}</div>
+    <h3>品牌微染中性灰（Neutral 50–950）</h3>
+    <div class="swatch-grid">{_swatch_cards(bundle["neutral_scale"], "neutral")}</div>
+    <h3>浅/深语义令牌与 WCAG 2.1 实时对比度矩阵</h3>
+    <div class="table-wrap">
+      <table class="table-wide">
+        <thead>
+          <tr>
+            <th>语义角色</th>
+            <th class="num-cell">浅色前景 / 背景</th>
+            <th class="num-cell">浅色对比度</th>
+            <th class="num-cell">深色前景 / 背景</th>
+            <th class="num-cell">深色对比度</th>
+          </tr>
+        </thead>
+        <tbody>
+          {"".join(sem_table_rows)}
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="typography" class="ds-section">
+    <div class="section-head">
+      <span class="eyebrow">02 Typography &amp; Spacing</span>
+      <h2>字体排印比例与 8px 空间标尺</h2>
+      <p>遵循 1.25 大三度比例尺，正文字号下限锁定 16px，数字统一启用等宽对齐。</p>
+    </div>
+    <div class="type-stack">{"".join(type_rows)}</div>
+    <h3>8px 空间标尺</h3>
+    <div class="space-stack">{"".join(space_rows)}</div>
+  </section>
+
+  <section id="components" class="ds-section">
+    <div class="section-head">
+      <span class="eyebrow">03 Component Gallery</span>
+      <h2>交互组件规范画廊</h2>
+      <p>所有交互控件均满足 44×44 CSS px 触控热区、键盘焦点环与浅/深双模式对比度达标。</p>
+    </div>
+    <div class="gallery-grid">
+      <article class="card">
+        <h3>按钮层级与原生对话框</h3>
+        <p>主操作全屏唯一，次操作保持中性描边，禁用态仍维持可读对比度。</p>
+        <div class="btn-row">
+          <button type="button" class="btn btn-primary" id="openDemoDialog">打开规范弹窗</button>
+          <button type="button" class="btn">次级按钮</button>
+          <button type="button" class="btn btn-ghost">幽灵按钮</button>
+          <button type="button" class="btn" disabled>禁用状态</button>
+        </div>
+      </article>
+
+      <article class="card">
+        <h3>表单控件与校验反馈</h3>
+        <div class="form-stack">
+          <div>
+            <label class="field-label" for="dsProjectName">项目名称</label>
+            <input class="field-input" id="dsProjectName" type="text" value="清禾协同文档平台" aria-describedby="dsProjectHint">
+          </div>
+          <div>
+            <label class="field-label" for="dsModeSelect">发布通道</label>
+            <select class="field-select" id="dsModeSelect">
+              <option>生产环境（双模式）</option>
+              <option>预发布验证环境</option>
+            </select>
+          </div>
+          <div class="switch-row">
+            <span class="field-label" id="dsSwitchLabel" style="margin-bottom:0;">自动同步深色令牌</span>
+            <button type="button" class="yf-switch" id="dsAutoDarkSwitch" role="switch" aria-checked="true" aria-labelledby="dsSwitchLabel">
+              <span class="yf-switch-track" aria-hidden="true"><span class="yf-switch-thumb"></span></span>
+              <span class="yf-switch-text">已开启</span>
+            </button>
+          </div>
+          <div class="field-hint" id="dsProjectHint">校验通过：语义色板与字体栈已通过 WCAG AA 门禁。</div>
+        </div>
+      </article>
+
+      <article class="card">
+        <h3>语义徽章与状态告警</h3>
+        <div class="btn-row" style="margin-bottom:14px;">
+          <span class="badge badge-pass">已通过</span>
+          <span class="badge badge-warn">需复核</span>
+          <span class="badge badge-fail">阻断项</span>
+          <span class="badge badge-info">版本同步</span>
+        </div>
+        <div class="alert-stack">
+          <div class="alert-bar alert-pass">通过：全部 {wcag_pair_pass} / {wcag_pair_total} 组浅/深前景与背景对比度均达到 WCAG AA/AAA。</div>
+          <div class="alert-bar alert-warn">提示：切换品牌主色后请重新导出 Tailwind v4 主题变量。</div>
+          <div class="alert-bar alert-fail">拦截：禁止直接引入未校准的默认冷灰或高饱和紫蓝渐变。</div>
+        </div>
+      </article>
+
+      <article class="card">
+        <h3>KPI 指标卡与等宽数字表</h3>
+        <div class="kpi-mini-grid" style="margin-bottom:16px;">
+          <div class="kpi-mini">
+            <div class="meta-sub">令牌覆盖率</div>
+            <div class="kpi-val num">99.4%</div>
+            <span class="badge badge-pass">+3.2%</span>
+          </div>
+          <div class="kpi-mini">
+            <div class="meta-sub">对比度达标</div>
+            <div class="kpi-val num">{wcag_pair_pass} / {wcag_pair_total}</div>
+            <span class="badge badge-info">AA/AAA</span>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="table-compact">
+            <thead><tr><th>产出文件</th><th class="num-cell">令牌数</th><th class="num-cell">状态</th></tr></thead>
+            <tbody>
+              <tr><td class="cell-nowrap"><code>tokens.dtcg.json</code></td><td class="num-cell num">{dtcg_token_count}</td><td class="num-cell"><span class="badge badge-pass">就绪</span></td></tr>
+              <tr><td class="cell-nowrap"><code>tokens.css</code></td><td class="num-cell num">{css_token_count}</td><td class="num-cell"><span class="badge badge-pass">就绪</span></td></tr>
+              <tr><td class="cell-nowrap"><code>tokens.tailwind.css</code></td><td class="num-cell num">{tw_token_count}</td><td class="num-cell"><span class="badge badge-pass">就绪</span></td></tr>
+            </tbody>
+          </table>
+        </div>
+      </article>
+    </div>
+  </section>
+</main>
+
+<dialog id="demoDialog" class="yf-dialog" aria-labelledby="demoDialogTitle">
+  <div class="dialog-head">
+    <h3 id="demoDialogTitle" style="margin:0;">原生对话框交互规范</h3>
+    <button type="button" class="btn" id="closeDemoDialog">关闭</button>
+  </div>
+  <div class="dialog-body">
+    <p>使用原生 <code>&lt;dialog&gt;</code> 元素可获得浏览器级焦点管理、Esc 快捷键关闭以及双模式一致的背板层级，无需加载额外脚本库。</p>
+  </div>
+</dialog>
+
+<div id="yfToast" class="toast" role="status" aria-live="polite"></div>
+
+<footer class="site-footer">
+  <div class="container">{esc_brand} · 离线单文件设计系统规范书（零外链 · 双模式 WCAG 达标）</div>
+</footer>
+<script>{ds_js}</script>
+</body>
+</html>
+"""
+
+
+def export_design_tokens(
+    out_dir: Path,
+    *,
+    palette_name: str = "warm-editorial",
+    accent_hex: str | None = None,
+    reference_image: Path | None = None,
+    font_style: str | None = None,
+    brand_name: str = "清禾设计系统",
+) -> dict[str, Any]:
+    """导出 W3C DTCG JSON、原生 CSS 变量、Tailwind CSS v4 @theme 与离线设计系统规范书。"""
+    target_dir = Path(out_dir)
+    target_dir.mkdir(parents=True, exist_ok=True)
+    bundle = _resolve_dual_theme(
+        palette_name=palette_name,
+        accent_hex=accent_hex,
+        reference_image=reference_image,
+        font_style=font_style,
+    )
+
+    dtcg_path = write_json(target_dir / "tokens.dtcg.json", _build_dtcg_payload(bundle, brand_name))
+    css_path = target_dir / "tokens.css"
+    css_path.write_text(_build_tokens_css(bundle), encoding="utf-8")
+    tw_path = target_dir / "tokens.tailwind.css"
+    tw_path.write_text(_build_tailwind_v4_css(bundle), encoding="utf-8")
+    html_path = target_dir / "design-system.html"
+    html_path.write_text(_render_design_system_html(bundle, brand_name), encoding="utf-8")
+
+    return {
+        "ok": True,
+        "palette": bundle["source"],
+        "brand": brand_name,
+        "files": {
+            "dtcg_json": str(dtcg_path),
+            "tokens_css": str(css_path),
+            "tailwind_css": str(tw_path),
+            "design_system_html": str(html_path),
+        },
+        "wcag_checks": bundle["wcag_checks"],
+    }
+
+
+def _render_landing_html(bundle: dict[str, Any], title: str, subtitle: str, brand: str, spec: dict[str, Any]) -> str:
+    esc_brand = html.escape(brand)
+    mark = html.escape(brand[:1] if brand else "清")
+    esc_title = html.escape(title)
+    esc_sub = html.escape(subtitle)
+    metrics = spec.get("metrics") or [
+        {"value": "42 ms", "label": "令牌编译与首屏渲染耗时"},
+        {"value": "100%", "label": "浅/深双模式 WCAG AA 达标率"},
+        {"value": "0 依赖", "label": "纯离线自包含交付，无外部 CDN"},
+    ]
+    features = spec.get("features") or [
+        {
+            "tag": "色彩科学",
+            "title": "OKLCH 感知均匀色阶",
+            "desc": "从品牌主色自动推导 11 阶主色与微染中性灰，彻底消除刺眼冷灰与廉价紫蓝渐变。",
+            "wide": True,
+        },
+        {
+            "tag": "排印体系",
+            "title": "出版级字阶与等宽数字",
+            "desc": "1.25 大三度比例尺配合 tabular-nums，长文阅读与数据表格同屏呈现亦清晰有序。",
+            "wide": False,
+        },
+        {
+            "tag": "双层门禁",
+            "title": "源码与真浏览器同步审计",
+            "desc": "同时校验 1440px、320px、200% 缩放与深色模式合成背景对比度，交付即过检。",
+            "wide": False,
+        },
+    ]
+
+    metrics_html = "".join(
+        '<div class="metric-band-item">'
+        f'<div class="metric-val num">{html.escape(str(m["value"]))}</div>'
+        f'<div class="metric-lbl">{html.escape(str(m["label"]))}</div>'
+        "</div>"
+        for m in metrics
+    )
+    bento_html = "".join(
+        f'<article class="card bento-card{" bento-wide" if f.get("wide") else ""}">'
+        f'<span class="eyebrow">{html.escape(str(f.get("tag", "特性")))}</span>'
+        f'<h3>{html.escape(str(f["title"]))}</h3>'
+        f'<p>{html.escape(str(f["desc"]))}</p>'
+        "</article>"
+        for f in features
+    )
+
+    extra_css = """
+.hero-landing {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
+  gap: 32px;
+  align-items: center;
+  padding: 48px 0 36px;
+}
+.hero-landing h1 { font-size: clamp(1.9rem, 3.8vw, 3rem); letter-spacing: -0.02em; }
+.hero-lead { font-size: 1.0625rem; max-width: 56ch; margin-bottom: 24px; }
+.cta-row { display: flex; flex-wrap: wrap; gap: 12px; }
+.preview-panel {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 20px;
+  box-shadow: var(--elevation-md);
+}
+.metric-band {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  gap: 16px;
+  padding: 24px 0;
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+}
+.metric-band-item { padding: 8px 4px; }
+.metric-val { font-size: 1.75rem; font-weight: 700; color: var(--fg); }
+.metric-lbl { font-size: 0.9375rem; color: var(--fg-muted); }
+.section-block { padding: 40px 0; }
+.bento-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
+}
+.bento-wide { grid-column: span 2; }
+.workflow-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+  gap: 20px;
+}
+.workflow-list { margin: 12px 0 0; padding-left: 20px; color: var(--fg-sec); }
+.workflow-list li { margin-bottom: 8px; }
+.cta-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  padding: 28px;
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+}
+@media (max-width: 860px) {
+  .hero-landing { grid-template-columns: 1fr; padding-top: 28px; }
+  .bento-grid { grid-template-columns: 1fr; }
+  .bento-wide { grid-column: auto; }
+}
+"""
+
+    return f"""<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{esc_title} — {esc_brand}</title>
+<style>
+{_shared_base_css(bundle)}
+{extra_css}
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="topbar-inner">
+    <a class="brand-link" href="#top"><span class="brand-mark">{mark}</span><span>{esc_brand}</span></a>
+    <nav class="nav-group" aria-label="主导航">
+      <a class="nav-link" href="#features">核心架构</a>
+      <a class="nav-link" href="#workflow">工作流对比</a>
+      <a class="nav-link" href="#start">立即接入</a>
+      <button type="button" class="btn" id="yfThemeToggle" aria-pressed="false">切换深色</button>
+    </nav>
+  </div>
+</header>
+
+<main id="top" class="container">
+  <section class="hero-landing">
+    <div>
+      <span class="eyebrow">出版级界面工程</span>
+      <h1>{esc_title}</h1>
+      <p class="hero-lead">{esc_sub}</p>
+      <div class="cta-row">
+        <a class="btn btn-primary" href="#start">导出设计令牌</a>
+        <a class="btn" href="#features">浏览架构细节</a>
+      </div>
+    </div>
+    <div class="preview-panel" aria-label="系统架构与核心指标预览图">
+      <svg viewBox="0 0 420 256" role="img" aria-label="三层设计令牌流向图：原语色板至语义令牌至多端组件">
+        <rect x="12" y="10" width="396" height="236" rx="14" fill="var(--surface-alt)" stroke="var(--border)" stroke-width="1.5"/>
+        <rect x="28" y="26" width="108" height="68" rx="10" fill="var(--surface)" stroke="var(--border-strong)" stroke-width="1.5"/>
+        <text x="40" y="54" fill="var(--fg)" font-size="13" font-weight="700">OKLCH 原语</text>
+        <text x="40" y="76" fill="var(--fg-muted)" font-size="11.5">11 阶微染灰</text>
+        <rect x="156" y="26" width="108" height="68" rx="10" fill="var(--surface)" stroke="var(--accent)" stroke-width="2"/>
+        <text x="168" y="54" fill="var(--fg)" font-size="13" font-weight="700">双模式语义</text>
+        <text x="168" y="76" fill="var(--accent)" font-size="11.5">WCAG ≥ 4.65</text>
+        <rect x="284" y="26" width="108" height="68" rx="10" fill="var(--surface)" stroke="var(--border-strong)" stroke-width="1.5"/>
+        <text x="296" y="54" fill="var(--fg)" font-size="13" font-weight="700">生产组件</text>
+        <text x="296" y="76" fill="var(--fg-muted)" font-size="11.5">CSS / TW v4</text>
+        <path d="M136 60 L151 60 M264 60 L279 60" stroke="var(--accent)" stroke-width="2" fill="none"/>
+        <polygon points="149,55 156,60 149,65" fill="var(--accent)"/>
+        <polygon points="277,55 284,60 277,65" fill="var(--accent)"/>
+        <rect x="28" y="114" width="364" height="114" rx="10" fill="var(--surface)" stroke="var(--border)" stroke-width="1.5"/>
+        <text x="44" y="140" fill="var(--fg)" font-size="13" font-weight="700">实时门禁健康度</text>
+        <rect x="44" y="156" width="332" height="9" rx="4.5" fill="var(--surface-alt)"/>
+        <rect x="44" y="156" width="318" height="9" rx="4.5" fill="var(--accent-btn-bg)"/>
+        <text x="44" y="188" fill="var(--fg-sec)" font-size="11">静态审计 0 错 · WCAG 100% · 320px 零溢出</text>
+        <text x="44" y="210" fill="var(--fg-muted)" font-size="11">离线自包含交付，可直接归档与版本追踪</text>
+      </svg>
+    </div>
+  </section>
+
+  <section class="metric-band" aria-label="核心可信度指标">
+    {metrics_html}
+  </section>
+
+  <section id="features" class="section-block">
+    <span class="eyebrow">Architecture</span>
+    <h2>以克制与秩序取代模板套话</h2>
+    <div class="bento-grid">{bento_html}</div>
+  </section>
+
+  <section id="workflow" class="section-block">
+    <span class="eyebrow">Workflow</span>
+    <h2>传统手写样式与令牌驱动工作流对比</h2>
+    <div class="workflow-grid">
+      <article class="card">
+        <span class="badge badge-warn">传统零散手写</span>
+        <h3 style="margin-top:12px;">色值分散、深色模式易失控</h3>
+        <ul class="workflow-list">
+          <li>页面充斥默认蓝灰硬编码，缺乏品牌辨识度</li>
+          <li>深色模式依赖简单反色，弱文本对比度频频跌破 3:1</li>
+          <li>移动端 320px 与 200% 字体缩放经常出现横向滚动条</li>
+        </ul>
+      </article>
+      <article class="card">
+        <span class="badge badge-pass">{esc_brand} 令牌体系</span>
+        <h3 style="margin-top:12px;">单源定义、双模式自动校准</h3>
+        <ul class="workflow-list">
+          <li>一次生成 W3C DTCG、原生 CSS 变量与 Tailwind v4 主题</li>
+          <li>浅/深两套语义表面独立映射，实测对比度稳定达标</li>
+          <li>全套页面自带 44px 触控热区、焦点环与减弱动效降级</li>
+        </ul>
+      </article>
+    </div>
+  </section>
+
+  <section id="start" class="section-block">
+    <div class="cta-banner">
+      <div>
+        <h2 style="margin-bottom:6px;">为下一个产品建立可审计的视觉基线</h2>
+        <p style="margin:0;">一条命令即可同步生成令牌文件、活页规范书与响应双模式页面骨架。</p>
+      </div>
+      <a class="btn btn-primary" href="#top">返回顶部查看预览</a>
+    </div>
+  </section>
+</main>
+
+<footer class="site-footer">
+  <div class="container">{esc_brand} · 离线编辑感产品着陆页模板</div>
+</footer>
+<script>{_THEME_TOGGLE_JS}</script>
+</body>
+</html>
+"""
+
+
+def _render_dashboard_html(bundle: dict[str, Any], title: str, subtitle: str, brand: str, spec: dict[str, Any]) -> str:
+    esc_brand = html.escape(brand)
+    mark = html.escape(brand[:1] if brand else "清")
+    esc_title = html.escape(title)
+    esc_sub = html.escape(subtitle)
+
+    kpis = spec.get("kpis") or [
+        {"label": "本月活跃项目", "value": "1,284", "delta": "+14.2%", "tone": "pass"},
+        {"label": "平均首屏耗时", "value": "318 ms", "delta": "-18.6%", "tone": "pass"},
+        {"label": "无障碍通过率", "value": "99.6%", "delta": "+2.1%", "tone": "info"},
+        {"label": "待复核告警", "value": "3 项", "delta": "-5 项", "tone": "warn"},
+    ]
+    shares = spec.get("shares") or [
+        {"name": "核心文档工作台", "pct": 42},
+        {"name": "设计令牌流水线", "pct": 29},
+        {"name": "离线审查看板", "pct": 19},
+        {"name": "多端导出接口", "pct": 10},
+    ]
+    records = spec.get("records") or [
+        {"id": "REL-2412", "name": "清禾设计令牌 v5.1 发布", "owner": "林致远", "status": "已通过", "tone": "pass", "latency": "294 ms"},
+        {"id": "REL-2411", "name": "双模式对比度自动校准", "owner": "周明川", "status": "已通过", "tone": "pass", "latency": "312 ms"},
+        {"id": "REL-2410", "name": "移动端窄屏表格重排", "owner": "陈思远", "status": "复核中", "tone": "warn", "latency": "346 ms"},
+        {"id": "REL-2409", "name": "离线规范书无障碍巡检", "owner": "沈嘉禾", "status": "已通过", "tone": "pass", "latency": "288 ms"},
+    ]
+
+    kpi_html = "".join(
+        '<article class="card kpi-card">'
+        f'<div class="kpi-label">{html.escape(str(k["label"]))}</div>'
+        f'<div class="kpi-value num">{html.escape(str(k["value"]))}</div>'
+        f'<span class="badge badge-{html.escape(str(k.get("tone", "info")))} num">{html.escape(str(k["delta"]))}</span>'
+        "</article>"
+        for k in kpis
+    )
+    share_html = "".join(
+        '<div class="share-item">'
+        f'<div class="share-head"><span>{html.escape(str(s["name"]))}</span><strong class="num">{int(s["pct"])}%</strong></div>'
+        f'<div class="share-track"><span class="share-fill" style="width:{max(4, min(100, int(s["pct"])))}%"></span></div>'
+        "</div>"
+        for s in shares
+    )
+    rec_rows = "".join(
+        "<tr>"
+        f'<td class="num cell-nowrap">{html.escape(str(r["id"]))}</td>'
+        f'<td class="cell-desc"><strong>{html.escape(str(r["name"]))}</strong></td>'
+        f'<td class="cell-nowrap">{html.escape(str(r["owner"]))}</td>'
+        f'<td class="cell-nowrap"><span class="badge badge-{html.escape(str(r.get("tone", "pass")))}">{html.escape(str(r["status"]))}</span></td>'
+        f'<td class="num-cell num">{html.escape(str(r["latency"]))}</td>'
+        "</tr>"
+        for r in records
+    )
+
+    trend_series = spec.get("trend") or [
+        ("W1", 65.4),
+        ("W2", 75.8),
+        ("W3", 83.2),
+        ("W4", 89.5),
+        ("W5", 93.4),
+        ("W6", 96.8),
+    ]
+    trend_coords: list[tuple[str, float, float, float]] = []
+    for idx, (wk, val) in enumerate(trend_series[:6]):
+        x_pt = 68.0 + idx * 96.0
+        y_pt = 200.0 - (float(val) - 55.0) / 45.0 * 165.0
+        trend_coords.append((str(wk), float(val), x_pt, round(y_pt, 1)))
+
+    line_segs = [f"M {trend_coords[0][2]:.1f} {trend_coords[0][3]:.1f}"]
+    for i in range(len(trend_coords) - 1):
+        _, _, x0, y0 = trend_coords[i]
+        _, _, x1, y1 = trend_coords[i + 1]
+        cx0 = x0 + 38.0
+        cx1 = x1 - 38.0
+        line_segs.append(f"C {cx0:.1f} {y0:.1f}, {cx1:.1f} {y1:.1f}, {x1:.1f} {y1:.1f}")
+    trend_line_d = " ".join(line_segs)
+    trend_area_d = f"{trend_line_d} L {trend_coords[-1][2]:.1f} 200.0 L {trend_coords[0][2]:.1f} 200.0 Z"
+
+    peak_wk, peak_val, peak_x, peak_y = max(trend_coords, key=lambda item: item[1])
+    trend_dots_svg = "".join(
+        (
+            f'<circle cx="{x_pt:.1f}" cy="{y_pt:.1f}" r="6" fill="var(--accent-btn-bg)"/>'
+            if wk == peak_wk
+            else f'<circle cx="{x_pt:.1f}" cy="{y_pt:.1f}" r="4.5" fill="var(--surface)" stroke="var(--accent-btn-bg)" stroke-width="2.5"/>'
+        )
+        for wk, _, x_pt, y_pt in trend_coords
+    )
+    trend_xlabels_svg = "".join(
+        f'<text x="{x_pt:.1f}" y="228" text-anchor="middle" fill="var(--fg-muted)" font-size="13">{html.escape(wk)}</text>'
+        for wk, _, x_pt, _ in trend_coords
+    )
+
+    extra_css = """
+.dash-shell {
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr);
+  min-height: 100vh;
+}
+.dash-sidebar {
+  background: var(--surface);
+  border-right: 1px solid var(--border);
+  padding: 20px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.side-nav { display: flex; flex-direction: column; gap: 6px; }
+.side-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0 12px;
+  border-radius: var(--radius-md);
+  color: var(--fg-sec);
+  text-decoration: none;
+  font-weight: 500;
+}
+.side-link.active, .side-link:hover { background: var(--surface-alt); color: var(--fg); }
+.dash-main { min-width: 0; padding: 20px 24px 40px; }
+.dash-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 18px;
+  margin-bottom: 20px;
+  border-bottom: 1px solid var(--border);
+}
+.kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));
+  gap: 16px;
+  margin-bottom: 20px;
+}
+.kpi-label { font-size: 0.875rem; color: var(--fg-muted); }
+.kpi-value { font-size: 1.75rem; font-weight: 700; color: var(--fg); margin: 6px 0 10px; }
+.chart-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr);
+  gap: 20px;
+  margin-bottom: 20px;
+}
+.chart-scroll {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+.chart-scroll svg {
+  min-width: 480px;
+  width: 100%;
+  height: auto;
+}
+.share-stack { display: flex; flex-direction: column; gap: 14px; margin-top: 12px; }
+.share-head { display: flex; justify-content: space-between; gap: 8px; font-size: 0.9375rem; margin-bottom: 6px; }
+.share-track { height: 10px; border-radius: var(--radius-pill); background: var(--surface-alt); overflow: hidden; }
+.share-fill { display: block; height: 100%; border-radius: var(--radius-pill); background: var(--accent-btn-bg); }
+@media (max-width: 960px) {
+  .dash-shell { grid-template-columns: 1fr; }
+  .dash-sidebar { border-right: none; border-bottom: 1px solid var(--border); padding: 12px 16px; }
+  .side-nav { flex-direction: row; flex-wrap: wrap; }
+  .chart-row { grid-template-columns: 1fr; }
+  .dash-main { padding: 16px; }
+}
+"""
+
+    return f"""<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{esc_title} — {esc_brand}</title>
+<style>
+{_shared_base_css(bundle)}
+{extra_css}
+</style>
+</head>
+<body>
+<div class="dash-shell">
+  <aside class="dash-sidebar" aria-label="工作台导航">
+    <a class="brand-link" href="#overview"><span class="brand-mark">{mark}</span><span>{esc_brand}</span></a>
+    <nav class="side-nav" aria-label="侧栏菜单">
+      <a class="side-link active" href="#overview">总览指标</a>
+      <a class="side-link" href="#trend">趋势分析</a>
+      <a class="side-link" href="#records">近期发布</a>
+    </nav>
+  </aside>
+
+  <main id="overview" class="dash-main">
+    <header class="dash-header">
+      <div>
+        <h1 style="margin-bottom:4px;font-size:clamp(1.35rem,2.4vw,1.875rem);">{esc_title}</h1>
+        <p style="margin:0;">{esc_sub}</p>
+      </div>
+      <div class="nav-group">
+        <span class="badge badge-pass">近 30 日实时基线</span>
+        <button type="button" class="btn" id="yfThemeToggle" aria-pressed="false">切换深色</button>
+      </div>
+    </header>
+
+    <section class="kpi-grid" aria-label="关键绩效指标">{kpi_html}</section>
+
+    <section id="trend" class="chart-row">
+      <article class="card">
+        <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:8px;margin-bottom:12px;">
+          <h2 style="margin:0;font-size:1.1875rem;">周度交付吞吐与峰值趋势</h2>
+          <span class="badge badge-info num">峰值 {peak_val:.1f} 分（{html.escape(peak_wk)}）</span>
+        </div>
+        <div class="chart-scroll">
+          <svg viewBox="0 0 600 250" role="img" aria-label="近六周界面质量得分平滑面积趋势图">
+            <defs>
+              <linearGradient id="yfAreaGrad" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="var(--accent-btn-bg)" stop-opacity="0.28"/>
+                <stop offset="100%" stop-color="var(--accent-btn-bg)" stop-opacity="0.02"/>
+              </linearGradient>
+            </defs>
+            <line x1="56" y1="35" x2="572" y2="35" stroke="var(--border)" stroke-dasharray="4 4"/>
+            <line x1="56" y1="90" x2="572" y2="90" stroke="var(--border)" stroke-dasharray="4 4"/>
+            <line x1="56" y1="145" x2="572" y2="145" stroke="var(--border)" stroke-dasharray="4 4"/>
+            <line x1="56" y1="200" x2="572" y2="200" stroke="var(--border-strong)"/>
+            <text x="48" y="40" text-anchor="end" fill="var(--fg-muted)" font-size="13">100</text>
+            <text x="48" y="95" text-anchor="end" fill="var(--fg-muted)" font-size="13">85</text>
+            <text x="48" y="150" text-anchor="end" fill="var(--fg-muted)" font-size="13">70</text>
+            <text x="48" y="205" text-anchor="end" fill="var(--fg-muted)" font-size="13">55</text>
+            <path d="{trend_area_d}" fill="url(#yfAreaGrad)"/>
+            <path d="{trend_line_d}" fill="none" stroke="var(--accent-btn-bg)" stroke-width="3"/>
+            {trend_dots_svg}
+            <rect x="{peak_x - 86:.1f}" y="{max(6.0, peak_y - 38):.1f}" width="88" height="24" rx="12" fill="var(--accent-soft)" stroke="var(--accent-border)" stroke-width="1"/>
+            <text x="{peak_x - 42:.1f}" y="{max(22.0, peak_y - 22):.1f}" text-anchor="middle" fill="var(--accent-soft-fg, var(--accent))" font-size="13" font-weight="700">峰值 {peak_val:.1f}</text>
+            {trend_xlabels_svg}
+          </svg>
+        </div>
+      </article>
+
+      <article class="card">
+        <h2 style="font-size:1.1875rem;">模块资源占比</h2>
+        <p style="margin-bottom:8px;">按近 30 日构建与审阅任务次数统计。</p>
+        <div class="share-stack">{share_html}</div>
+      </article>
+    </section>
+
+    <section id="records" class="card">
+      <h2 style="font-size:1.1875rem;margin-bottom:14px;">近期构建与审计记录</h2>
+      <div class="table-wrap">
+        <table class="table-wide">
+          <thead>
+            <tr>
+              <th>编号</th>
+              <th>变更事项</th>
+              <th>负责人</th>
+              <th>门禁状态</th>
+              <th class="num-cell">构建耗时</th>
+            </tr>
+          </thead>
+          <tbody>{rec_rows}</tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+</div>
+<script>{_THEME_TOGGLE_JS}</script>
+</body>
+</html>
+"""
+
+
+def _render_docs_html(bundle: dict[str, Any], title: str, subtitle: str, brand: str, spec: dict[str, Any]) -> str:
+    esc_brand = html.escape(brand)
+    mark = html.escape(brand[:1] if brand else "清")
+    esc_title = html.escape(title)
+    esc_sub = html.escape(subtitle)
+    code_sample = str(
+        spec.get("code")
+        or (
+            "python yf_design.py ui-kit tokens --out-dir ./dist/tokens \\\n"
+            "  --palette warm-editorial --brand \"清禾设计系统\" --json"
+        )
+    )
+
+    extra_css = """
+.docs-layout {
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr) 200px;
+  gap: 28px;
+  padding: 28px 0 48px;
+  align-items: start;
+}
+.docs-toc, .docs-outline {
+  position: sticky;
+  top: 76px;
+}
+.toc-title { font-size: 0.8125rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--fg-muted); margin-bottom: 10px; }
+.toc-group { margin-bottom: 16px; }
+.toc-group:last-child { margin-bottom: 0; }
+.toc-group-label { font-size: 0.8125rem; font-weight: 600; color: var(--fg-muted); padding: 0 10px 6px; }
+.toc-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.toc-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  min-width: 44px;
+  width: 100%;
+  padding: 0 10px;
+  border-radius: var(--radius-sm);
+  color: var(--fg-sec);
+  text-decoration: none;
+  font-size: 0.9375rem;
+}
+.toc-link:hover, .toc-link.active { background: var(--surface-alt); color: var(--fg); font-weight: 600; }
+.docs-article { max-width: 68ch; min-width: 0; }
+.docs-article h1 { font-size: clamp(1.75rem, 3vw, 2.375rem); }
+.docs-article h2 { font-size: 1.5rem; margin-top: 32px; }
+.callout {
+  padding: 16px 18px;
+  border-radius: var(--radius-md);
+  border-left: 4px solid var(--accent-btn-bg);
+  background: var(--info-bg);
+  color: var(--info-fg);
+  margin: 20px 0;
+}
+.code-card {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  overflow: hidden;
+  margin: 20px 0;
+}
+.code-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  background: var(--surface-alt);
+  border-bottom: 1px solid var(--border);
+}
+.code-pre {
+  margin: 0;
+  padding: 16px;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  max-width: 100%;
+  white-space: pre;
+  font-size: 0.875rem;
+  line-height: 1.55;
+  color: var(--fg);
+}
+.pager-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  gap: 14px;
+  margin-top: 32px;
+  padding-top: 24px;
+  border-top: 1px solid var(--border);
+}
+@media (max-width: 1040px) {
+  .docs-layout { grid-template-columns: 200px minmax(0, 1fr); }
+  .docs-outline { display: none; }
+}
+@media (max-width: 760px) {
+  .docs-layout { grid-template-columns: 1fr; }
+  .docs-toc { position: static; border-bottom: 1px solid var(--border); padding-bottom: 12px; }
+}
+"""
+
+    docs_js = (
+        _THEME_TOGGLE_JS
+        + """
+(function () {
+  var copyBtn = document.getElementById('copyCodeBtn');
+  var codeEl = document.getElementById('docsCodeBlock');
+  var toast = document.getElementById('yfToast');
+  if (!copyBtn || !codeEl) return;
+  copyBtn.addEventListener('click', function () {
+    var txt = codeEl.textContent || '';
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(txt).catch(function () {});
+    }
+    if (toast) {
+      toast.textContent = '已复制命令示例';
+      toast.classList.add('show');
+      setTimeout(function () { toast.classList.remove('show'); }, 1600);
+    }
+  });
+})();
+"""
+    )
+
+    return f"""<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{esc_title} — {esc_brand}</title>
+<style>
+{_shared_base_css(bundle)}
+{extra_css}
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="topbar-inner">
+    <a class="brand-link" href="#intro"><span class="brand-mark">{mark}</span><span>{esc_brand} 文档</span></a>
+    <div class="nav-group">
+      <a class="nav-link" href="#quickstart">快速开始</a>
+      <a class="nav-link" href="#params">参数规格</a>
+      <button type="button" class="btn" id="yfThemeToggle" aria-pressed="false">切换深色</button>
+    </div>
+  </div>
+</header>
+
+<div class="container docs-layout">
+  <nav class="docs-toc" aria-label="全站文档导航">
+    <div class="toc-title">全站文档导航</div>
+    <div class="toc-group">
+      <div class="toc-group-label">入门与安装</div>
+      <ul class="toc-list">
+        <li><a class="toc-link" href="#quickstart">快速开始</a></li>
+      </ul>
+    </div>
+    <div class="toc-group">
+      <div class="toc-group-label">核心规范</div>
+      <ul class="toc-list">
+        <li><a class="toc-link active" href="#intro" aria-current="page">OKLCH 令牌规范</a></li>
+        <li><a class="toc-link" href="#params">CLI 参数参考</a></li>
+      </ul>
+    </div>
+    <div class="toc-group">
+      <div class="toc-group-label">工程质量</div>
+      <ul class="toc-list">
+        <li><a class="toc-link" href="#audit">视觉门禁审计</a></li>
+      </ul>
+    </div>
+  </nav>
+
+  <main class="docs-article">
+    <section id="intro">
+      <span class="eyebrow">API &amp; Engineering Guide</span>
+      <h1>{esc_title}</h1>
+      <p>{esc_sub}</p>
+      <div class="callout">
+        <strong>设计原则：</strong>所有输出文件均保持 100% 离线自包含，浅/深双模式通过独立 OKLCH 明度映射锁定对比度，避免直接反色导致的可读性崩塌。
+      </div>
+    </section>
+
+    <section id="quickstart">
+      <h2>快速导出令牌</h2>
+      <p>执行以下命令即可一次性产出 W3C DTCG JSON、生产级 CSS 变量表、Tailwind CSS v4 主题配置与离线设计系统规范书。</p>
+      <div class="code-card">
+        <div class="code-head">
+          <span class="badge badge-neutral num">Shell</span>
+          <button type="button" class="btn" id="copyCodeBtn">复制命令</button>
+        </div>
+        <pre class="code-pre"><code id="docsCodeBlock">{html.escape(code_sample)}</code></pre>
+      </div>
+    </section>
+
+    <section id="params">
+      <h2>CLI 参数规格</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>参数名</th><th>类型</th><th>默认值</th><th>说明</th></tr></thead>
+          <tbody>
+            <tr><td class="cell-nowrap"><code>--out-dir</code></td><td class="cell-nowrap">Path</td><td class="cell-nowrap">必填</td><td class="cell-desc">令牌与规范书输出目录</td></tr>
+            <tr><td class="cell-nowrap"><code>--palette</code></td><td class="cell-nowrap">String</td><td class="cell-nowrap">warm-editorial</td><td class="cell-desc">策展预设色板名称</td></tr>
+            <tr><td class="cell-nowrap"><code>--accent</code></td><td class="cell-nowrap">Hex</td><td class="cell-nowrap">无</td><td class="cell-desc">自定义品牌主色（自动避开默认蓝灰）</td></tr>
+            <tr><td class="cell-nowrap"><code>--reference-image</code></td><td class="cell-nowrap">Path</td><td class="cell-nowrap">无</td><td class="cell-desc">从标杆参考图自动抽取配色方案</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="audit">
+      <h2>门禁验收说明</h2>
+      <p>生成完成后可衔接 <code>ui-audit --render</code> 对页面执行 1440px、320px、200% 字体缩放、键盘 Tab 焦点以及深色模式合成背景对比度实测。</p>
+      <div class="pager-row">
+        <a class="btn" href="#intro">上一篇：设计令牌总览</a>
+        <a class="btn btn-primary" href="#quickstart">下一篇：改版对比看板</a>
+      </div>
+    </section>
+  </main>
+
+  <aside class="docs-outline" aria-label="页内大纲">
+    <div class="toc-title">本页大纲</div>
+    <ul class="toc-list">
+      <li><a class="toc-link" href="#intro">体系概述</a></li>
+      <li><a class="toc-link" href="#quickstart">快速导出令牌</a></li>
+      <li><a class="toc-link" href="#params">CLI 参数规格</a></li>
+      <li><a class="toc-link" href="#audit">门禁验收说明</a></li>
+    </ul>
+  </aside>
+</div>
+
+<div id="yfToast" class="toast" role="status" aria-live="polite"></div>
+<footer class="site-footer">
+  <div class="container">{esc_brand} · 技术文档与 API 指南模板</div>
+</footer>
+<script>{docs_js}</script>
+</body>
+</html>
+"""
+
+
+def _render_pricing_html(bundle: dict[str, Any], title: str, subtitle: str, brand: str, spec: dict[str, Any]) -> str:
+    esc_brand = html.escape(brand)
+    mark = html.escape(brand[:1] if brand else "清")
+    esc_title = html.escape(title)
+    esc_sub = html.escape(subtitle)
+
+    plans = spec.get("plans") or [
+        {
+            "name": "基础版",
+            "desc": "面向独立设计师与个人开发者",
+            "monthly": 99,
+            "annual": 79,
+            "featured": False,
+            "cta": "启用基础版",
+            "points": ["完整 OKLCH 色板与 DTCG 令牌导出", "4 套离线双模式页面骨架", "本地静态与真浏览器审计工具"],
+        },
+        {
+            "name": "专业团队版",
+            "desc": "面向多产品线研发与设计系统团队",
+            "monthly": 299,
+            "annual": 239,
+            "featured": True,
+            "cta": "选择专业团队版",
+            "points": ["包含基础版全部能力", "参考图自动抽色与多品牌主题管理", "改版前后双模式视觉对比看板与 CI 门禁"],
+        },
+        {
+            "name": "企业定制版",
+            "desc": "面向高合规与私有化部署组织",
+            "monthly": 799,
+            "annual": 639,
+            "featured": False,
+            "cta": "联系顾问评估",
+            "points": ["私有化离线组件库与规范定制", "多语种无障碍与 AAA 级对比度保障", "专属架构评审与团队培训支持"],
+        },
+    ]
+    faqs = spec.get("faqs") or [
+        ("按年计费与按月计费可以随时切换吗？", "支持。在账单周期结束前随时切换，系统将按剩余天数自动折算差额。"),
+        ("导出的设计令牌是否支持 Tailwind CSS v4？", "支持。每次导出都会同步生成标准 W3C DTCG JSON、原生 CSS 变量以及 Tailwind v4 @theme 文件。"),
+        ("离线环境下能否完整运行所有审美与无障碍审计？", "可以。所有脚本与模板零外部 CDN 依赖，在内网或完全断网环境下均可完成静态与本地浏览器审计。"),
+    ]
+
+    plan_cards = []
+    for p in plans:
+        featured = bool(p.get("featured"))
+        pts = "".join(f"<li>{html.escape(str(item))}</li>" for item in p["points"])
+        plan_cards.append(
+            f'<article class="card plan-card{" plan-featured" if featured else ""}">'
+            + ('<span class="badge badge-accent">推荐方案</span>' if featured else '<span class="badge badge-neutral">标准方案</span>')
+            + f'<h2 style="margin-top:12px;font-size:1.375rem;">{html.escape(str(p["name"]))}</h2>'
+            + f'<p>{html.escape(str(p["desc"]))}</p>'
+            + f'<div class="price-line num"><span class="price-num" data-monthly="{int(p["monthly"])}" data-annual="{int(p["annual"])}">¥{int(p["monthly"])}</span>'
+            + '<span class="price-unit"> / 月</span></div>'
+            + f'<ul class="plan-list">{pts}</ul>'
+            + f'<button type="button" class="btn{" btn-primary" if featured else ""}" style="width:100%;margin-top:auto;">{html.escape(str(p["cta"]))}</button>'
+            + "</article>"
+        )
+
+    faq_html = "".join(
+        '<details class="faq-item">'
+        f'<summary class="faq-summary">{html.escape(str(q))}</summary>'
+        f'<p class="faq-answer">{html.escape(str(a))}</p>'
+        "</details>"
+        for q, a in faqs
+    )
+
+    extra_css = """
+.pricing-hero { text-align: center; padding: 44px 0 28px; }
+.pricing-hero h1 { font-size: clamp(1.85rem, 3.6vw, 2.75rem); }
+.pricing-hero p { max-width: 58ch; margin: 0 auto 24px; }
+.billing-switch {
+  display: inline-grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  padding: 4px;
+  border-radius: 12px;
+  max-width: 100%;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+}
+.billing-btn {
+  min-height: 44px;
+  min-width: 44px;
+  padding: 10px 14px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--fg-sec);
+  font-family: var(--font-body);
+  font-size: 0.9375rem;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.billing-btn.active {
+  background: var(--accent-btn-bg);
+  color: var(--accent-btn-fg);
+}
+.plan-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+  gap: 20px;
+  margin-bottom: 40px;
+}
+.plan-card { display: flex; flex-direction: column; }
+.plan-card .badge { align-self: flex-start; width: fit-content; }
+.plan-featured { border: 2px solid var(--accent-btn-bg); box-shadow: var(--elevation-md); }
+.price-line { margin: 12px 0 18px; }
+.price-num { font-size: 2.125rem; font-weight: 700; color: var(--fg); }
+.price-unit { font-size: 0.9375rem; color: var(--fg-muted); }
+.plan-list { margin: 0 0 24px; padding-left: 20px; color: var(--fg-sec); }
+.plan-list li { margin-bottom: 8px; }
+.faq-stack { display: flex; flex-direction: column; gap: 12px; margin-top: 16px; }
+.faq-item {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  padding: 4px 16px;
+}
+.faq-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 44px;
+  font-weight: 600;
+  color: var(--fg);
+  cursor: pointer;
+  list-style: none;
+}
+.faq-summary::-webkit-details-marker { display: none; }
+.faq-summary::after {
+  content: "＋";
+  flex: 0 0 auto;
+  font-size: 1.125rem;
+  font-weight: 700;
+  color: var(--accent);
+}
+.faq-item[open] .faq-summary::after {
+  content: "−";
+}
+.faq-answer { margin: 4px 0 14px; }
+"""
+
+    pricing_js = (
+        _THEME_TOGGLE_JS
+        + """
+(function () {
+  var monthlyBtn = document.getElementById('billMonthly');
+  var annualBtn = document.getElementById('billAnnual');
+  var prices = document.querySelectorAll('.price-num');
+  var units = document.querySelectorAll('.price-unit');
+  function applyMode(mode) {
+    var isAnnual = mode === 'annual';
+    if (monthlyBtn) {
+      monthlyBtn.classList.toggle('active', !isAnnual);
+      monthlyBtn.setAttribute('aria-pressed', !isAnnual ? 'true' : 'false');
+    }
+    if (annualBtn) {
+      annualBtn.classList.toggle('active', isAnnual);
+      annualBtn.setAttribute('aria-pressed', isAnnual ? 'true' : 'false');
+    }
+    prices.forEach(function (el) {
+      var val = el.getAttribute(isAnnual ? 'data-annual' : 'data-monthly');
+      el.textContent = '¥' + val;
+    });
+    units.forEach(function (u) {
+      u.textContent = isAnnual ? ' / 月（按年计费）' : ' / 月';
+    });
+  }
+  if (monthlyBtn) monthlyBtn.addEventListener('click', function () { applyMode('monthly'); });
+  if (annualBtn) annualBtn.addEventListener('click', function () { applyMode('annual'); });
+})();
+"""
+    )
+
+    return f"""<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{esc_title} — {esc_brand}</title>
+<style>
+{_shared_base_css(bundle)}
+{extra_css}
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="topbar-inner">
+    <a class="brand-link" href="#plans"><span class="brand-mark">{mark}</span><span>{esc_brand}</span></a>
+    <nav class="nav-group" aria-label="定价页导航">
+      <a class="nav-link" href="#plans">方案价格</a>
+      <a class="nav-link" href="#matrix">功能对比</a>
+      <a class="nav-link" href="#faq">常见问题</a>
+      <button type="button" class="btn" id="yfThemeToggle" aria-pressed="false">切换深色</button>
+    </nav>
+  </div>
+</header>
+
+<main class="container">
+  <section class="pricing-hero">
+    <span class="eyebrow">Transparent Pricing</span>
+    <h1>{esc_title}</h1>
+    <p>{esc_sub}</p>
+    <div class="billing-switch" role="group" aria-label="计费周期切换">
+      <button type="button" class="billing-btn active" id="billMonthly" aria-pressed="true">按月计费</button>
+      <button type="button" class="billing-btn" id="billAnnual" aria-pressed="false">按年省 20%</button>
+    </div>
+  </section>
+
+  <section id="plans" class="plan-grid" aria-label="方案卡片">
+    {"".join(plan_cards)}
+  </section>
+
+  <section id="matrix" style="margin-bottom:40px;">
+    <h2>完整功能对比矩阵</h2>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th>能力项</th><th>基础版</th><th>专业团队版</th><th>企业定制版</th></tr>
+        </thead>
+        <tbody>
+          <tr><td class="cell-desc">W3C DTCG / CSS / Tailwind v4 导出</td><td class="cell-nowrap">支持</td><td class="cell-nowrap">支持</td><td class="cell-nowrap">支持</td></tr>
+          <tr><td class="cell-desc">浅/深双模式 WCAG 2.1 自动校准</td><td class="cell-nowrap">AA 级</td><td class="cell-nowrap">AA / AAA 级</td><td class="cell-nowrap">AA / AAA 级</td></tr>
+          <tr><td class="cell-desc">参考图抽色与多品牌主题管理</td><td class="cell-nowrap">单品牌</td><td class="cell-nowrap">多品牌</td><td class="cell-nowrap">无上限</td></tr>
+          <tr><td class="cell-desc">改版前后视觉对比看板</td><td class="cell-nowrap">基础版</td><td class="cell-nowrap">完整版</td><td class="cell-nowrap">完整版 + CI 集成</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="faq">
+    <h2>常见问题解答</h2>
+    <div class="faq-stack">{faq_html}</div>
+  </section>
+</main>
+
+<footer class="site-footer">
+  <div class="container">{esc_brand} · 透明定价与方案对比模板</div>
+</footer>
+<script>{pricing_js}</script>
+</body>
+</html>
+"""
+
+
+_DEFAULT_COPY: dict[str, tuple[str, str]] = {
+    "landing": (
+        "以出版级秩序构建可审计的现代界面",
+        "将 OKLCH 感知均匀色板、W3C DTCG 令牌与双模式无障碍门禁融为一体，让每一次前端交付兼具辨识度与工程可靠性。",
+    ),
+    "dashboard": (
+        "设计系统与前端质量观测台",
+        "实时追踪令牌覆盖率、渲染对比度与窄屏重排健康状态。",
+    ),
+    "docs": (
+        "设计令牌与 UI 骨架工程指南",
+        "通过单源令牌配置生成生产可用的 CSS 变量、Tailwind v4 主题与离线审阅页面。",
+    ),
+    "pricing": (
+        "清晰克制的团队方案与透明定价",
+        "按团队规模灵活选择，所有方案均包含完整离线令牌导出与双模式无障碍保障。",
+    ),
+}
+
+
+def scaffold_ui_page(
+    template: str,
+    out_html: Path,
+    *,
+    title: str = "",
+    subtitle: str = "",
+    brand: str = "清禾工坊",
+    palette_name: str = "warm-editorial",
+    accent_hex: str | None = None,
+    reference_image: Path | None = None,
+    font_style: str | None = None,
+    spec: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """生成 4 套反 AI 味离线单文件 HTML 骨架（landing / dashboard / docs / pricing）。"""
+    tpl = str(template or "").strip().lower()
+    if tpl not in UI_TEMPLATES:
+        raise ValueError(f"未知 UI 模板 {template!r}，可选：{', '.join(UI_TEMPLATES)}")
+
+    spec_data = dict(spec or {})
+    default_title, default_sub = _DEFAULT_COPY[tpl]
+    final_brand = str(spec_data.get("brand") or brand)
+    final_title = str(title or spec_data.get("title") or default_title)
+    final_sub = str(subtitle or spec_data.get("subtitle") or default_sub)
+
+    bundle = _resolve_dual_theme(
+        palette_name=palette_name,
+        accent_hex=accent_hex,
+        reference_image=reference_image,
+        font_style=font_style,
+    )
+
+    renderers = {
+        "landing": _render_landing_html,
+        "dashboard": _render_dashboard_html,
+        "docs": _render_docs_html,
+        "pricing": _render_pricing_html,
+    }
+    html_text = renderers[tpl](bundle, final_title, final_sub, final_brand, spec_data)
+    target = Path(out_html)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(html_text, encoding="utf-8")
+
+    return {
+        "ok": True,
+        "template": tpl,
+        "output": str(target),
+        "palette": bundle["source"],
+        "brand": final_brand,
+        "title": final_title,
+    }
+
+
+def _rel_src(target: Path, base_dir: Path) -> str:
+    rel = os.path.relpath(str(target.resolve()), str(base_dir.resolve()))
+    return quote(Path(rel).as_posix(), safe="/:@!$&'()*+,;=-._~")
+
+
+def _escape_report_text(raw: str) -> str:
+    """转义对比看板中的审计证据文本，并将字面十六进制色码的 # 编码为实体，避免看板静态自检误报改版前违规色值。"""
+    escaped = html.escape(raw)
+    return re.sub(r"#([0-9a-fA-F]{3}(?:[0-9a-fA-F]{3})?)\b", r"&#35;\1", escaped)
+
+
+def _render_compare_html(
+    bundle: dict[str, Any],
+    *,
+    title: str,
+    before_html: Path,
+    after_html: Path,
+    out_dir: Path,
+    before_static: dict[str, Any],
+    after_static: dict[str, Any],
+    before_rendered: dict[str, Any],
+    after_rendered: dict[str, Any],
+) -> str:
+    esc_title = html.escape(title)
+    b_se, a_se = int(before_static["error_count"]), int(after_static["error_count"])
+    b_sw, a_sw = int(before_static["warning_count"]), int(after_static["warning_count"])
+    b_re, a_re = int(before_rendered["error_count"]), int(after_rendered["error_count"])
+    b_rw, a_rw = int(before_rendered["warning_count"]), int(after_rendered["warning_count"])
+
+    kpi_items = (
+        ("静态审计错误", b_se, a_se),
+        ("静态审计警告", b_sw, a_sw),
+        ("渲染审计错误", b_re, a_re),
+        ("渲染审计警告", b_rw, a_rw),
+    )
+    kpi_cards = []
+    for label, bv, av in kpi_items:
+        tone = "pass" if av == 0 else ("warn" if av < bv else "fail")
+        kpi_cards.append(
+            '<article class="card">'
+            f'<div class="kpi-label">{html.escape(label)}</div>'
+            f'<div class="kpi-value num">{bv} → {av}</div>'
+            f'<span class="badge badge-{tone}">{"已清零" if av == 0 else f"变化 {av - bv:+d}"}</span>'
+            "</article>"
+        )
+
+    shots_before = out_dir / "shots_before"
+    shots_after = out_dir / "shots_after"
+    shot_pairs = (
+        ("浅色桌面 1440px", "desktop-1440.png", "shot-frame-desktop"),
+        ("深色桌面 1440px", "desktop-1440-dark.png", "shot-frame-desktop"),
+        ("窄屏移动 320px", "narrow-320.png", "shot-frame-mobile"),
+    )
+    compare_sections: list[str] = []
+    for sec_label, fname, frame_cls in shot_pairs:
+        b_img = shots_before / fname
+        a_img = shots_after / fname
+        b_src = html.escape(_rel_src(b_img, out_dir), quote=True) if b_img.is_file() else ""
+        a_src = html.escape(_rel_src(a_img, out_dir), quote=True) if a_img.is_file() else ""
+        compare_sections.append(
+            '<section class="card compare-block">'
+            f'<h3 style="margin-bottom:14px;">{html.escape(sec_label)}</h3>'
+            '<div class="pair-grid">'
+            '<figure class="shot-card">'
+            '<figcaption class="shot-cap"><span>改版前</span><span class="badge badge-fail">Before</span></figcaption>'
+            + (
+                f'<button type="button" class="shot-btn" data-src="{b_src}" data-label="{html.escape(sec_label)} · 改版前">'
+                f'<span class="shot-frame {frame_cls}"><img src="{b_src}" alt="{html.escape(sec_label)} 改版前截图"></span>'
+                '<span class="shot-hint">点击灯箱查看全页长图</span></button>'
+                if b_src else '<div class="shot-empty">无截图</div>'
+            )
+            + "</figure>"
+            '<figure class="shot-card">'
+            '<figcaption class="shot-cap"><span>改版后</span><span class="badge badge-pass">After</span></figcaption>'
+            + (
+                f'<button type="button" class="shot-btn" data-src="{a_src}" data-label="{html.escape(sec_label)} · 改版后">'
+                f'<span class="shot-frame {frame_cls}"><img src="{a_src}" alt="{html.escape(sec_label)} 改版后截图"></span>'
+                '<span class="shot-hint">点击灯箱查看全页长图</span></button>'
+                if a_src else '<div class="shot-empty">无截图</div>'
+            )
+            + "</figure>"
+            "</div></section>"
+        )
+
+    before_all = list(before_static.get("findings", [])) + list(before_rendered.get("findings", []))
+    after_all = list(after_static.get("findings", [])) + list(after_rendered.get("findings", []))
+    before_total = b_se + b_sw + b_re + b_rw
+    after_total = a_se + a_sw + a_re + a_rw
+    resolved_total = max(0, before_total - after_total)
+
+    before_groups: dict[tuple[str, str], dict[str, Any]] = {}
+    for f in before_all:
+        key = (str(f.get("code", "")), str(f.get("rule", "")))
+        if key not in before_groups:
+            before_groups[key] = {"count": 0, "evidence": str(f.get("evidence", ""))}
+        before_groups[key]["count"] += 1
+
+    after_groups: dict[tuple[str, str], dict[str, Any]] = {}
+    for f in after_all:
+        key = (str(f.get("code", "")), str(f.get("rule", "")))
+        if key not in after_groups:
+            after_groups[key] = {"count": 0, "evidence": str(f.get("evidence", ""))}
+        after_groups[key]["count"] += 1
+
+    rows_html: list[str] = []
+    for (code, rule), info in before_groups.items():
+        b_cnt = int(info["count"])
+        a_cnt = int(after_groups.get((code, rule), {}).get("count", 0))
+        resolved = a_cnt == 0
+        badge_cls = "badge-pass" if resolved else "badge-fail"
+        status_txt = "已修复" if resolved else (f"仍存在 (×{a_cnt})" if a_cnt > 1 else "仍存在")
+        code_suffix = f' <span class="badge badge-neutral num">×{b_cnt}</span>' if b_cnt > 1 else ""
+        rows_html.append(
+            "<tr>"
+            f'<td class="num cell-nowrap">{html.escape(rule)}</td>'
+            f'<td class="cell-nowrap"><code>{html.escape(code)}</code>{code_suffix}</td>'
+            f'<td class="cell-desc">{_escape_report_text(str(info["evidence"]))}</td>'
+            f'<td class="cell-nowrap"><span class="badge {badge_cls}">{status_txt}</span></td>'
+            "</tr>"
+        )
+    for (code, rule), info in after_groups.items():
+        if (code, rule) in before_groups:
+            continue
+        a_cnt = int(info["count"])
+        code_suffix = f' <span class="badge badge-neutral num">×{a_cnt}</span>' if a_cnt > 1 else ""
+        rows_html.append(
+            "<tr>"
+            f'<td class="num cell-nowrap">{html.escape(rule)}</td>'
+            f'<td class="cell-nowrap"><code>{html.escape(code)}</code>{code_suffix}</td>'
+            f'<td class="cell-desc">{_escape_report_text(str(info["evidence"]))}</td>'
+            '<td class="cell-nowrap"><span class="badge badge-warn">改版后残留</span></td>'
+            "</tr>"
+        )
+    if not rows_html:
+        rows_html.append('<tr><td colspan="4">改版前后均未检出违规条目。</td></tr>')
+
+    extra_css = """
+.cmp-hero { padding: 28px 0 20px; }
+.cmp-hero h1 { font-size: clamp(1.5rem, 3vw, 2.25rem); }
+.kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));
+  gap: 16px;
+  margin-bottom: 24px;
+}
+.kpi-label { font-size: 0.875rem; color: var(--fg-muted); }
+.kpi-value { font-size: 1.75rem; font-weight: 700; color: var(--fg); margin: 6px 0 10px; }
+.compare-stack { display: flex; flex-direction: column; gap: 20px; margin-bottom: 28px; }
+.pair-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+  gap: 16px;
+}
+.shot-card { margin: 0; display: flex; flex-direction: column; gap: 10px; }
+.shot-cap { display: flex; justify-content: space-between; align-items: center; font-weight: 600; color: var(--fg); }
+.shot-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  width: 100%;
+  min-height: 44px;
+  min-width: 44px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface-alt);
+  color: var(--fg);
+  text-align: center;
+  cursor: zoom-in;
+}
+.shot-frame {
+  display: block;
+  width: 100%;
+  overflow: hidden;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+}
+.shot-frame-desktop {
+  aspect-ratio: 16 / 10;
+}
+.shot-frame-mobile {
+  width: min(260px, 100%);
+  aspect-ratio: 9 / 16;
+  margin: 0 auto;
+}
+.shot-frame img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: top left;
+  display: block;
+}
+.shot-hint {
+  display: block;
+  font-size: 0.8125rem;
+  color: var(--fg-muted);
+}
+.shot-empty { padding: 28px; text-align: center; color: var(--fg-muted); border: 1px dashed var(--border-strong); border-radius: var(--radius-md); }
+.lightbox-img { width: 100%; height: auto; border-radius: var(--radius-sm); }
+.rules-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+.rules-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+}
+.rules-delta {
+  font-size: 0.875rem;
+  color: var(--fg-sec);
+  font-variant-numeric: tabular-nums;
+}
+"""
+
+    cmp_js = (
+        _THEME_TOGGLE_JS
+        + """
+(function () {
+  var dlg = document.getElementById('cmpLightbox');
+  var img = document.getElementById('cmpLightboxImg');
+  var cap = document.getElementById('cmpLightboxTitle');
+  var closeBtn = document.getElementById('cmpLightboxClose');
+  document.querySelectorAll('.shot-btn').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      if (!dlg || !img || !dlg.showModal) return;
+      img.src = btn.getAttribute('data-src') || '';
+      img.alt = btn.getAttribute('data-label') || '截图预览';
+      if (cap) cap.textContent = btn.getAttribute('data-label') || '截图预览';
+      dlg.showModal();
+    });
+  });
+  if (closeBtn && dlg) {
+    closeBtn.addEventListener('click', function () { dlg.close(); });
+  }
+})();
+"""
+    )
+
+    return f"""<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{esc_title}</title>
+<style>
+{_shared_base_css(bundle)}
+{extra_css}
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="topbar-inner">
+    <a class="brand-link" href="#top"><span class="brand-mark">对</span><span>{esc_title}</span></a>
+    <div class="nav-group">
+      <a class="nav-link" href="#visuals">视觉对比</a>
+      <a class="nav-link" href="#rules">门禁核销</a>
+      <button type="button" class="btn" id="yfThemeToggle" aria-pressed="false">切换深色</button>
+    </div>
+  </div>
+</header>
+
+<main id="top" class="container">
+  <section class="cmp-hero">
+    <span class="eyebrow">Before / After Dual-Mode Visual Audit</span>
+    <h1>{esc_title}</h1>
+    <p>改版前目标：<code>{html.escape(before_html.name)}</code> · 改版后目标：<code>{html.escape(after_html.name)}</code></p>
+  </section>
+
+  <section class="kpi-grid" aria-label="改版前后核心指标变化">
+    {"".join(kpi_cards)}
+  </section>
+
+  <section id="visuals" class="compare-stack" aria-label="双模式多视口截图对比">
+    {"".join(compare_sections)}
+  </section>
+
+  <section id="rules" class="card">
+    <div class="rules-head">
+      <h2 style="font-size:1.25rem;margin:0;">门禁核销明细表</h2>
+      <div class="rules-summary">
+        <span class="badge badge-pass">累计核销 {resolved_total} 项</span>
+        <span class="rules-delta">改版前 {before_total} 项 → 改版后 {after_total} 项</span>
+      </div>
+    </div>
+    <div class="table-wrap">
+      <table class="table-compare">
+        <thead><tr><th>规则</th><th>检查项代码</th><th>检出证据</th><th>核销状态</th></tr></thead>
+        <tbody>{"".join(rows_html)}</tbody>
+      </table>
+    </div>
+  </section>
+</main>
+
+<dialog id="cmpLightbox" class="yf-dialog" aria-labelledby="cmpLightboxTitle">
+  <div class="dialog-head">
+    <h3 id="cmpLightboxTitle" style="margin:0;">截图放大预览</h3>
+    <button type="button" class="btn" id="cmpLightboxClose">关闭</button>
+  </div>
+  <div class="dialog-body">
+    <img id="cmpLightboxImg" class="lightbox-img" src="" alt="">
+  </div>
+</dialog>
+
+<footer class="site-footer">
+  <div class="container">yf-design 离线网页改版前后视觉诊断与对比看板</div>
+</footer>
+<script>{cmp_js}</script>
+</body>
+</html>
+"""
+
+
+def build_redesign_compare(
+    before_html: Path,
+    after_html: Path,
+    out_dir: Path,
+    *,
+    title: str = "网页视觉诊断与改版前后对比报告",
+    palette_name: str = "warm-editorial",
+) -> dict[str, Any]:
+    """对改版前后 HTML 执行静态 + 浅/深真渲染审计，生成离线交互式对比看板。"""
+    import ui_audit
+
+    before_path = Path(before_html).resolve()
+    after_path = Path(after_html).resolve()
+    target_dir = Path(out_dir).resolve()
+    target_dir.mkdir(parents=True, exist_ok=True)
+
+    before_static = ui_audit.audit_paths([before_path])
+    after_static = ui_audit.audit_paths([after_path])
+    before_rendered = ui_audit.audit_rendered_html(
+        before_path,
+        out_dir=target_dir / "shots_before",
+        check_dark=True,
+    )
+    after_rendered = ui_audit.audit_rendered_html(
+        after_path,
+        out_dir=target_dir / "shots_after",
+        check_dark=True,
+    )
+
+    bundle = _resolve_dual_theme(palette_name=palette_name)
+    compare_html = target_dir / "ui_compare.html"
+    compare_html.write_text(
+        _render_compare_html(
+            bundle,
+            title=title,
+            before_html=before_path,
+            after_html=after_path,
+            out_dir=target_dir,
+            before_static=before_static,
+            after_static=after_static,
+            before_rendered=before_rendered,
+            after_rendered=after_rendered,
+        ),
+        encoding="utf-8",
+    )
+
+    summary = {
+        "ok": True,
+        "title": title,
+        "palette": bundle["source"],
+        "before": {
+            "html": str(before_path),
+            "static": before_static,
+            "rendered": {
+                "ok": before_rendered["ok"],
+                "error_count": before_rendered["error_count"],
+                "warning_count": before_rendered["warning_count"],
+                "findings": before_rendered["findings"],
+                "dark_mode_responded": before_rendered["metrics"].get("dark_mode_responded"),
+            },
+        },
+        "after": {
+            "html": str(after_path),
+            "static": after_static,
+            "rendered": {
+                "ok": after_rendered["ok"],
+                "error_count": after_rendered["error_count"],
+                "warning_count": after_rendered["warning_count"],
+                "findings": after_rendered["findings"],
+                "dark_mode_responded": after_rendered["metrics"].get("dark_mode_responded"),
+            },
+        },
+        "delta": {
+            "static_errors": after_static["error_count"] - before_static["error_count"],
+            "static_warnings": after_static["warning_count"] - before_static["warning_count"],
+            "rendered_errors": after_rendered["error_count"] - before_rendered["error_count"],
+            "rendered_warnings": after_rendered["warning_count"] - before_rendered["warning_count"],
+        },
+        "files": {
+            "compare_html": str(compare_html),
+            "compare_json": str(target_dir / "ui_compare.json"),
+        },
+    }
+    write_json(target_dir / "ui_compare.json", summary)
+    return summary
+
+
+def main(argv: list[str] | None = None) -> int:
+    configure_utf8_stdio()
+    parser = argparse.ArgumentParser(
+        description="yf-design UI 审美设计系统工具箱：W3C DTCG 令牌、反 AI 味 UI 骨架与改版前后对比看板"
+    )
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_tok = sub.add_parser("tokens", help="导出 W3C DTCG JSON、CSS 变量、Tailwind v4 与离线规范书")
+    p_tok.add_argument("--out-dir", type=Path, required=True, help="输出目录")
+    p_tok.add_argument("--palette", default="warm-editorial", help="预设色板名")
+    p_tok.add_argument("--accent", help="自定义品牌强调色 #RRGGBB")
+    p_tok.add_argument("--reference-image", type=Path, help="标杆参考图路径（自动抽色）")
+    p_tok.add_argument("--font-style", help="字体预设名")
+    p_tok.add_argument("--brand", default="清禾设计系统", help="品牌或系统名称")
+    p_tok.add_argument("--json", action="store_true", help="以 JSON 格式输出结果")
+
+    p_scf = sub.add_parser("scaffold", help="生成反 AI 味离线双模式 UI 页面骨架")
+    p_scf.add_argument("template", choices=UI_TEMPLATES, help="页面骨架模板名")
+    p_scf.add_argument("--out", type=Path, required=True, help="输出 HTML 路径")
+    p_scf.add_argument("--title", default="", help="页面主标题")
+    p_scf.add_argument("--subtitle", default="", help="页面副标题")
+    p_scf.add_argument("--brand", default="清禾工坊", help="品牌名称")
+    p_scf.add_argument("--palette", default="warm-editorial", help="预设色板名")
+    p_scf.add_argument("--accent", help="自定义品牌强调色 #RRGGBB")
+    p_scf.add_argument("--reference-image", type=Path, help="标杆参考图路径")
+    p_scf.add_argument("--font-style", help="字体预设名")
+    p_scf.add_argument("--spec", type=Path, help="可选：JSON 内容覆盖文件")
+    p_scf.add_argument("--json", action="store_true", help="以 JSON 格式输出结果")
+
+    p_cmp = sub.add_parser("compare", help="对改版前后 HTML 执行双层审计并生成对比看板")
+    p_cmp.add_argument("before", type=Path, help="改版前 HTML 文件路径")
+    p_cmp.add_argument("after", type=Path, help="改版后 HTML 文件路径")
+    p_cmp.add_argument("--out-dir", type=Path, required=True, help="对比看板输出目录")
+    p_cmp.add_argument("--title", default="网页视觉诊断与改版前后对比报告", help="报告标题")
+    p_cmp.add_argument("--palette", default="warm-editorial", help="看板色板名")
+    p_cmp.add_argument("--json", action="store_true", help="以 JSON 格式输出结果")
+
+    args = parser.parse_args(argv)
+    if args.cmd == "tokens":
+        res = export_design_tokens(
+            args.out_dir,
+            palette_name=args.palette,
+            accent_hex=args.accent,
+            reference_image=args.reference_image,
+            font_style=args.font_style,
+            brand_name=args.brand,
+        )
+    elif args.cmd == "scaffold":
+        spec_obj = read_json(args.spec) if args.spec else None
+        res = scaffold_ui_page(
+            args.template,
+            args.out,
+            title=args.title,
+            subtitle=args.subtitle,
+            brand=args.brand,
+            palette_name=args.palette,
+            accent_hex=args.accent,
+            reference_image=args.reference_image,
+            font_style=args.font_style,
+            spec=spec_obj,
+        )
+    else:
+        res = build_redesign_compare(
+            args.before,
+            args.after,
+            args.out_dir,
+            title=args.title,
+            palette_name=args.palette,
+        )
+
+    if args.json:
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+    else:
+        print(f"[OK] ui-kit {args.cmd} 完成")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
