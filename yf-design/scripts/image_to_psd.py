@@ -18,6 +18,7 @@ from psd_tools import PSDImage
 from psd_tools.api.layers import PixelLayer
 
 from _common import configure_utf8_stdio
+import palette as palette_mod
 from poster import write_artifact
 from psd_export import add_pixel_layer, encode_psd
 
@@ -27,6 +28,7 @@ GRAY_16_MODES = {"I", "I;16", "I;16B", "I;16L", "I;16N"}
 RESERVED_NAMES = {"原图备份", "背景", "背景（修补）", "其余素材"}
 GRABCUT_NOTE = "离线 GrabCut + Guided Filter 适合清晰背景主体，复杂发丝/半透明材质建议安装 rembg 或提供 --mask"
 VALID_ENGINES = ("auto", "rembg", "grabcut")
+GRADE_PRESETS = ("studio-clean", "editorial-film", "warm-matte", "duotone", "risograph")
 
 
 @dataclass
@@ -331,6 +333,49 @@ def grabcut_subject_mask(
     small_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
     fg_bin = cv2.morphologyEx(fg_bin, cv2.MORPH_OPEN, small_kernel, iterations=1)
     fg_bin = cv2.morphologyEx(fg_bin, cv2.MORPH_CLOSE, small_kernel, iterations=1)
+
+    # 底部桌面投射阴影剥离：检测前景下半区（下 45% 高度）内色度与同行边界背景一致、
+    # 仅亮度偏低且梯度平缓的灰棕投射阴影像素，剥离出前景以根除瓶底拖影粘连伪影
+    ys_fg, _ = np.where(fg_bin > 0)
+    if ys_fg.size > 64 and h >= 24 and w >= 24:
+        fy0, fy1 = int(ys_fg.min()), int(ys_fg.max())
+        fg_h = max(1, fy1 - fy0 + 1)
+        lower_start = fy0 + int(round(fg_h * 0.55))
+        row_border = np.concatenate([lab[:, :bx, :], lab[:, w - bx :, :]], axis=1)
+        row_bg_lab = np.median(row_border, axis=1)  # (h, 3)
+        chroma_diff = np.hypot(
+            lab[..., 1] - row_bg_lab[:, None, 1],
+            lab[..., 2] - row_bg_lab[:, None, 2],
+        )
+        l_row_bg = row_bg_lab[:, None, 0]
+        l_ch_full = lab[..., 0]
+        gx_s = cv2.Sobel(gray_u8.astype(np.float32), cv2.CV_32F, 1, 0, ksize=3)
+        gy_s = cv2.Sobel(gray_u8.astype(np.float32), cv2.CV_32F, 0, 1, ksize=3)
+        grad_mag = np.hypot(gx_s, gy_s)
+        grad_thr = max(28.0, float(np.percentile(grad_mag[fg_bin > 0], 82)))
+
+        lower_zone = np.zeros((h, w), dtype=bool)
+        lower_zone[lower_start : fy1 + 1, :] = True
+        cast_shadow = (
+            (fg_bin > 0)
+            & lower_zone
+            & (chroma_diff < 14.5)
+            & (l_ch_full < l_row_bg - 5.0)
+            & (l_ch_full > l_row_bg * 0.16)
+            & (grad_mag < grad_thr)
+        )
+        if np.any(cast_shadow):
+            candidate_bin = fg_bin.copy()
+            candidate_bin[cast_shadow] = 0
+            # 仅对底缘 18% 接地带执行中等开运算，彻底切断瓶底外侧残留 10-15px 灰褐毛刺，同时完整保留顶部细藤条
+            foot_start = fy0 + int(round(fg_h * 0.82))
+            foot_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
+            foot_opened = cv2.morphologyEx(candidate_bin, cv2.MORPH_OPEN, foot_kernel, iterations=1)
+            candidate_bin[foot_start:, :] = foot_opened[foot_start:, :]
+            candidate_bin = cv2.morphologyEx(candidate_bin, cv2.MORPH_OPEN, small_kernel, iterations=1)
+            if int((candidate_bin > 0).sum()) >= int(ys_fg.size * 0.35):
+                fg_bin = candidate_bin
+
     total_fg = int((fg_bin > 0).sum())
     if total_fg > 0:
         num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(fg_bin, connectivity=8)
@@ -635,12 +680,12 @@ def composite_subject_on_scene(
     subj_alpha = np.asarray(resized.getchannel("A"), dtype=np.uint8)
     s_op = float(np.clip(shadow_opacity, 0.0, 1.0))
 
-    # 检测主体底部接地基线 y_base 与底缘有效支撑宽度 base_w（底部 6% 高度范围内不透明像素水平跨度）
+    # 检测主体底部接地基线 y_base 与底缘有效支撑宽度 base_w（使用 99.5 分位避开个别离群底缘杂点）
     ys, xs = np.nonzero(subj_alpha >= 128)
     if ys.size > 0:
-        local_bottom = int(ys.max())
-        foot_band = ys >= max(0, local_bottom - max(2, int(round(new_h * 0.06))))
-        foot_xs = xs[foot_band]
+        local_bottom = int(round(float(np.percentile(ys, 99.5))))
+        foot_band = (ys >= max(0, local_bottom - max(2, int(round(new_h * 0.06))))) & (ys <= local_bottom)
+        foot_xs = xs[foot_band] if np.any(foot_band) else xs
         foot_x0 = paste_x + int(foot_xs.min())
         foot_x1 = paste_x + int(foot_xs.max())
         y_base = float(paste_y + local_bottom)
@@ -675,43 +720,43 @@ def composite_subject_on_scene(
         layer.putalpha(Image.fromarray(alpha_u8, mode="L"))
         return layer
 
-    # 三层真实商业棚拍台面椭圆物理阴影（近实远虚、严格水平贴地、纵向总延伸 <= 0.16 * base_w）
+    # 三层真实商业棚拍台面椭圆物理阴影（柔和无缝贴底，消除硬白缝与生硬黑扁条）
     # 1. 外围环境漫射底影（Ambient Floor Falloff）
     if ambient_shadow and s_op > 0.0:
         amb_layer = _draw_elliptical_shadow(
-            center_x=cx + 0.06 * base_w,
-            center_y=y_base + 0.025 * base_w,
-            width=1.36 * base_w,
-            height=max(18.0, 0.115 * base_w),
-            blur_px=0.11 * base_w,
-            opacity=0.10,
+            center_x=cx + 0.04 * base_w,
+            center_y=y_base + 0.014 * base_w,
+            width=1.34 * base_w,
+            height=max(20.0, 0.125 * base_w),
+            blur_px=max(10.0, 0.13 * base_w),
+            opacity=0.09,
         )
         canvas = Image.alpha_composite(canvas, amb_layer)
 
         # 2. 中层柔化台面影（Soft Ground Shadow）
         soft_layer = _draw_elliptical_shadow(
-            center_x=cx + 0.03 * base_w,
-            center_y=y_base + 0.015 * base_w,
-            width=1.14 * base_w,
-            height=max(12.0, 0.075 * base_w),
-            blur_px=0.065 * base_w,
-            opacity=0.20,
+            center_x=cx + 0.02 * base_w,
+            center_y=y_base + 0.006 * base_w,
+            width=1.10 * base_w,
+            height=max(14.0, 0.08 * base_w),
+            blur_px=max(8.0, 0.075 * base_w),
+            opacity=0.16,
         )
         canvas = Image.alpha_composite(canvas, soft_layer)
 
-    # 3. 核心接触影（Contact AO，紧贴瓶底消除漂浮感）
+    # 3. 核心接触影（Contact AO，轻微内缩贴入瓶底下方消除白缝与漂浮感）
     if contact_shadow and s_op > 0.0:
         contact_layer = _draw_elliptical_shadow(
             center_x=cx,
-            center_y=y_base,
-            width=0.94 * base_w,
-            height=max(6.0, 0.035 * base_w),
-            blur_px=0.022 * base_w,
-            opacity=0.42,
+            center_y=y_base - max(2.0, 0.012 * base_w),
+            width=0.92 * base_w,
+            height=max(10.0, 0.052 * base_w),
+            blur_px=max(6.0, 0.045 * base_w),
+            opacity=0.28,
         )
         canvas = Image.alpha_composite(canvas, contact_layer)
 
-    # 3. Edge Light-Wrap（边缘环境光回渗）
+    # 3. Edge Light-Wrap（边缘环境光回渗；底部 10% 接地缘衰减为 0，杜绝瓶底与接触影之间出现白亮缝）
     placed = resized
     lw = float(max(0.0, light_wrap))
     if lw > 0.0:
@@ -734,6 +779,12 @@ def composite_subject_on_scene(
             eroded = cv2.erode(fg_bin, k_erode, iterations=1)
             ring = ((fg_bin > 0) & (eroded == 0)).astype(np.float32)
             ring_soft = cv2.GaussianBlur(ring, (5, 5), 0)
+            patch_h = sy1 - sy0
+            row_idx = np.arange(sy0, sy1, dtype=np.float32)
+            foot_fade_start = max(0.0, float(new_h) * 0.88)
+            foot_fade_span = max(1.0, float(new_h) * 0.08)
+            vertical_keep = np.clip((foot_fade_start + foot_fade_span - row_idx) / foot_fade_span, 0.0, 1.0)
+            ring_soft = ring_soft * vertical_keep[:, None] if patch_h > 0 else ring_soft
             w_wrap = np.clip(ring_soft * lw, 0.0, 0.5)[..., None]
             subj_arr[sy0:sy1, sx0:sx1, :3] = (
                 subj_arr[sy0:sy1, sx0:sx1, :3] * (1.0 - w_wrap) + bg_glow * w_wrap
@@ -884,6 +935,581 @@ def save_preview(directory: Path, name: str, index: int, pixels: Image.Image) ->
         write_artifact(path, output.getvalue())
 
 
+def _load_image_input(image_or_path: Image.Image | Path | str) -> Image.Image:
+    """统一读取 PIL.Image 或本地图片路径（路径走 load_image 保留 EXIF 定向与 ICC 转换）。"""
+    if isinstance(image_or_path, Image.Image):
+        return image_or_path.copy()
+    if isinstance(image_or_path, (str, Path)):
+        return load_image(Path(image_or_path))
+    raise TypeError("输入须为 PIL.Image.Image、Path 或图片路径字符串。")
+
+
+def _save_image_artifact(image: Image.Image, out_path: Path | str) -> Path:
+    """按目标后缀原子落盘 PNG/JPG/WEBP 图像并返回规范化路径。"""
+    dest = Path(out_path)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    suffix = dest.suffix.lower()
+    buf = BytesIO()
+    if suffix in {".jpg", ".jpeg"}:
+        image.convert("RGB").save(buf, format="JPEG", quality=94)
+    elif suffix == ".webp":
+        image.save(buf, format="WEBP", quality=92)
+    else:
+        image.save(buf, format="PNG")
+    write_artifact(dest, buf.getvalue())
+    return dest.resolve()
+
+
+def _integral_rect_sum(integral: np.ndarray, x0: int, y0: int, x1: int, y1: int) -> float:
+    """基于 cv2.integral 积分图以 O(1) 计算半开区间 [x0, x1) × [y0, y1) 像素和。"""
+    return float(
+        integral[y1, x1] - integral[y0, x1] - integral[y1, x0] + integral[y0, x0]
+    )
+
+
+def smart_crop(
+    image_or_path: Image.Image | Path | str,
+    target_w: int,
+    target_h: int,
+    *,
+    out_path: Path | str | None = None,
+    rule_of_thirds: bool = True,
+    skin_boost: bool = True,
+    min_scale: float = 0.65,
+) -> dict[str, Any]:
+    """内容感知显著性智能构图裁切（对标 smartcrop.js，纯 NumPy + OpenCV + Pillow）。"""
+    import cv2
+
+    tw = int(target_w)
+    th = int(target_h)
+    if tw <= 0 or th <= 0:
+        raise ValueError("target_w 与 target_h 须为正整数。")
+    ms = float(min_scale)
+    if not (0.2 <= ms <= 1.0):
+        raise ValueError("min_scale 须在 0.2 至 1.0 之间。")
+
+    src = _load_image_input(image_or_path)
+    orig_w, orig_h = src.size
+    if orig_w < 2 or orig_h < 2:
+        raise ValueError("输入图像尺寸过小，无法执行智能裁切。")
+
+    # 将图像按长边 <= 320px 缩放计算综合显著性热力图
+    work_scale = min(1.0, 320.0 / float(max(orig_w, orig_h)))
+    sw = max(8, int(round(orig_w * work_scale)))
+    sh = max(8, int(round(orig_h * work_scale)))
+    work_rgb = np.asarray(
+        src.convert("RGB").resize((sw, sh), Image.Resampling.BILINEAR),
+        dtype=np.uint8,
+    )
+
+    # 1. CIE Lab 特征：L 通道边缘密度、色度饱和度、四边背景 ΔE 显著度
+    lab = cv2.cvtColor(work_rgb, cv2.COLOR_RGB2LAB).astype(np.float32)
+    l_ch = lab[..., 0]
+    a_ch = lab[..., 1] - 128.0
+    b_ch = lab[..., 2] - 128.0
+
+    gx = cv2.Sobel(l_ch, cv2.CV_32F, 1, 0, ksize=3)
+    gy = cv2.Sobel(l_ch, cv2.CV_32F, 0, 1, ksize=3)
+    grad = cv2.GaussianBlur(np.hypot(gx, gy), (5, 5), 0)
+    grad_p99 = float(np.percentile(grad, 99))
+    detail_map = np.clip(grad / max(grad_p99, 1e-5), 0.0, 1.0) if grad_p99 > 1e-4 else np.zeros_like(grad)
+
+    chroma = np.hypot(a_ch, b_ch)
+
+    by = max(2, min(sh // 4, int(round(sh * 0.05))))
+    bx = max(2, min(sw // 4, int(round(sw * 0.05))))
+    border_parts = [
+        lab[:by, :].reshape(-1, 3),
+        lab[sh - by :, :].reshape(-1, 3),
+        lab[by : sh - by, :bx].reshape(-1, 3),
+        lab[by : sh - by, sw - bx :].reshape(-1, 3),
+    ]
+    border_pixels = np.concatenate([p for p in border_parts if p.size > 0], axis=0)
+    border_lab = np.median(border_pixels, axis=0)
+    border_chroma = float(np.hypot(border_lab[1] - 128.0, border_lab[2] - 128.0))
+
+    # 逐行左右边缘中位 Lab：使整行贯穿的墙面/桌面交界带自然归零，高亮瓶身、木盖与细暗藤条
+    row_border = np.concatenate([lab[:, :bx, :], lab[:, sw - bx :, :]], axis=1)
+    row_bg_lab = np.median(row_border, axis=1)
+    row_bg_chroma = np.hypot(row_bg_lab[:, 1] - 128.0, row_bg_lab[:, 2] - 128.0)
+    eff_bg_chroma = 0.60 * row_bg_chroma[:, None] + 0.40 * border_chroma
+
+    rel_chroma = np.maximum(0.0, chroma - eff_bg_chroma)
+    chroma_p99 = float(np.percentile(rel_chroma, 99))
+    sat_map = np.clip(rel_chroma / max(chroma_p99, 18.0), 0.0, 1.0) if chroma_p99 > 1e-3 else np.zeros_like(chroma)
+
+    delta_e_row = np.linalg.norm(lab - row_bg_lab[:, None, :], axis=-1)
+    delta_e_global = np.linalg.norm(lab - border_lab[None, None, :], axis=-1)
+    delta_e = 0.60 * delta_e_row + 0.40 * delta_e_global
+    de_p98 = float(np.percentile(delta_e, 98))
+    bg_diff_map = np.clip(delta_e / max(de_p98, 15.0), 0.0, 1.0) if de_p98 > 1e-3 else np.zeros_like(delta_e)
+
+    # 综合显著性热力图（背景 ΔE 主导，保证浅/黑/低饱和单色产品在干净桌面上亦不丢失）
+    saliency = 0.28 * detail_map + 0.18 * sat_map + 0.54 * bg_diff_map
+
+    # 可选 YCrCb 柔和肤色亲和权重（低权重 0.20，并排除高明度低饱和暖白纸底误触发）
+    if skin_boost:
+        ycrcb = cv2.cvtColor(work_rgb, cv2.COLOR_RGB2YCrCb).astype(np.float32)
+        y_val, cr_val, cb_val = ycrcb[..., 0], ycrcb[..., 1], ycrcb[..., 2]
+        skin_gate = (
+            np.clip((y_val - 35.0) / 40.0, 0.0, 1.0)
+            * np.clip((235.0 - y_val) / 20.0, 0.0, 1.0)
+            * np.clip((chroma - 8.0) / 10.0, 0.0, 1.0)
+        )
+        skin_aff = (
+            np.exp(-0.5 * (((cr_val - 153.0) / 14.0) ** 2 + ((cb_val - 102.0) / 14.0) ** 2))
+            * skin_gate
+        )
+        saliency = saliency + 0.20 * skin_aff
+
+    # 扣除均匀底色本底噪声，避免纯色/暖纸背景在面积积分中稀释主体覆盖率
+    bg_floor = min(0.15, float(np.percentile(saliency, 25)))
+    saliency = np.maximum(0.0, saliency - bg_floor)
+
+    sal_max = float(saliency.max())
+    if sal_max > 1e-6:
+        saliency = np.clip(saliency / sal_max, 0.0, 1.0).astype(np.float32)
+    else:
+        saliency = np.ones((sh, sw), dtype=np.float32)
+
+    # 在显著性图上定位主体紧凑前景外接框 subject_bbox（适度闭运算将细暗藤条并入主体框）
+    subject_bbox: tuple[int, int, int, int] | None = None
+    sal_mask = (saliency > 0.20).astype(np.uint8) * 255
+    if sal_mask.max() > 0:
+        close_k_sz = max(5, min(15, int(round(min(sw, sh) * 0.05)) | 1))
+        close_k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (close_k_sz, close_k_sz))
+        sal_closed = cv2.morphologyEx(sal_mask, cv2.MORPH_CLOSE, close_k, iterations=2)
+        n_cc, _, cc_stats, _ = cv2.connectedComponentsWithStats(sal_closed, connectivity=8)
+        if n_cc > 1:
+            cc_areas = cc_stats[1:, cv2.CC_STAT_AREA]
+            max_cc_area = int(cc_areas.max())
+            keep_ids = [
+                cid + 1
+                for cid, area in enumerate(cc_areas)
+                if int(area) >= max(8, int(max_cc_area * 0.05))
+            ]
+            if keep_ids:
+                sx0 = min(int(cc_stats[cid, cv2.CC_STAT_LEFT]) for cid in keep_ids)
+                sy0 = min(int(cc_stats[cid, cv2.CC_STAT_TOP]) for cid in keep_ids)
+                sx1 = max(int(cc_stats[cid, cv2.CC_STAT_LEFT]) + int(cc_stats[cid, cv2.CC_STAT_WIDTH]) for cid in keep_ids)
+                sy1 = max(int(cc_stats[cid, cv2.CC_STAT_TOP]) + int(cc_stats[cid, cv2.CC_STAT_HEIGHT]) for cid in keep_ids)
+                subject_bbox = (sx0, sy0, sx1, sy1)
+
+    total_sal = float(saliency.sum())
+    sal_ii = cv2.integral(saliency)
+
+    target_ar = float(tw) / float(th)
+    if float(sw) / float(sh) >= target_ar:
+        max_ch = float(sh)
+        max_cw = max_ch * target_ar
+    else:
+        max_cw = float(sw)
+        max_ch = max_cw / target_ar
+
+    scales = [s for s in (1.0, 0.90, 0.80, 0.72) if s >= ms - 1e-9]
+    if not scales or all(abs(s - ms) > 1e-6 for s in scales):
+        scales.append(ms)
+    scales = sorted({min(1.0, max(ms, s)) for s in scales}, reverse=True)
+
+    best_score = -1e9
+    best_cov = 0.0
+    best_box_s = (0, 0, max(2, min(sw, int(round(max_cw)))), max(2, min(sh, int(round(max_ch)))))
+
+    for sc in scales:
+        cw = max(2, min(sw, int(round(max_cw * sc))))
+        ch = max(2, min(sh, int(round(max_ch * sc))))
+        max_x = sw - cw
+        max_y = sh - ch
+        step_x = max(1, max_x // 24) if max_x > 0 else 1
+        step_y = max(1, max_y // 24) if max_y > 0 else 1
+        xs = sorted(set(range(0, max_x + 1, step_x)) | {max_x})
+        ys = sorted(set(range(0, max_y + 1, step_y)) | {max_y})
+
+        # 最外圈 5% 防截断安全边距与顶部加强留白检测带
+        mx = max(1, int(round(cw * 0.05)))
+        my = max(1, int(round(ch * 0.05)))
+        top_band = max(my, int(round(ch * 0.06)))
+        has_inner = (cw > 2 * mx) and (ch > 2 * my)
+        cx0_off = int(round(cw * 0.20))
+        cy0_off = int(round(ch * 0.20))
+        cx1_off = max(cx0_off + 1, int(round(cw * 0.80)))
+        cy1_off = max(cy0_off + 1, int(round(ch * 0.80)))
+
+        # 三分线交点局部感知窗口偏移
+        tp_rx = max(1, int(round(cw * 0.11)))
+        tp_ry = max(1, int(round(ch * 0.11)))
+        thirds_offsets = (
+            (int(round(cw / 3.0)), int(round(ch / 3.0))),
+            (int(round(2.0 * cw / 3.0)), int(round(ch / 3.0))),
+            (int(round(cw / 3.0)), int(round(2.0 * ch / 3.0))),
+            (int(round(2.0 * cw / 3.0)), int(round(2.0 * ch / 3.0))),
+        )
+
+        for y in ys:
+            y2 = y + ch
+            for x in xs:
+                x2 = x + cw
+                inside_sum = _integral_rect_sum(sal_ii, x, y, x2, y2)
+                cov = inside_sum / max(total_sal, 1e-6)
+
+                if has_inner:
+                    inner_sum = _integral_rect_sum(sal_ii, x + mx, y + my, x2 - mx, y2 - my)
+                    ring_sum = max(0.0, inside_sum - inner_sum)
+                else:
+                    ring_sum = 0.0
+
+                top_sum = _integral_rect_sum(sal_ii, x, y, x2, min(y2, y + top_band))
+                center_sum = _integral_rect_sum(sal_ii, x + cx0_off, y + cy0_off, x + cx1_off, y + cy1_off)
+                center_ratio = center_sum / max(total_sal, 1e-6)
+
+                thirds_bonus = 0.0
+                if rule_of_thirds:
+                    tp_best = 0.0
+                    for tx, ty in thirds_offsets:
+                        px0 = max(x, x + tx - tp_rx)
+                        py0 = max(y, y + ty - tp_ry)
+                        px1 = min(x2, x + tx + tp_rx)
+                        py1 = min(y2, y + ty + tp_ry)
+                        if px1 > px0 and py1 > py0:
+                            val = _integral_rect_sum(sal_ii, px0, py0, px1, py1)
+                            if val > tp_best:
+                                tp_best = val
+                    thirds_bonus = 0.12 * (tp_best / max(total_sal, 1e-6))
+
+                # 边缘防截断惩罚：顶部边缘施加 2.5 倍强惩罚，并对切入 subject_bbox 上/左/右沿明确扣分
+                ring_global = ring_sum / max(total_sal, 1e-6)
+                ring_local = ring_sum / max(inside_sum, 1e-6)
+                top_global = top_sum / max(total_sal, 1e-6)
+                top_local = top_sum / max(inside_sum, 1e-6)
+
+                bbox_penalty = 0.0
+                if subject_bbox is not None:
+                    sx0, sy0, sx1, sy1 = subject_bbox
+                    sub_w = max(1.0, float(sx1 - sx0))
+                    sub_h = max(1.0, float(sy1 - sy0))
+                    if y > sy0:
+                        bbox_penalty += 0.45 + 1.40 * ((y - sy0) / sub_h)
+                    elif sy0 >= 2:
+                        # 优先保留主体顶端 >= 9% 呼吸留白（宁裁底部空桌面，绝不顶边压头/切藤条）
+                        headroom = float(sy0 - y) / max(1.0, float(ch))
+                        if headroom < 0.09:
+                            bbox_penalty += 0.38 * (0.09 - headroom) / 0.09
+                    if x > sx0:
+                        bbox_penalty += 0.25 + 0.70 * ((x - sx0) / sub_w)
+                    if x2 < sx1:
+                        bbox_penalty += 0.25 + 0.70 * ((sx1 - x2) / sub_w)
+                    if not rule_of_thirds:
+                        # 居中画廊模式：强约束主体包围盒水平中心对齐裁切框中轴（|偏移| <= 2%）
+                        sub_cx = 0.5 * (sx0 + sx1)
+                        crop_cx = x + 0.5 * cw
+                        bbox_penalty += 0.65 * (abs(crop_cx - sub_cx) / max(1.0, float(cw)))
+                        # 顶部留白不足 8% 时优先选满高度 y=0 保留全部原图顶部呼吸空间
+                        if y > 0 and (float(sy0 - y) / max(1.0, float(ch))) < 0.08:
+                            bbox_penalty += 0.20 * (float(y) / max(1.0, float(sh)))
+
+                score = (
+                    1.00 * cov
+                    + 0.25 * center_ratio
+                    + thirds_bonus
+                    + 0.08 * sc
+                    - 0.65 * ring_global
+                    - 0.25 * ring_local
+                    - 1.625 * top_global
+                    - 0.625 * top_local
+                    - bbox_penalty
+                )
+                if score > best_score:
+                    best_score = score
+                    best_cov = cov
+                    best_box_s = (x, y, cw, ch)
+
+    bx_s, by_s, bcw_s, bch_s = best_box_s
+    # 映射回全分辨率整数框并保持目标宽高比，严禁越界
+    fw = max(1, min(orig_w, int(round(bcw_s / float(sw) * orig_w))))
+    fh = max(1, min(orig_h, int(round(bch_s / float(sh) * orig_h))))
+    # 按目标宽高比微调单边以消除小图取整带来的宽高比漂移
+    if fw / max(fh, 1) > target_ar:
+        fw = max(1, min(orig_w, int(round(fh * target_ar))))
+    else:
+        fh = max(1, min(orig_h, int(round(fw / target_ar))))
+
+    center_x_full = (bx_s + bcw_s * 0.5) / float(sw) * orig_w
+    center_y_full = (by_s + bch_s * 0.5) / float(sh) * orig_h
+    fx = int(round(center_x_full - fw * 0.5))
+    fy = int(round(center_y_full - fh * 0.5))
+    fx = max(0, min(orig_w - fw, fx))
+    fy = max(0, min(orig_h - fh, fy))
+
+    cropped = src.crop((fx, fy, fx + fw, fy + fh))
+    resized = cropped.resize((tw, th), Image.Resampling.LANCZOS)
+
+    saved_path: Path | None = None
+    if out_path is not None:
+        saved_path = _save_image_artifact(resized, out_path)
+
+    return {
+        "ok": True,
+        "crop_box": [fx, fy, fw, fh],
+        "source_size": [orig_w, orig_h],
+        "target_size": [tw, th],
+        "score": round(float(best_score), 6),
+        "subject_coverage": round(float(min(1.0, max(0.0, best_cov))), 4),
+        "image": resized,
+        "out_path": str(saved_path) if saved_path is not None else None,
+    }
+
+
+def grade_studio_photo(
+    image_or_path: Image.Image | Path | str,
+    *,
+    preset: str = "studio-clean",
+    palette_name: str = "warm-editorial",
+    grain: float = 0.0,
+    auto_wb: bool = True,
+    out_path: Path | str | None = None,
+) -> dict[str, Any]:
+    """商业级工作室调色引擎（5 套预设 + 稳健白平衡 + 确定性单色微粒 + 保留 Alpha）。"""
+    import cv2
+
+    preset_key = str(preset or "").strip().lower()
+    if preset_key not in GRADE_PRESETS:
+        raise ValueError(f"未知调色预设：{preset!r}，可选：{', '.join(GRADE_PRESETS)}。")
+
+    src = _load_image_input(image_or_path)
+    has_alpha = "A" in src.getbands()
+    alpha_band = src.getchannel("A").copy() if has_alpha else None
+
+    rgb_in = np.asarray(src.convert("RGB"), dtype=np.float32)
+    h, w = rgb_in.shape[:2]
+
+    def _luma_stats(arr_f: np.ndarray) -> tuple[float, float]:
+        luma = 0.2126 * arr_f[..., 0] + 0.7152 * arr_f[..., 1] + 0.0722 * arr_f[..., 2]
+        return float(luma.mean()), float(luma.std())
+
+    before_mean, before_std = _luma_stats(rgb_in)
+    rgb = rgb_in.copy()
+
+    # 1. 稳健白平衡（基于中位亮度区 Gray-World 估计，单通道增益钳位在 [0.82, 1.22]）
+    if auto_wb:
+        luma_wb = 0.2126 * rgb[..., 0] + 0.7152 * rgb[..., 1] + 0.0722 * rgb[..., 2]
+        valid = (luma_wb >= 12.0) & (luma_wb <= 243.0)
+        sample = rgb[valid] if int(valid.sum()) >= 32 else rgb.reshape(-1, 3)
+        ch_means = np.mean(sample, axis=0)
+        gray_ref = float(ch_means.mean())
+        if gray_ref > 1.0:
+            gains = np.clip(gray_ref / np.maximum(ch_means, 1.0), 0.82, 1.22)
+            rgb = np.clip(rgb * gains[None, None, :], 0.0, 255.0)
+
+    # 解析调色板主题（严格调用 palette.resolve_theme）
+    theme = palette_mod.resolve_theme(palette_name=palette_name)
+    assert theme is not None
+    bg_rgb = palette_mod.parse_hex(theme["bg"])
+    ink_rgb = palette_mod.parse_hex(theme["ink"])
+    accent_rgb = palette_mod.parse_hex(theme["accent"])
+    # 保证双色版/孔版印始终以较深色为暗部墨色、较浅色为纸面高光
+    if palette_mod.relative_luminance(ink_rgb) > palette_mod.relative_luminance(bg_rgb):
+        shadow_rgb, paper_rgb = bg_rgb, ink_rgb
+    else:
+        shadow_rgb, paper_rgb = ink_rgb, bg_rgb
+
+    grain_req = max(0.0, min(1.0, float(grain)))
+    if preset_key == "studio-clean":
+        eff_grain = grain_req
+        rgb_u8 = np.clip(np.rint(rgb), 0, 255).astype(np.uint8)
+        lab = cv2.cvtColor(rgb_u8, cv2.COLOR_RGB2LAB)
+        l_u8, a_u8, b_u8 = cv2.split(lab)
+        l_orig = l_u8.astype(np.float32)
+
+        # 真实高调商业棚拍：先自适应分位拉伸（1%→10, 98%→248，混合 0.75）拉开干净层次
+        p1, p98 = float(np.percentile(l_orig, 1)), float(np.percentile(l_orig, 98))
+        if p98 - p1 > 6.0:
+            l_stretched = np.clip((l_orig - p1) / (p98 - p1) * 238.0 + 10.0, 0.0, 255.0)
+            l_f = 0.75 * l_stretched + 0.25 * l_orig
+        else:
+            l_f = l_orig
+
+        # 当原片偏暗（before_luma_mean < 165）时应用柔和提亮 Gamma 至通透高调 168–190
+        l_norm = np.clip(l_f / 255.0, 0.0, 1.0)
+        mean_l = float(l_norm.mean())
+        if before_mean < 165.0 and mean_l < 0.72:
+            target_l = float(np.clip(178.0 / 255.0, mean_l + 0.06, 188.0 / 255.0))
+            gamma = float(np.clip(np.log(target_l) / np.log(max(0.08, min(0.92, mean_l))), 0.56, 0.92))
+            l_lifted = np.power(l_norm, gamma)
+        else:
+            l_lifted = l_norm
+
+        # 温和局部 CLAHE 增强立体质感
+        l_lifted_u8 = np.clip(np.rint(l_lifted * 255.0), 0, 255).astype(np.uint8)
+        clahe = cv2.createCLAHE(clipLimit=1.8, tileGridSize=(8, 8))
+        l_clahe = clahe.apply(l_lifted_u8).astype(np.float32)
+        l_out = np.clip(0.45 * l_clahe + 0.55 * l_lifted_u8.astype(np.float32), 0.0, 255.0)
+
+        # 克制饱和度提纯
+        a_out = np.clip((a_u8.astype(np.float32) - 128.0) * 1.07 + 128.0, 0.0, 255.0)
+        b_out = np.clip((b_u8.astype(np.float32) - 128.0) * 1.07 + 128.0, 0.0, 255.0)
+        lab_out = np.stack([l_out, a_out, b_out], axis=-1).astype(np.uint8)
+        rgb = cv2.cvtColor(lab_out, cv2.COLOR_LAB2RGB).astype(np.float32)
+
+        # 清晰度微锐化
+        blurred = cv2.GaussianBlur(rgb, (0, 0), 1.1)
+        rgb = np.clip(rgb + 0.26 * (rgb - blurred), 0.0, 255.0)
+
+    elif preset_key == "editorial-film":
+        # 通透高级杂志胶片风（Kodak Portra / Kinfolk 调性，严禁把偏暗原片压更暗发灰）
+        eff_grain = grain_req if grain_req > 0.0 else 0.05
+        t = np.clip(rgb / 255.0, 0.0, 1.0)
+        luma_in = 0.2126 * t[..., 0] + 0.7152 * t[..., 1] + 0.0722 * t[..., 2]
+        p2, p98 = float(np.percentile(luma_in, 2)), float(np.percentile(luma_in, 98))
+        if p98 - p2 > 0.05:
+            scale_c = np.clip((luma_in - p2) / (p98 - p2), 0.0, 1.0)
+            luma_target = 0.42 * scale_c + 0.58 * luma_in
+            ratio = np.clip(luma_target / np.maximum(luma_in, 1e-4), 0.55, 1.85)
+            t = np.clip(t * ratio[..., None], 0.0, 1.0)
+
+        # 柔和曝光归一至明亮中调（Luma ~152–172）
+        cur_mean = float((0.2126 * t[..., 0] + 0.7152 * t[..., 1] + 0.0722 * t[..., 2]).mean())
+        if cur_mean < 0.62:
+            g_film = float(np.clip(np.log(0.64) / np.log(max(0.10, cur_mean)), 0.58, 0.94))
+            t = np.power(np.clip(t, 0.0, 1.0), g_film)
+
+        # 柔顺胶片 S 曲线 + 暖象牙高光 + 极克制冷青阴影微调
+        s_t = t * t * (3.0 - 2.0 * t)
+        t = 0.030 + 0.950 * (0.70 * t + 0.30 * s_t)
+        luma = (0.2126 * t[..., 0] + 0.7152 * t[..., 1] + 0.0722 * t[..., 2])[..., None]
+        t = luma + 0.94 * (t - luma)
+        hi_tint = np.array([252.0, 244.0, 228.0], dtype=np.float32) / 255.0
+        acc_f = np.array(accent_rgb, dtype=np.float32) / 255.0
+        hi_mix = 0.84 * hi_tint + 0.16 * acc_f
+        sh_tint = np.array([32.0, 48.0, 56.0], dtype=np.float32) / 255.0
+        hi_w = np.power(np.clip(luma, 0.0, 1.0), 1.5) * 0.12
+        sh_w = np.power(np.clip(1.0 - luma, 0.0, 1.0), 2.0) * 0.07
+        t = t * (1.0 - hi_w - sh_w) + hi_mix[None, None, :] * hi_w + sh_tint[None, None, :] * sh_w
+        rgb = np.clip(t * 255.0, 0.0, 255.0)
+
+    elif preset_key == "warm-matte":
+        # 温润暖纸哑光风：暖米奶油高光 + 温润深咖轻抬黑场，严禁冷灰紫发雾，保持立体反差
+        eff_grain = grain_req if grain_req > 0.0 else 0.06
+        t = np.clip(rgb / 255.0, 0.0, 1.0)
+        luma_in = 0.2126 * t[..., 0] + 0.7152 * t[..., 1] + 0.0722 * t[..., 2]
+        p2, p98 = float(np.percentile(luma_in, 2)), float(np.percentile(luma_in, 98))
+        if p98 - p2 > 0.05:
+            stretched = np.clip((luma_in - p2) / (p98 - p2), 0.0, 1.0)
+            luma_target = 0.55 * stretched + 0.45 * luma_in
+            ratio = np.clip(luma_target / np.maximum(luma_in, 1e-4), 0.50, 1.95)
+            t = np.clip(t * ratio[..., None], 0.0, 1.0)
+
+        cur_mean = float((0.2126 * t[..., 0] + 0.7152 * t[..., 1] + 0.0722 * t[..., 2]).mean())
+        if cur_mean < 0.56:
+            g_warm = float(np.clip(np.log(0.60) / np.log(max(0.10, cur_mean)), 0.62, 0.94))
+            t = np.power(t, g_warm)
+
+        # 轻抬暖深咖黑场（非冷灰雾）+ 暖米奶油高光
+        espresso_floor = np.array([28.0, 21.0, 16.0], dtype=np.float32) / 255.0
+        t = espresso_floor[None, None, :] + (1.0 - espresso_floor[None, None, :] - 0.025) * np.power(t, 0.95)
+        luma = (0.2126 * t[..., 0] + 0.7152 * t[..., 1] + 0.0722 * t[..., 2])[..., None]
+        t = luma + 0.90 * (t - luma)
+        warm_cream = np.array([252.0, 244.0, 228.0], dtype=np.float32) / 255.0
+        hi_w = np.power(np.clip(luma, 0.0, 1.0), 1.3) * 0.18
+        t = t * (1.0 - hi_w) + warm_cream[None, None, :] * hi_w
+        rgb = np.clip(t * 255.0, 0.0, 255.0)
+
+    elif preset_key == "duotone":
+        eff_grain = grain_req
+        luma = (0.2126 * rgb[..., 0] + 0.7152 * rgb[..., 1] + 0.0722 * rgb[..., 2]) / 255.0
+        p2, p98 = float(np.percentile(luma, 2)), float(np.percentile(luma, 98))
+        if p98 - p2 > 0.03:
+            stretched = np.clip((luma - p2) / (p98 - p2), 0.0, 1.0)
+            t = 0.82 * stretched + 0.18 * np.clip(luma, 0.0, 1.0)
+        else:
+            t = np.clip(luma, 0.0, 1.0)
+        t3 = t[..., None]
+        c_shadow = np.array(shadow_rgb, dtype=np.float32)[None, None, :]
+        c_mid = np.array(accent_rgb, dtype=np.float32)[None, None, :]
+        c_high = np.array(paper_rgb, dtype=np.float32)[None, None, :]
+        # 二次贝塞尔三点平滑映射：深墨影 -> 强调中调 -> 暖纸高光，层次分明通透
+        rgb = ((1.0 - t3) ** 2) * c_shadow + 2.0 * t3 * (1.0 - t3) * c_mid + (t3 ** 2) * c_high
+        rgb = np.clip(rgb, 0.0, 255.0)
+
+    else:  # risograph
+        # 真实 Risograph 孔版印：明亮温润未涂布纸底（L >= 90%）+ 深墨结构版 + 偏移专色中调版正片叠底
+        eff_grain = grain_req if grain_req > 0.0 else 0.08
+        luma = np.clip(
+            (0.2126 * rgb[..., 0] + 0.7152 * rgb[..., 1] + 0.0722 * rgb[..., 2]) / 255.0,
+            0.0,
+            1.0,
+        )
+        p2, p98 = float(np.percentile(luma, 2)), float(np.percentile(luma, 98))
+        if p98 - p2 > 0.03:
+            t = np.clip((luma - p2) / (p98 - p2), 0.0, 1.0)
+        else:
+            t = luma
+        # 高调纸面偏置，保证干净背景区域接近纯纸底，暗部与瓶标文字锐利清晰
+        t_clean = np.power(t, 0.85)
+        d_k = np.power(np.clip((0.72 - t_clean) / 0.72, 0.0, 1.0), 1.35) * 0.92
+        d_a = np.power(np.clip(1.0 - np.abs(t_clean - 0.50) / 0.36, 0.0, 1.0), 1.15) * 0.78
+        shift_x = 2 if w >= 64 else 1
+        shift_y = 1
+        d_a_shifted = np.roll(d_a, shift=(shift_y, shift_x), axis=(0, 1))
+
+        paper_base = np.array(paper_rgb, dtype=np.float32) / 255.0
+        paper_luma = float(0.2126 * paper_base[0] + 0.7152 * paper_base[1] + 0.0722 * paper_base[2])
+        if paper_luma < 0.91:
+            warm_uncoated = np.array([0.976, 0.962, 0.935], dtype=np.float32)
+            mix_w = float(np.clip((0.92 - paper_luma) / max(0.05, 0.95 - paper_luma), 0.35, 0.85))
+            paper_base = paper_base * (1.0 - mix_w) + warm_uncoated * mix_w
+
+        paper_f = paper_base[None, None, :]
+        shadow_f = np.array(shadow_rgb, dtype=np.float32)[None, None, :] / 255.0
+        accent_f = np.array(accent_rgb, dtype=np.float32)[None, None, :] / 255.0
+
+        # 减色正片叠底混合：paper * (1 - d_k*(1 - ink_rgb)) * (1 - d_a*(1 - accent_rgb))
+        out_f = paper_f * (1.0 - d_k[..., None] * (1.0 - shadow_f)) * (1.0 - d_a_shifted[..., None] * (1.0 - accent_f))
+        rgb = np.clip(out_f * 255.0, 0.0, 255.0)
+
+    # 确定性纯亮度微颗粒（绝不产生彩色雪花噪点）
+    if eff_grain > 0.0:
+        rng = np.random.default_rng(42)
+        mono_noise = rng.normal(0.0, eff_grain * 26.0, size=(h, w)).astype(np.float32)
+        rgb = np.clip(rgb + mono_noise[..., None], 0.0, 255.0)
+
+    # 商业摄影预设柔顺暗部托底（仅柔和抬升极暗 0..26 像素至印前安全黑位 >=20，防止印刷 TAC 溢出 300%）
+    if preset_key in ("studio-clean", "editorial-film", "warm-matte"):
+        rgb = np.where(rgb < 26.0, 20.0 + rgb * (6.0 / 26.0), rgb)
+
+    after_mean, after_std = _luma_stats(rgb)
+    out_u8 = np.clip(np.rint(rgb), 0, 255).astype(np.uint8)
+    out_img = Image.fromarray(out_u8, mode="RGB")
+    if alpha_band is not None:
+        out_img = out_img.convert("RGBA")
+        out_img.putalpha(alpha_band)
+
+    saved_path: Path | None = None
+    if out_path is not None:
+        saved_path = _save_image_artifact(out_img, out_path)
+
+    return {
+        "ok": True,
+        "preset": preset_key,
+        "palette": palette_name,
+        "auto_wb": bool(auto_wb),
+        "grain": round(float(eff_grain), 4),
+        "before_luma_mean": round(before_mean, 3),
+        "after_luma_mean": round(after_mean, 3),
+        "before_luma_std": round(before_std, 3),
+        "after_luma_std": round(after_std, 3),
+        "image": out_img,
+        "out_path": str(saved_path) if saved_path is not None else None,
+    }
+
+
+def parse_crop_size(raw: str) -> tuple[int, int]:
+    """解析 --smart-crop WxH 目标尺寸参数。"""
+    match = re.fullmatch(r"\s*([1-9]\d*)[x×]([1-9]\d*)\s*", str(raw), re.IGNORECASE)
+    if not match:
+        raise argparse.ArgumentTypeError("--smart-crop 须为 WxH 正整数尺寸，例如 600x600 或 1080x1350。")
+    return (int(match[1]), int(match[2]))
+
+
 def parse_fg_rect(raw: str) -> tuple[int, int, int, int]:
     parts = [p.strip() for p in str(raw).split(",")]
     if len(parts) != 4:
@@ -1018,68 +1644,127 @@ def main() -> None:
                         help="实景合成背景图片路径或 #RRGGBB 色值")
     parser.add_argument("--out-composite", type=Path, default=None,
                         help="带物理接触阴影的实景合成 PNG 输出路径")
+    parser.add_argument("--smart-crop", type=parse_crop_size, default=None,
+                        help="内容感知显著性智能裁切目标尺寸 WxH（例如 600x600）")
+    parser.add_argument("--out-crop", type=Path, default=None,
+                        help="智能裁切输出图片路径（PNG/JPG）")
+    parser.add_argument("--grade", choices=GRADE_PRESETS, default=None,
+                        help="商业级工作室调色预设")
+    parser.add_argument("--palette", type=str, default="warm-editorial",
+                        help="调色/双色版/孔版印参考策展色板名（默认 warm-editorial）")
+    parser.add_argument("--grain", type=float, default=0.0,
+                        help="颗粒质感强度 0.0–1.0（0 表示使用预设默认值）")
+    parser.add_argument("--no-auto-wb", action="store_true",
+                        help="关闭调色前的自动稳健白平衡")
+    parser.add_argument("--out-graded", type=Path, default=None,
+                        help="工作室调色输出图片路径（PNG/JPG）")
     parser.add_argument("--json", dest="as_json", action="store_true",
                         help="以 JSON 输出导出路径、实际引擎、图层列表、画布尺寸与核验图路径")
     args = parser.parse_args()
     if args.as_json:
         configure_utf8_stdio()
     batch = len(args.sources) > 1
-    if batch and (args.out or args.plan or args.mask or args.out_composite):
-        parser.error("--out、--plan、--mask 和 --out-composite 适用于单个源文件。")
+    if batch and (args.out or args.plan or args.mask or args.out_composite or args.out_crop or args.out_graded):
+        parser.error("--out、--plan、--mask、--out-composite、--out-crop 和 --out-graded 适用于单个源文件。")
     if bool(args.composite_bg) != bool(args.out_composite):
         parser.error("--composite-bg 与 --out-composite 须同时指定。")
+    if args.out_crop and not args.smart_crop:
+        parser.error("--out-crop 须配合 --smart-crop WxH 使用。")
+    if args.out_graded and not args.grade:
+        parser.error("--out-graded 须配合 --grade 使用。")
+
+    has_standalone_ops = bool(args.smart_crop or args.out_crop or args.grade or args.out_graded)
+    explicit_psd_ops = bool(
+        args.out or args.out_dir or args.composite_bg or args.plan or args.mask
+        or args.review_dir or args.editable_masks or args.decontaminate
+    )
+    run_psd = explicit_psd_ops or not has_standalone_ops
+
     jobs = [(source, args.out or (args.out_dir or source.parent / "dist") / f"{source.stem}.psd")
             for source in args.sources]
     source_paths = {path.resolve() for path in [*args.sources, args.mask, args.plan] if path}
-    resolved_outputs = {out.resolve() for _, out in jobs}
-    if len(resolved_outputs) != len(jobs) or resolved_outputs & source_paths:
-        parser.error("输出文件名重复或与原图、蒙版或方案路径相同。")
-    if args.review_dir and batch and len({source.stem.casefold() for source in args.sources}) != len(jobs):
-        parser.error("同名源图需要分批导出边缘核验图。")
-    if args.review_dir and batch and any(path.resolve() in source_paths for source in args.sources
-                                         for path in preview_paths(args.review_dir, source.stem, 1)):
-        parser.error("核验图会覆盖批次原图，请另选核验目录。")
+    if run_psd:
+        resolved_outputs = {out.resolve() for _, out in jobs}
+        if len(resolved_outputs) != len(jobs) or resolved_outputs & source_paths:
+            parser.error("输出文件名重复或与原图、蒙版或方案路径相同。")
+        if args.review_dir and batch and len({source.stem.casefold() for source in args.sources}) != len(jobs):
+            parser.error("同名源图需要分批导出边缘核验图。")
+        if args.review_dir and batch and any(path.resolve() in source_paths for source in args.sources
+                                             for path in preview_paths(args.review_dir, source.stem, 1)):
+            parser.error("核验图会覆盖批次原图，请另选核验目录。")
     records: list[dict[str, Any]] = []
     for source, output in jobs:
-        if output.suffix.lower() != ".psd":
-            parser.error("输出文件名需要以 .psd 结尾。")
-        meta: dict[str, Any] = {}
-        data = convert_image(
-            source,
-            plan=args.plan,
-            mask_path=args.mask,
-            review_dir=args.review_dir,
-            editable_masks=args.editable_masks,
-            engine=args.engine,
-            fg_rect=args.fg_rect,
-            metadata=meta,
-            quiet=args.as_json,
-        )
-        output.parent.mkdir(parents=True, exist_ok=True)
-        write_artifact(output, data)
-        meta["psd"] = str(output.resolve())
-        if args.decontaminate:
-            meta["decontaminated"] = True
-        if args.composite_bg and args.out_composite:
-            src_img = load_image(source)
-            comp_mask = read_mask(args.mask, src_img.size, (0, 0, src_img.width, src_img.height)) if args.mask else None
-            subj_rgba = extract_subject_rgba(
-                src_img,
-                mask=comp_mask,
-                engine=meta.get("engine", args.engine) if meta.get("engine") in VALID_ENGINES else args.engine,
+        meta: dict[str, Any] = {"source": str(source.resolve())}
+        printed_paths: list[Path] = []
+        if run_psd:
+            if output.suffix.lower() != ".psd":
+                parser.error("输出文件名需要以 .psd 结尾。")
+            data = convert_image(
+                source,
+                plan=args.plan,
+                mask_path=args.mask,
+                review_dir=args.review_dir,
+                editable_masks=args.editable_masks,
+                engine=args.engine,
                 fg_rect=args.fg_rect,
-                decontaminate=True,
+                metadata=meta,
+                quiet=args.as_json,
             )
-            composed = composite_subject_on_scene(subj_rgba, args.composite_bg)
-            comp_buf = BytesIO()
-            composed.save(comp_buf, format="PNG")
-            args.out_composite.parent.mkdir(parents=True, exist_ok=True)
-            write_artifact(args.out_composite, comp_buf.getvalue())
-            meta["composite_out"] = str(args.out_composite.resolve())
-            meta["decontaminated"] = True
+            output.parent.mkdir(parents=True, exist_ok=True)
+            write_artifact(output, data)
+            meta["psd"] = str(output.resolve())
+            printed_paths.append(output.resolve())
+            if args.decontaminate:
+                meta["decontaminated"] = True
+            if args.composite_bg and args.out_composite:
+                src_img = load_image(source)
+                comp_mask = read_mask(args.mask, src_img.size, (0, 0, src_img.width, src_img.height)) if args.mask else None
+                subj_rgba = extract_subject_rgba(
+                    src_img,
+                    mask=comp_mask,
+                    engine=meta.get("engine", args.engine) if meta.get("engine") in VALID_ENGINES else args.engine,
+                    fg_rect=args.fg_rect,
+                    decontaminate=True,
+                )
+                composed = composite_subject_on_scene(subj_rgba, args.composite_bg)
+                comp_buf = BytesIO()
+                composed.save(comp_buf, format="PNG")
+                args.out_composite.parent.mkdir(parents=True, exist_ok=True)
+                write_artifact(args.out_composite, comp_buf.getvalue())
+                meta["composite_out"] = str(args.out_composite.resolve())
+                meta["decontaminated"] = True
+                printed_paths.append(args.out_composite.resolve())
+
+        if args.smart_crop:
+            tw, th = args.smart_crop
+            crop_dest = args.out_crop or (source.parent / "dist" / f"{source.stem}-crop-{tw}x{th}.png")
+            crop_res = smart_crop(source, tw, th, out_path=crop_dest)
+            crop_report = {k: v for k, v in crop_res.items() if k != "image"}
+            meta["smart_crop"] = crop_report
+            if crop_report["out_path"]:
+                meta["crop_out"] = crop_report["out_path"]
+                printed_paths.append(Path(crop_report["out_path"]))
+
+        if args.grade:
+            grade_dest = args.out_graded or (source.parent / "dist" / f"{source.stem}-{args.grade}.png")
+            grade_res = grade_studio_photo(
+                source,
+                preset=args.grade,
+                palette_name=args.palette,
+                grain=args.grain,
+                auto_wb=not args.no_auto_wb,
+                out_path=grade_dest,
+            )
+            grade_report = {k: v for k, v in grade_res.items() if k != "image"}
+            meta["grade"] = grade_report
+            if grade_report["out_path"]:
+                meta["graded_out"] = grade_report["out_path"]
+                printed_paths.append(Path(grade_report["out_path"]))
+
         records.append(meta)
         if not args.as_json:
-            print(output.resolve())
+            for p in printed_paths:
+                print(p)
     if args.as_json:
         payload: dict[str, Any] = {
             "ok": True,

@@ -1201,6 +1201,15 @@ body {{
   flex-shrink: 0;
 }}
 /* 固定画幅卡片（xiaohongshu / instagram / square）黄金排印体量与饱满构图 */
+.is-fixed-canvas .series-kicker {{
+  font-size: 1.15rem;
+}}
+.is-fixed-canvas .page-counter {{
+  font-size: 1.2rem;
+}}
+.is-fixed-canvas .card-footer {{
+  font-size: 1.12rem;
+}}
 .is-fixed-canvas .card-main {{
   gap: 1.65rem;
 }}
@@ -1679,7 +1688,10 @@ def _render_card_html(
         is_fixed=True,
         fmt=fmt,
     )
-    footer_right = _esc(brand_footer)
+    footer_left = _esc(brand_footer or series_title)
+    footer_right = _esc(
+        series_title if (series_title and series_title != brand_footer) else f"{index:02d} / {total:02d}"
+    )
     return (
         "<!DOCTYPE html>\n"
         '<html lang="zh-CN">\n'
@@ -1698,7 +1710,7 @@ def _render_card_html(
         f"    {body_inner}\n"
         "  </section>\n"
         f'  <footer class="card-footer" data-yf-layer="页脚">\n'
-        f'    <span>{_esc(CARD_STYLES[style]["label"])}</span>\n'
+        f"    <span>{footer_left}</span>\n"
         f"    <span>{footer_right}</span>\n"
         "  </footer>\n"
         "</main>\n"
@@ -1748,8 +1760,8 @@ def _render_long_infographic_html(
         "  </header>\n"
         f'  {"".join(sections)}\n'
         f'  <footer class="card-footer" data-yf-layer="页脚">\n'
-        f'    <span>{_esc(CARD_STYLES[style]["label"])}</span>\n'
-        f'    <span>{_esc(brand_footer)}</span>\n'
+        f'    <span>{_esc(brand_footer or series_title)}</span>\n'
+        f'    <span>{_esc(series_title if (series_title and series_title != brand_footer) else f"{len(slides):02d} SECTIONS")}</span>\n'
         "  </footer>\n"
         "</main>\n"
         "</body>\n"
@@ -1785,7 +1797,12 @@ def _build_overview_grid(
     """将多页套组拼合为带独立外部顶条（零画面遮挡）的 2 列或 4 列高清总览审阅图。"""
     if not png_paths:
         raise ValueError("没有可用于拼合总览图的 PNG 卡片。")
-    cols = 2 if len(png_paths) <= 4 else 4
+    if len(png_paths) == 3:
+        cols = 3
+    elif len(png_paths) <= 4:
+        cols = 2
+    else:
+        cols = 4
     rows = (len(png_paths) + cols - 1) // cols
     thumb_w = 540
     thumbs: list[Image.Image] = []

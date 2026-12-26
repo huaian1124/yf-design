@@ -1,4 +1,4 @@
-"""yf-design v5.9.0 统一薄总入口（零重依赖、毫秒级启动、37 项子命令透明透传 + 一键 11 阶段全栈 bundle 与 showcase）。"""
+"""yf-design v5.10.0 统一薄总入口（零重依赖、毫秒级启动、37 项子命令透明透传 + 一键 11 阶段全栈 bundle 与 showcase）。"""
 from __future__ import annotations
 
 import argparse
@@ -46,10 +46,10 @@ COMMAND_GROUPS: tuple[tuple[str, tuple[tuple[str, str, str], ...]], ...] = (
     (
         "海报与抠图",
         (
-            ("poster", "poster.py", "响应式海报构建、2K 导出、分层 PSD 与审美审计"),
-            ("factory", "poster_factory.py", "5 模板海报、参考图一键套色与多平台社媒封面工厂"),
+            ("poster", "poster.py", "响应式海报构建、2K 导出、3mm 印前出血、CMYK 总墨量体检（--check-tac）、分层 PSD 与审美审计"),
+            ("factory", "poster_factory.py", "5 模板海报、商品实拍直出（product-flow）与 6 渠道商业传播一键套件（campaign）"),
             ("studio", "poster_studio.py", "单文件离线海报可视化调参工作台与参考图抽色闭环"),
-            ("cutout", "image_to_psd.py", "位图主体抠图、语义分层与 16 位蒙版 PSD"),
+            ("cutout", "image_to_psd.py", "离线抠图去色溢、内容感知智能裁切（--smart-crop）、商业摄影调色（--grade）与 16 位蒙版 PSD"),
             ("cards", "social_cards.py", "商业社媒多页视觉卡片套组（小红书/IG/方卡/长信息图 4 风格 + PNG/PDF/分层 PSD）"),
         ),
     ),

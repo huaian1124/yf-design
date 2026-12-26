@@ -543,10 +543,16 @@ def apply_print_prepress(
             draw.line((cx - arm, cy, cx + arm, cy), fill=reg_ink, width=1)
             draw.line((cx, cy - arm, cx, cy + arm), fill=reg_ink, width=1)
 
-        # 底边左侧印前信息条
-        info_text = f"TRIM {w}x{h}px | BLEED {bleed_val:.1f}mm | {dpi_val} DPI"
-        if label:
-            info_text = f"{info_text} | {label}"
+        # 底边左侧印前信息条（精确物理尺寸 mm + px，抑制纯像素尺寸 label 避免矛盾双尺寸）
+        trim_w_mm = w * 25.4 / dpi_val
+        trim_h_mm = h * 25.4 / dpi_val
+        info_text = (
+            f"TRIM {trim_w_mm:.1f}x{trim_h_mm:.1f}mm ({w}x{h}px) | "
+            f"BLEED {bleed_val:.1f}mm | {dpi_val} DPI"
+        )
+        clean_label = str(label or "").strip()
+        if clean_label and not re.fullmatch(r"\d+\s*[x×]\s*\d+(?:\s*px)?", clean_label, re.IGNORECASE):
+            info_text = f"{info_text} | {clean_label}"
         font_size = max(11, min(18, slug_px // 6))
         font_path = find_system_font(cjk=has_cjk(info_text))
         if font_path is not None:
@@ -559,26 +565,37 @@ def apply_print_prepress(
         info_y = total_h - slug_px + max(10, slug_px // 3)
         draw.text((tx0 + 24, info_y), info_text, fill=(51, 51, 51), font=font)
 
-        # 底边右侧 OKLCH 品牌色标控制条
-        valid_swatches = [
+        # 底边右侧标准印前控墨条（CMYK + 75%/50%/25% 灰梯尺 + 品牌主题色块）
+        cmyk_std_swatches = [
+            "#00AEEF",
+            "#EC008C",
+            "#FFF200",
+            "#000000",
+            "#404040",
+            "#808080",
+            "#BFBFBF",
+        ]
+        valid_brand_swatches = [
             s.strip() for s in swatches
             if isinstance(s, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", s.strip())
         ]
-        if valid_swatches:
-            sw_w = max(18, min(32, slug_px // 3))
-            sw_h = max(14, min(24, slug_px // 4))
-            gap = 4
-            total_sw_w = len(valid_swatches) * sw_w + max(0, len(valid_swatches) - 1) * gap
-            start_x = max(tx0 + 24, tx1 - total_sw_w - 24)
-            sw_y = total_h - slug_px + max(10, slug_px // 3)
-            for idx, hex_color in enumerate(valid_swatches):
-                rgb = (
-                    int(hex_color[1:3], 16),
-                    int(hex_color[3:5], 16),
-                    int(hex_color[5:7], 16),
-                )
-                x0 = start_x + idx * (sw_w + gap)
-                draw.rectangle((x0, sw_y, x0 + sw_w, sw_y + sw_h), fill=rgb, outline=(136, 136, 136), width=1)
+        all_swatches = cmyk_std_swatches + valid_brand_swatches
+        n_sw = len(all_swatches)
+        gap = 3 if w < 600 else 4
+        max_bar_w = max(80, int(w * 0.48))
+        sw_w = max(8, min(26, slug_px // 4, (max_bar_w - max(0, n_sw - 1) * gap) // max(1, n_sw)))
+        sw_h = max(12, min(22, slug_px // 4))
+        total_sw_w = n_sw * sw_w + max(0, n_sw - 1) * gap
+        start_x = max(tx0 + 24, tx1 - total_sw_w - 24)
+        sw_y = total_h - slug_px + max(10, slug_px // 3)
+        for idx, hex_color in enumerate(all_swatches):
+            rgb = (
+                int(hex_color[1:3], 16),
+                int(hex_color[3:5], 16),
+                int(hex_color[5:7], 16),
+            )
+            x0 = start_x + idx * (sw_w + gap)
+            draw.rectangle((x0, sw_y, x0 + sw_w, sw_y + sw_h), fill=rgb, outline=(136, 136, 136), width=1)
 
     png_buf = BytesIO()
     canvas.save(png_buf, format="PNG", dpi=(dpi_val, dpi_val))
@@ -607,6 +624,162 @@ def apply_print_prepress(
     }
 
 
+def check_print_ink_coverage(
+    image_or_path: Path | str | bytes | Any,
+    *,
+    max_tac_pct: float = 300.0,
+    gcr_strength: float = 0.75,
+    heatmap_out: Path | str | None = None,
+) -> dict[str, Any]:
+    """印前 CMYK 总墨量（TAC %）GCR/UCA 数值近似检查与可视化热力检查图导出。"""
+    import numpy as np
+    from PIL import Image, ImageDraw, ImageFont
+
+    limit = float(max_tac_pct)
+    if limit <= 0.0:
+        raise ValueError("max_tac_pct 须为正数。")
+
+    if isinstance(image_or_path, Image.Image):
+        art = image_or_path.convert("RGB")
+    elif isinstance(image_or_path, (bytes, bytearray)):
+        with Image.open(BytesIO(image_or_path)) as opened:
+            art = opened.convert("RGB")
+    elif isinstance(image_or_path, (str, Path)):
+        with Image.open(Path(image_or_path)) as opened:
+            art = opened.convert("RGB")
+    else:
+        raise TypeError("image_or_path 须为 Path、str、bytes 或 PIL.Image.Image。")
+
+    rgb = np.asarray(art, dtype=np.float32) / 255.0
+    r, g, b = rgb[..., 0], rgb[..., 1], rgb[..., 2]
+
+    # 物理合理的 GCR/UCA 数值近似公式
+    c0 = 1.0 - r
+    m0 = 1.0 - g
+    y0 = 1.0 - b
+    k_base = np.minimum(np.minimum(c0, m0), y0)
+    k = np.clip(k_base * 0.95, 0.0, 1.0)
+    ucr = 0.25 * float(np.clip(gcr_strength, 0.0, 1.0)) / 0.75
+    c = np.clip(c0 - ucr * k, 0.0, 1.0)
+    m = np.clip(m0 - ucr * k, 0.0, 1.0)
+    y = np.clip(y0 - ucr * k, 0.0, 1.0)
+    tac = (c + m + y + k) * 100.0
+
+    max_tac = float(tac.max())
+    p99_tac = float(np.percentile(tac, 99))
+    mean_tac = float(tac.mean())
+    over_mask = tac > limit
+    over_pixels = int(over_mask.sum())
+    over_ratio = float(over_pixels / max(1, int(tac.size)))
+    ok = over_ratio <= 0.005
+
+    channel_max_pct = {
+        "C": round(float(c.max() * 100.0), 2),
+        "M": round(float(m.max() * 100.0), 2),
+        "Y": round(float(y.max() * 100.0), 2),
+        "K": round(float(k.max() * 100.0), 2),
+    }
+    note = (
+        "基于 RGB→CMYK GCR 数值近似估算总墨量（TAC），"
+        "商业胶印大货前须以印厂目标 ICC（如 FOGRA39 / Japan Color 2001 Coated）及 RIP 打样为准。"
+    )
+
+    saved_heatmap: str | None = None
+    if heatmap_out is not None:
+        h, w = tac.shape
+        # 降饱和灰度底图
+        gray = (0.299 * r + 0.587 * g + 0.114 * b) * 255.0
+        base = np.stack([gray, gray, gray], axis=-1) * 0.78 + 32.0
+
+        # 240%–limit 柔和琥珀预警区
+        warn_low = min(240.0, limit)
+        warn_mask = (tac >= warn_low) & (~over_mask)
+        if np.any(warn_mask):
+            amber = np.array([245.0, 176.0, 48.0], dtype=np.float32)
+            base[warn_mask] = 0.45 * base[warn_mask] + 0.55 * amber
+
+        # > limit 高辨识品红超墨叠加区
+        if np.any(over_mask):
+            magenta = np.array([232.0, 28.0, 128.0], dtype=np.float32)
+            base[over_mask] = 0.18 * base[over_mask] + 0.82 * magenta
+
+        vis = Image.fromarray(np.clip(np.rint(base), 0, 255).astype(np.uint8), mode="RGB")
+
+        # 底部深色标尺状态条与色标图例（纯英文/数字保证无中文乱码，放大字号确保易扫读且零截断重叠）
+        bar_h = max(72, min(110, int(round(h * 0.08)))) if w >= 600 else max(52, min(76, int(round(h * 0.14))))
+        canvas = Image.new("RGB", (w, h + bar_h), (22, 24, 28))
+        canvas.paste(vis, (0, 0))
+        draw = ImageDraw.Draw(canvas)
+        draw.line((0, h, w, h), fill=(64, 68, 76), width=1)
+
+        pad_x = max(12, w // 36)
+        status_tag = "PASS" if ok else "OVER-LIMIT"
+        status_color = (118, 224, 152) if ok else (255, 112, 168)
+        over_str = "<0.01%" if (over_pixels > 0 and over_ratio * 100.0 < 0.01) else f"{over_ratio * 100.0:.2f}%"
+        summary_line = (
+            f"TAC {status_tag} | MAX {max_tac:.1f}% | P99 {p99_tac:.1f}% | "
+            f"MEAN {mean_tac:.1f}% | OVER {over_str} (>{limit:.0f}%)"
+        )
+
+        font_size = max(18, min(22, int(round(w / 68)))) if w >= 700 else max(11, min(16, int(round(w / 24))))
+        font_path = find_system_font(cjk=False)
+        def _load_tac_font(sz: int):
+            if font_path is not None:
+                try:
+                    return ImageFont.truetype(str(font_path), sz)
+                except OSError:
+                    return ImageFont.load_default()
+            return ImageFont.load_default()
+
+        font = _load_tac_font(font_size)
+        # 若状态行超宽则自适应微调字号，保证零截断
+        while font_size > 11 and (draw.textbbox((0, 0), summary_line, font=font)[2] > max(60, w - 2 * pad_x)):
+            font_size -= 1
+            font = _load_tac_font(font_size)
+
+        line1_y = h + max(8, int(round(bar_h * 0.16)))
+        draw.text((pad_x, line1_y), summary_line, fill=status_color, font=font)
+
+        # 色标图例（第 2 行，基于真实文本宽度排版确保零重叠）
+        line2_y = h + max(28, int(round(bar_h * 0.56)))
+        legends = (
+            ((150, 154, 160), f"<{warn_low:.0f}% SAFE"),
+            ((245, 176, 48), f"{warn_low:.0f}-{limit:.0f}% WARN"),
+            ((232, 28, 128), f">{limit:.0f}% OVER"),
+        )
+        cur_x = pad_x
+        box_s = max(10, font_size - 2)
+        for sw_color, sw_label in legends:
+            lb = draw.textbbox((0, 0), sw_label, font=font)
+            lw = lb[2] - lb[0]
+            item_w = box_s + 8 + lw
+            if cur_x + item_w > w - pad_x:
+                break
+            draw.rectangle((cur_x, line2_y + 3, cur_x + box_s, line2_y + 3 + box_s), fill=sw_color, outline=(200, 204, 210))
+            draw.text((cur_x + box_s + 8, line2_y), sw_label, fill=(215, 220, 226), font=font)
+            cur_x += item_w + max(18, font_size)
+
+        hm_path = Path(heatmap_out)
+        hm_path.parent.mkdir(parents=True, exist_ok=True)
+        buf = BytesIO()
+        canvas.save(buf, format="PNG")
+        write_artifact(hm_path, buf.getvalue())
+        saved_heatmap = str(hm_path.resolve())
+
+    return {
+        "ok": bool(ok),
+        "max_tac_pct": round(max_tac, 2),
+        "p99_tac_pct": round(p99_tac, 2),
+        "mean_tac_pct": round(mean_tac, 2),
+        "over_limit_pixels": over_pixels,
+        "over_limit_ratio": round(over_ratio, 6),
+        "max_tac_limit_pct": round(limit, 2),
+        "channel_max_pct": channel_max_pct,
+        "heatmap": saved_heatmap,
+        "note": note,
+    }
+
+
 def render(
     html: str,
     size: Size,
@@ -622,6 +795,9 @@ def render(
     bleed_mm: float = 0.0,
     crop_marks: bool = False,
     prepress_swatches: tuple[str, ...] = (),
+    check_tac: bool = False,
+    max_tac_pct: float = 300.0,
+    tac_heatmap_out: Path | None = None,
 ) -> dict[str, bytes]:
     with open_browser() as browser:
         return render_in_browser(
@@ -629,7 +805,8 @@ def render(
             report=report, full_psd_capture=full_psd_capture, scale=scale,
             audit_aesthetic=audit_aesthetic, strict_aesthetic=strict_aesthetic, academic=academic,
             psd_grouped=psd_grouped, bleed_mm=bleed_mm, crop_marks=crop_marks,
-            prepress_swatches=prepress_swatches,
+            prepress_swatches=prepress_swatches, check_tac=check_tac,
+            max_tac_pct=max_tac_pct, tac_heatmap_out=tac_heatmap_out,
         )
 
 
@@ -649,6 +826,9 @@ def render_in_browser(
     bleed_mm: float = 0.0,
     crop_marks: bool = False,
     prepress_swatches: tuple[str, ...] = (),
+    check_tac: bool = False,
+    max_tac_pct: float = 300.0,
+    tac_heatmap_out: Path | None = None,
 ) -> dict[str, bytes]:
     dpr = max(1.0, float(scale))
     page = browser.new_page(viewport=size.viewport, offline=True, device_scale_factor=dpr)
@@ -735,6 +915,15 @@ def render_in_browser(
             outputs["prepress_pdf"] = prepress["pdf"]
             if report is not None:
                 report["prepress"] = {k: v for k, v in prepress.items() if k not in ("png", "pdf")}
+        if check_tac:
+            tac_png = outputs.get("png") or poster.screenshot(type="png", animations="disabled")
+            tac_result = check_print_ink_coverage(
+                tac_png,
+                max_tac_pct=max_tac_pct,
+                heatmap_out=tac_heatmap_out,
+            )
+            if report is not None:
+                report["tac"] = tac_result
         return outputs
 
     finally:
@@ -776,6 +965,8 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--psd-grouped", action="store_true", help="导出真 Photoshop 图层组文件夹（lsct）分组 PSD")
     parser.add_argument("--bleed-mm", type=float, default=0.0, help="印前出血毫米数（如 3 表示 3mm 出血）")
     parser.add_argument("--crop-marks", action="store_true", help="印前裁切线、十字套准标与色标控制条")
+    parser.add_argument("--check-tac", action="store_true", help="印前总墨量（TAC 百分比）近似检查并导出热力检查图")
+    parser.add_argument("--max-tac-pct", type=float, default=300.0, help="印前总墨量上限百分比（默认 300.0）")
     parser.add_argument("--doctor", action="store_true", help="测试当前环境能否实际启动 Chromium")
     args = parser.parse_args(argv)
     if args.json:
@@ -804,6 +995,8 @@ def main(argv: list[str] | None = None) -> None:
         parser.error("PSD 画布使用像素尺寸。毫米尺寸可用于单独导出 PDF。")
     if args.bleed_mm < 0:
         parser.error("--bleed-mm 不能为负数。")
+    if args.max_tac_pct <= 0:
+        parser.error("--max-tac-pct 须为正数。")
 
     out = (args.out_dir or args.source.resolve().parent / "dist").resolve()
     data = {"ok": True, "outputs": [], "issues": [], "renders": []}
@@ -813,6 +1006,9 @@ def main(argv: list[str] | None = None) -> None:
         for size in sizes:
             destinations.add((out / f"poster-{size.label}-prepress.png").resolve())
             destinations.add((out / f"poster-{size.label}-prepress.pdf").resolve())
+    if args.check_tac:
+        for size in sizes:
+            destinations.add((out / f"poster-{size.label}-tac-heatmap.png").resolve())
     if inputs & destinations:
         parser.error("导出路径不能覆盖源稿或主题。")
     if args.report and (args.report.resolve() in inputs | destinations or args.report.suffix.lower() in MEDIA_TYPES):
@@ -835,6 +1031,7 @@ def main(argv: list[str] | None = None) -> None:
             or args.strict_aesthetic
             or (args.bleed_mm > 0)
             or args.crop_marks
+            or args.check_tac
         )
         with (nullcontext() if not need_browser else open_browser()) as browser:
             for size in sizes:
@@ -842,6 +1039,7 @@ def main(argv: list[str] | None = None) -> None:
                 html = sized_html(prepared, size)
                 outputs = {"html": html.encode("utf-8")} if "html" in args.formats else {}
                 receipt = {"size": current_size, "scale": args.scale}
+                tac_heatmap_path = (out / f"poster-{size.label}-tac-heatmap.png") if args.check_tac else None
                 if browser is not None:
                     outputs.update(render_in_browser(
                         browser, html, size, args.formats, report=receipt,
@@ -850,6 +1048,8 @@ def main(argv: list[str] | None = None) -> None:
                         academic=args.academic, psd_grouped=args.psd_grouped,
                         bleed_mm=args.bleed_mm, crop_marks=args.crop_marks,
                         prepress_swatches=prepress_swatches,
+                        check_tac=args.check_tac, max_tac_pct=args.max_tac_pct,
+                        tac_heatmap_out=tac_heatmap_path,
                     ))
                 data["renders"].append(receipt)
                 out.mkdir(parents=True, exist_ok=True)
@@ -864,6 +1064,10 @@ def main(argv: list[str] | None = None) -> None:
                     data["outputs"].append(str(path))
                     if not args.json:
                         print(path)
+                if tac_heatmap_path is not None and tac_heatmap_path.is_file():
+                    data["outputs"].append(str(tac_heatmap_path))
+                    if not args.json:
+                        print(tac_heatmap_path)
     except (OSError, ValueError, RuntimeError, ImportError) as error:
         if not (args.json or args.report):
             raise

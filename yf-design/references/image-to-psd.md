@@ -1,4 +1,4 @@
-# 位图转分层 PSD、前景去色溢与物理阴影实景合成（v5.6.0）
+# 位图转分层 PSD、内容感知智能裁切、商业调色与物理阴影实景合成（v5.10.0）
 
 原图、背景、蒙版和方案与导出结果分开存放。批量导出前核对同名文件，核验图另选独立目录。
 
@@ -22,9 +22,12 @@ python -m pip install "psd-tools>=1.27,<2" opencv-python-headless
 python -X utf8 "<技能目录>/scripts/image_to_psd.py" "产品照.jpg" --out "产品分层.psd" --engine auto --editable-masks --decontaminate --review-dir "边缘核验" --json
 # 抠图去色溢并一步生成带近地接触影 + 环境投影 + 边缘光回渗的实景合成图：
 python -X utf8 "<技能目录>/scripts/image_to_psd.py" "产品照.jpg" --out "产品分层.psd" --decontaminate --composite-bg "#F5EFE6" --out-composite "实景合成.png" --json
+# 独立执行内容感知智能裁切（smart_crop，不切主体）与 5 套工作室商业调色（grade_studio_photo）：
+python -X utf8 "<技能目录>/scripts/image_to_psd.py" "实拍图.jpg" --smart-crop 1080x1080 --out-crop "方图裁切.png" --json
+python -X utf8 "<技能目录>/scripts/image_to_psd.py" "暗灰照片.jpg" --grade editorial-film --palette warm-editorial --out-graded "杂志调色.png" --json
 ```
 
-`--decontaminate` 基于 `PyMatting` 抠图方程（$I = \alpha F + (1-\alpha)B$）用纯 NumPy/OpenCV 执行多尺度前景去色溢，消除换新底色后的边缘彩边/白边；`--composite-bg`（支持 hex 色值或底图路径）自动叠加近地接触阴影、柔和环境投影与边缘环境光回渗（Light-Wrap）。
+`--decontaminate` 基于 `PyMatting` 抠图方程（$I = \alpha F + (1-\alpha)B$）用纯 NumPy/OpenCV 执行多尺度前景去色溢，消除换新底色后的边缘彩边/白边；`--composite-bg`（支持 hex 色值或底图路径）自动叠加近地接触阴影、柔和环境投影与边缘环境光回渗（Light-Wrap）；`--smart-crop WxH` 对标 `smartcrop.js`（Lab 边缘密度 + 色度 + 边缘背景 ΔE + 5% 外缘防截断惩罚 + 三分线引导）智能裁切多比例主图；`--grade` 支持 `studio-clean` / `editorial-film` / `warm-matte` / `duotone` / `risograph` 5 套工作室级离线调色与确定性单色微粒（完整保留 Alpha）。
 
 建议用 Python 3.11 或更新版本安装本地模型的依赖。首次自动抠图下载约 224 MB 模型，随后可复用缓存。模型在本机处理图片。需要限制缓存位置时，可在当前终端设置 `U2NET_HOME` 到项目内的模型缓存目录。透明源图、人工蒙版和矩形分层可跳过模型。背景已知为纯色时，分层方案可直接指定颜色。以上位图流程无需 Chromium。
 
