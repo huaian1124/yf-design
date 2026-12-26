@@ -1,11 +1,18 @@
-# AI 生图、科研统计检验、顶刊 22 类全科配图与期刊复合组图规范（v4.7.0）
+# AI 生图、商业数据新闻 SVG 图表、科研统计检验与顶刊 22 类配图规范（v5.3.0）
 
 ## 一、AI 概念图、海报主视觉、Logo、CIP 与 SVG 图标
 
 - **文图分离原则**：正式海报、架构图或需精确文字的图件，默认生成**无字纯净主视觉底图**（`no_text: true`），再由 HTML/SVG/LaTeX/DOCX 叠放真实可编辑文字。
 - **双路径执行**：`image_gen.py --brief-only` 输出带色板锚点与安全区要求的结构化提示词包交工作台生图工具；配置 `GEMINI_API_KEY` 后传 `--out` 可直接通过 Gemini API 生成 PNG 主视觉 / Logo / CIP 或纯矢量 `<svg>` 图标。
 
-## 二、出版级科研配图与矢量架构图（`scripts/figure_chart.py` / `figure_advanced.py` / `figure_clinical_omics.py` / `diagram_layout.py`）
+## 二、商业与数据新闻级零 CDN SVG 图表引擎（`scripts/viz_editorial.py` / `yf_design.py editorial-chart`）
+
+针对汇报、咨询报告、经营复盘与数据新闻，彻底取代 WPS/Excel 丑陋默认折线图与柱图：
+- **4 套顶级出版视觉风格**：`ft`（*Financial Times* 暖鲑鱼纸底 `#FFF1E5` + 顶墨块 + 酒红主色）、`economist`（*The Economist* 顶红通栏 `#E3120B` + 深海蓝编辑底）、`mckinsey`（*McKinsey / BCG* 纯白高数据墨水比 + 深藏青焦点色）、`editorial`（复用 `palette.py` 10 套 OKLCH 色板与浅/深双模式切换，对比度 ≥ 4.65:1）。
+- **8 类精雕矢量图型**：`story_line`（渐变面积 + 事件断点注释 + 右侧直标廊道）、`bar_ranked`（焦点高亮 + 参考基准线）、`waterfall`（财务/指标正负增量瀑布与虚线连接桥）、`lollipop`（极简棒棒糖图）、`dumbbell_delta`（改版前后哑铃图 + 专属 `Δ` 列）、`bump`（多期排名三次贝塞尔坡度图）、`slope_story`（两点对比斜率故事图）、`kpi_sparkgrid`（高管多指标迷你趋势卡片网格）。
+- **几何防重叠与四件套导出**：内置 PAVA 标签垂直防碰撞求解器（`solve_label_collisions`）与等宽数字排印，一次同步导出独立 `.svg`、3x 300 DPI 无白边 `.png`、等比例单页 `.pdf` 及过 `ui_audit` 0E/0W 的零 CDN 悬停 Tooltip 交互式 `.html`；支持通过 `data_to_chart.py`（`yf_design.py from-data`）直接从 `.csv`/`.xlsx` 一键出图或无损升级存量 Word `<c:chart>`。
+
+## 三、出版级科研配图与矢量架构图（`scripts/figure_chart.py` / `figure_advanced.py` / `figure_clinical_omics.py` / `diagram_layout.py`）
 
 严禁用 AI 生图模型画含真实数据的统计图，统一用 `figure_chart.py` 精确绘制并同步输出 **300/600 DPI PNG + 矢量 SVG/PDF**（可编辑 `fonttype=42`）：
 - **常规统计图（Nature / SciencePlots / Economist 基线）**：`line`（双层白边光晕、`smooth: true` PCHIP、`ci_low`/`ci_high` 置信带、`direct_labels: true`、`hlines`、`y2_series`）、`bar`、`stacked_bar`、`box`、`violin`、**`raincloud`**、`scatter`（线性回归+$R^2$）、`radar`、`heatmap`。
@@ -18,6 +25,8 @@
 ## 常用命令
 
 ```powershell
+python -X utf8 "<技能目录>/scripts/viz_editorial.py" render chart_spec.json --out dist/ft_trend --style ft --formats svg,png,pdf,html --json
+python -X utf8 "<技能目录>/scripts/data_to_chart.py" render sales.xlsx --out dist/auto_chart --style economist --json
 python -X utf8 "<技能目录>/scripts/image_gen.py" --mode visual --style editorial --aspect 4:5 --palette botanical-night --prompt "夜间玻璃温室中的白色茶花特写" --brief-only
 python -X utf8 "<技能目录>/scripts/figure_chart.py" exp_data.json --out dist/fig1_results --formats png,svg,pdf --dpi 300 --palette academic-paper
 python -X utf8 "<技能目录>/scripts/figure_chart.py" --csv trial.csv --group-col group --value-col score --chart-type raincloud --stats-method auto --out dist/fig2_stats --stats-out dist/fig2_stats.json

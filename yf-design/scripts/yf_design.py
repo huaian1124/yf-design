@@ -1,4 +1,4 @@
-"""yf-design v5.2.0 统一薄总入口（零重依赖、毫秒级启动、31 项子命令透明透传 + 一键全栈 bundle 与 showcase）。"""
+"""yf-design v5.3.0 统一薄总入口（零重依赖、毫秒级启动、33 项子命令透明透传 + 一键全栈 bundle 与 showcase）。"""
 from __future__ import annotations
 
 import argparse
@@ -36,6 +36,8 @@ COMMAND_GROUPS: tuple[tuple[str, tuple[tuple[str, str, str], ...]], ...] = (
             ("figure", "figure_chart.py", "300/600 DPI 科研统计图（自动显著性标注）与矢量架构图"),
             ("stats", "stats_engine.py", "科研统计自动假设检验、多重校正与效应量摘要"),
             ("compose", "figure_composer.py", "期刊复合图组图器（Nature/Science/IEEE 物理栏宽、角标与比例尺）"),
+            ("editorial-chart", "viz_editorial.py", "FT/Economist/McKinsey/Editorial 级零 CDN 商业 SVG 图表引擎（8 类数据故事图四件套导出）"),
+            ("from-data", "data_to_chart.py", "原始 CSV/Excel 智能推断一键出图（商业/科研双引擎）与存量 Word 丑图无损高清替换"),
         ),
     ),
     (
