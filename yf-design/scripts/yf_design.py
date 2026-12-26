@@ -1,4 +1,4 @@
-"""yf-design v5.4.0 统一薄总入口（零重依赖、毫秒级启动、35 项子命令透明透传 + 一键全栈 bundle 与 showcase）。"""
+"""yf-design v5.5.0 统一薄总入口（零重依赖、毫秒级启动、36 项子命令透明透传 + 一键全栈 bundle 与 showcase）。"""
 from __future__ import annotations
 
 import argparse
@@ -69,6 +69,7 @@ COMMAND_GROUPS: tuple[tuple[str, tuple[tuple[str, str, str], ...]], ...] = (
             ("audit-image", "aesthetic_audit.py", "图像灰度层次与视觉对比审计"),
             ("ui-audit", "ui_audit.py", "网页/应用 UI 静态 + 浅/深色真浏览器 16 条门禁"),
             ("ui-kit", "ui_kit.py", "W3C DTCG/CSS/Tailwind v4 设计令牌、反 AI 味 UI 骨架与网页改版对比看板"),
+            ("ui-fix", "ui_refiner.py", "存量 AI 味网页一键无损自动改版（OKLCH 双模式令牌重构、320px 修复与前后对比看板）"),
             ("review", "review_board.py", "单文件离线交互式双模式交付审阅看板"),
         ),
     ),

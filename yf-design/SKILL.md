@@ -1,14 +1,14 @@
 ---
 name: yf-design
-description: 统一视觉设计与学术文档出版技能（融合 yf-image v2.1.0、yf-aesthetic v1.4.0 与品牌设计体系）。支持 W3C DTCG/CSS/Tailwind v4 设计令牌、4 套反 AI 味 UI 骨架与改版前后对比看板（ui-kit）、网页与应用 UI 静态+浅/深色真浏览器渲染审美审查、声明式 yf-project.json/yaml 一键全栈交付编排（bundle）、商业社媒多页视觉卡片套组与长信息图（cards）、海报 5 模板/参考图一键套色/离线调参器及 2K PNG/JPG/PDF/分层 PSD、顶会 A0/A1 学术会议展板与 Elsevier/Cell/Nature 精准尺寸 Graphical Abstract、离线 GrabCut+导向滤波/rembg 位图抠图分层 PSD、品牌五变体矢量 Logo 套件/出版级 VI 规范书/ISO V1–V10 矢量 QR 码、单文件离线双模式审阅看板、存量 Word/PDF 反向导入与国内 6 校学位论文 + GB/T 7714-2015 DOCX/PDF（PyMuPDF 真罗马/正文页码重印）/LaTeX 11 模板真编译、形式审查与存量 Word 自动修复、XLSX 动态公式与三线表、FT/Economist/McKinsey/Editorial 14 类零 CDN 商业 SVG 图表（editorial-chart）、一页纸高管多图数据简报（storyboard）、纯矢量 LaTeX PGFPlots 科研出图（pgfplots）、原始 CSV/Excel 智能一键成图及存量 Word/Excel 丑图高清替换（from-data），以及 AI 生图、科研统计自动检验、顶刊 22 类全科配图/Sugiyama 分层架构图与期刊复合图组图器。
+description: 统一视觉设计与学术文档出版技能（融合 yf-image v2.1.0、yf-aesthetic v1.4.0 与品牌设计体系）。支持 W3C DTCG/CSS/Tailwind v4 设计令牌、React/TSX 无障碍组件库、4 套反 AI 味 UI 骨架与改版对比看板（ui-kit）、存量 AI 味网页一键无损自动改版（ui-fix）、网页与应用 UI 静态+浅/深色真浏览器渲染审美审查、声明式 yf-project.json/yaml 一键全栈交付编排（bundle）、商业社媒多页视觉卡片套组与长信息图（cards）、海报 5 模板/参考图一键套色/离线调参器及 2K PNG/JPG/PDF/分层 PSD、顶会 A0/A1 学术会议展板与 Elsevier/Cell/Nature 精准尺寸 Graphical Abstract、离线 GrabCut+导向滤波/rembg 位图抠图分层 PSD、品牌五变体矢量 Logo 套件/出版级 VI 规范书/ISO V1–V10 矢量 QR 码、单文件离线双模式审阅看板、存量 Word/PDF 反向导入与国内 6 校学位论文 + GB/T 7714-2015 DOCX/PDF（PyMuPDF 真罗马/正文页码重印）/LaTeX 11 模板真编译、形式审查与存量 Word 自动修复、XLSX 动态公式与三线表、FT/Economist/McKinsey/Editorial 14 类零 CDN 商业 SVG 图表（editorial-chart）、一页纸高管多图数据简报（storyboard）、纯矢量 LaTeX PGFPlots 科研出图（pgfplots）、原始 CSV/Excel 智能一键成图及存量 Word/Excel 丑图高清替换（from-data），以及 AI 生图、科研统计自动检验、顶刊 22 类全科配图/Sugiyama 分层架构图与期刊复合图组图器。
 license: MIT
 metadata:
-  version: "5.4.0"
+  version: "5.5.0"
 ---
 
-# yf-design v5.4.0
+# yf-design v5.5.0
 
-> **统一总入口**：所有能力均可通过 `scripts/yf_design.py <子命令>` 统一调用（35 项：`paper`/`docx`/`pdf`/`latex`/`bib`/`paper-audit`/`paper-fix`/`conference-poster`/`graphical-abstract`/`table`/`figure`/`stats`/`compose`/`editorial-chart`/`from-data`/`storyboard`/`pgfplots`/`poster`/`factory`/`studio`/`cards`/`cutout`/`brand`/`brand-guide`/`qr`/`image-gen`/`palette`/`extract-palette`/`audit-image`/`ui-audit`/`ui-kit`/`review`/`bundle`/`doctor`/`showcase`），亦 100% 兼容各子脚本直调。
+> **统一总入口**：所有能力均可通过 `scripts/yf_design.py <子命令>` 统一调用（36 项：`paper`/`docx`/`pdf`/`latex`/`bib`/`paper-audit`/`paper-fix`/`conference-poster`/`graphical-abstract`/`table`/`figure`/`stats`/`compose`/`editorial-chart`/`from-data`/`storyboard`/`pgfplots`/`poster`/`factory`/`studio`/`cards`/`cutout`/`brand`/`brand-guide`/`qr`/`image-gen`/`palette`/`extract-palette`/`audit-image`/`ui-audit`/`ui-kit`/`ui-fix`/`review`/`bundle`/`doctor`/`showcase`），亦 100% 兼容各子脚本直调。
 
 ## 全局铁律（所有媒介通用）
 
@@ -20,7 +20,7 @@ metadata:
 
 | 任务类型 | 先读手册 | 核心执行脚本 |
 | --- | --- | --- |
-| 网页/应用 UI 设计系统（W3C DTCG/CSS/Tailwind 令牌、4 套反 AI 味骨架、改版对比）与 16 条门禁审查 | [UI 审美与 16 条门禁](references/ui-aesthetic.md) | `scripts/ui_kit.py`、`scripts/ui_audit.py`、`scripts/palette.py` |
+| 网页/应用 UI 设计系统（DTCG/CSS/Tailwind/React 组件库、4 套骨架）、存量网页自动改版（`ui-fix`）与 16 条门禁 | [UI 审美与 16 条门禁](references/ui-aesthetic.md) | `scripts/ui_kit.py`、`scripts/ui_refiner.py`、`scripts/ui_audit.py`、`scripts/palette.py` |
 | 商业海报（5 模板/套色/调参/PSD）、社媒多页卡片与长信息图（`cards`）及顶会 A0 展板 / 图形摘要 | [视觉与文案](references/poster-design.md)、[构建与导出](references/poster-build.md) | `scripts/social_cards.py`、`scripts/poster_factory.py`、`scripts/poster_studio.py`、`scripts/academic_poster.py`、`scripts/poster.py`、`scripts/extract_palette.py`、`scripts/aesthetic_audit.py` |
 | 已有 PNG/JPG 离线 GrabCut+导向滤波 / `rembg` 抠主体、语义分层与 16 位可编辑蒙版转 PSD | [位图转 PSD](references/image-to-psd.md) | `scripts/image_to_psd.py` |
 | 品牌简报、零 API 五变体 Logo 套件、出版级 VI 规范书（PDF/HTML/样机）、ISO QR 码与 Banner | [品牌视觉与多端物料](references/brand-identity.md) | `scripts/brand_kit.py`、`scripts/brand_guide.py`、`scripts/qr_svg.py`、`scripts/image_gen.py` |
