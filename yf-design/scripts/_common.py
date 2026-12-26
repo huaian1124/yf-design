@@ -9,7 +9,7 @@ import re
 import sys
 from typing import Any
 
-VERSION = "5.3.0"
+VERSION = "5.4.0"
 
 CJK_RE = re.compile(r"[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]")
 

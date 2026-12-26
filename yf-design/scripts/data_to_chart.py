@@ -12,6 +12,7 @@ import sys
 import tempfile
 from typing import Any
 import xml.etree.ElementTree as ET
+import zipfile
 
 import numpy as np
 
@@ -1512,9 +1513,10 @@ def _build_spec_from_ooxml_chart(
 ) -> tuple[str, dict[str, Any]]:
     inferred = info["inferred_type"] if chart_type_override == "auto" else chart_type_override.strip().lower()
     title = info.get("title") or f"图表 {info['chart_index']}"
+    title_unit = _extract_unit_from_header(title)
     cats: list[str] = list(info.get("categories") or [])
     series: list[dict[str, Any]] = list(info.get("series") or [])
-    src_text = source or "来源：原文档嵌入式图表无损升级"
+    src_text = source or "原文档嵌入式图表无损升级"
 
     if inferred == "scatter":
         return "scientific", {
@@ -1522,7 +1524,7 @@ def _build_spec_from_ooxml_chart(
             "title": title,
             "regression": True,
             "series": [
-                {"name": s["name"], "x": s.get("x", []), "y": s.get("y", s.get("values", []))}
+                {"name": _strip_unit_suffix(s["name"], title_unit), "x": s.get("x", []), "y": s.get("y", s.get("values", []))}
                 for s in series
             ],
         }
@@ -1530,6 +1532,8 @@ def _build_spec_from_ooxml_chart(
     if inferred == "dumbbell_delta" and len(series) >= 2:
         s0, s1 = series[0], series[1]
         n = min(len(cats), len(s0["values"]), len(s1["values"]))
+        n0 = _strip_unit_suffix(s0["name"], title_unit)
+        n1 = _strip_unit_suffix(s1["name"], title_unit)
         items = [
             {"label": cats[i], "before": float(s0["values"][i]), "after": float(s1["values"][i])}
             for i in range(n)
@@ -1537,21 +1541,24 @@ def _build_spec_from_ooxml_chart(
         return "editorial", {
             "type": "dumbbell_delta",
             "title": title,
-            "subtitle": f"{s0['name']} vs {s1['name']} 对比（共 {n} 项）",
+            "subtitle": f"{n0} vs {n1} 对比（共 {n} 项）",
             "source": src_text,
-            "before_label": s0["name"],
-            "after_label": s1["name"],
+            "unit": title_unit,
+            "before_label": n0,
+            "after_label": n1,
             "items": items,
         }
 
     if inferred in ("bar_ranked", "lollipop") and series:
         s0 = series[0]
         n = min(len(cats), len(s0["values"]))
+        n0 = _strip_unit_suffix(s0["name"], title_unit)
         return "editorial", {
             "type": inferred,
             "title": title,
-            "subtitle": f"{s0['name']}（共 {n} 项对比）",
+            "subtitle": f"{n0}（共 {n} 项对比）",
             "source": src_text,
+            "unit": title_unit,
             "labels": cats[:n],
             "values": [float(v) for v in s0["values"][:n]],
         }
@@ -1562,9 +1569,10 @@ def _build_spec_from_ooxml_chart(
         "title": title,
         "subtitle": f"共 {len(series)} 个系列 · {len(cats)} 个数据节点",
         "source": src_text,
+        "unit": title_unit,
         "x": cats,
         "series": [
-            {"name": s["name"], "values": [float(v) for v in s["values"]], "highlight": idx == 0}
+            {"name": _strip_unit_suffix(s["name"], title_unit), "values": [float(v) for v in s["values"]], "highlight": idx == 0}
             for idx, s in enumerate(series)
         ],
     }
@@ -1727,6 +1735,547 @@ def upgrade_docx_charts(
     }
 
 
+_PKG_REL_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
+_MAIN_SS_NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+_CELL_REF_RE = re.compile(r"\$?([A-Za-z]{1,3})\$?(\d+)")
+
+
+def _norm_zip_target(base_dir: str, target: str) -> str:
+    tgt = str(target or "").replace("\\", "/")
+    if tgt.startswith("/"):
+        return tgt.lstrip("/")
+    parts = [p for p in f"{base_dir}/{tgt}".split("/") if p and p != "."]
+    stack: list[str] = []
+    for p in parts:
+        if p == "..":
+            if stack:
+                stack.pop()
+        else:
+            stack.append(p)
+    return "/".join(stack)
+
+
+def _read_zip_rels(zf: zipfile.ZipFile, rels_path: str) -> dict[str, tuple[str, str]]:
+    if rels_path not in zf.namelist():
+        return {}
+    root = ET.fromstring(zf.read(rels_path))
+    out: dict[str, tuple[str, str]] = {}
+    for rel in root.findall(f"{{{_PKG_REL_NS}}}Relationship"):
+        rid = rel.attrib.get("Id", "")
+        rtype = rel.attrib.get("Type", "")
+        target = rel.attrib.get("Target", "")
+        if rid and target:
+            out[rid] = (rtype, target)
+    return out
+
+
+def _eval_simple_excel_formula(
+    formula: str,
+    ws_val: Any,
+    ws_raw: Any,
+    _depth: int = 0,
+) -> float | None:
+    """对 openpyxl 编程生成且尚未被 Excel 缓存求值的简单公式进行安全数值回退求值。"""
+    if _depth > 6:
+        return None
+    expr = str(formula or "").strip()
+    if not expr.startswith("="):
+        return None
+    body = expr[1:].strip()
+
+    from openpyxl.utils import column_index_from_string
+
+    def _cell_num(col_letters: str, row_num: int) -> float:
+        ci = column_index_from_string(col_letters.upper())
+        v = ws_val.cell(row=row_num, column=ci).value
+        if v is None:
+            raw_v = ws_raw.cell(row=row_num, column=ci).value
+            if isinstance(raw_v, str) and raw_v.strip().startswith("="):
+                ev = _eval_simple_excel_formula(raw_v, ws_val, ws_raw, _depth + 1)
+                return float(ev) if ev is not None else 0.0
+            v = raw_v
+        fv, _ = _parse_numeric_cell(v)
+        return float(fv) if fv is not None else 0.0
+
+    m_agg = re.fullmatch(
+        r"(?i)(SUM|AVERAGE|AVG|MIN|MAX)\(\s*\$?([A-Za-z]{1,3})\$?(\d+)\s*:\s*\$?([A-Za-z]{1,3})\$?(\d+)\s*\)",
+        body,
+    )
+    if m_agg:
+        fn = m_agg.group(1).upper()
+        c1 = column_index_from_string(m_agg.group(2).upper())
+        r1 = int(m_agg.group(3))
+        c2 = column_index_from_string(m_agg.group(4).upper())
+        r2 = int(m_agg.group(5))
+        vals = [
+            _cell_num(
+                f"{chr(64 + c)}" if c <= 26 else m_agg.group(2).upper(),
+                r,
+            )
+            for r in range(min(r1, r2), max(r1, r2) + 1)
+            for c in range(min(c1, c2), max(c1, c2) + 1)
+        ]
+        if not vals:
+            return 0.0
+        if fn == "SUM":
+            return float(sum(vals))
+        if fn in ("AVERAGE", "AVG"):
+            return float(sum(vals) / len(vals))
+        if fn == "MIN":
+            return float(min(vals))
+        if fn == "MAX":
+            return float(max(vals))
+
+    # 简单四则运算表达式（仅允许单元格引用、数字、+-*/()）
+    replaced = _CELL_REF_RE.sub(
+        lambda m: repr(_cell_num(m.group(1), int(m.group(2)))),
+        body,
+    )
+    if re.fullmatch(r"[0-9eE.+\-*/()\s]+", replaced):
+        try:
+            res = eval(replaced, {"__builtins__": {}}, {})  # noqa: S307
+            if isinstance(res, (int, float)) and math.isfinite(float(res)):
+                return float(res)
+        except Exception:
+            return None
+    return None
+
+
+def _resolve_excel_formula_values(
+    formula: str,
+    wb_val: Any,
+    wb_raw: Any,
+    *,
+    default_sheet: str = "",
+) -> list[Any]:
+    """解析 Excel 图表引用公式（如 '表名'!$A$2:$A$6 或 Sheet1!$B$2:$B$6）并读取真实单元格值。"""
+    f = str(formula or "").strip()
+    if not f:
+        return []
+    if "!" in f:
+        sheet_part, ref_part = f.rsplit("!", 1)
+        sheet_part = sheet_part.strip()
+        if sheet_part.startswith("'") and sheet_part.endswith("'"):
+            sheet_name = sheet_part[1:-1].replace("''", "'")
+        else:
+            sheet_name = sheet_part
+    else:
+        sheet_name = default_sheet
+        ref_part = f
+
+    if not sheet_name or sheet_name not in wb_val.sheetnames:
+        return []
+
+    from openpyxl.utils import range_boundaries
+
+    clean_ref = ref_part.replace("$", "").strip()
+    if ":" not in clean_ref:
+        clean_ref = f"{clean_ref}:{clean_ref}"
+    try:
+        min_col, min_row, max_col, max_row = range_boundaries(clean_ref)
+    except Exception:
+        return []
+
+    ws_val = wb_val[sheet_name]
+    ws_raw = wb_raw[sheet_name]
+    values: list[Any] = []
+    for r in range(min_row, max_row + 1):
+        for c in range(min_col, max_col + 1):
+            v = ws_val.cell(row=r, column=c).value
+            if v is None:
+                raw_v = ws_raw.cell(row=r, column=c).value
+                if isinstance(raw_v, str) and raw_v.strip().startswith("="):
+                    ev = _eval_simple_excel_formula(raw_v, ws_val, ws_raw)
+                    v = ev if ev is not None else raw_v
+                else:
+                    v = raw_v
+            values.append(v)
+    return values
+
+
+def _extract_chart_ref_formula(parent: ET.Element | None) -> str:
+    if parent is None:
+        return ""
+    f_el = parent.find(f".//{{{C_NS}}}f")
+    return (f_el.text or "").strip() if f_el is not None else ""
+
+
+def _parse_xlsx_chart_xml(
+    chart_blob: bytes,
+    wb_val: Any,
+    wb_raw: Any,
+    *,
+    default_sheet: str = "",
+) -> dict[str, Any]:
+    root = ET.fromstring(chart_blob)
+    title_text = ""
+    title_el = root.find(f".//{{{C_NS}}}title")
+    if title_el is not None:
+        title_parts = [
+            (t.text or "").strip()
+            for t in title_el.findall(f".//{{{A_NS}}}t")
+            if (t.text or "").strip()
+        ]
+        title_text = "".join(title_parts)
+        if not title_text:
+            t_formula = _extract_chart_ref_formula(title_el)
+            if t_formula:
+                t_vals = _resolve_excel_formula_values(t_formula, wb_val, wb_raw, default_sheet=default_sheet)
+                title_text = " ".join(_clean_text(v) for v in t_vals if not _is_empty_cell(v))
+        if not title_text:
+            v_el = title_el.find(f".//{{{C_NS}}}v")
+            if v_el is not None and v_el.text:
+                title_text = v_el.text.strip()
+
+    plot_area = root.find(f".//{{{C_NS}}}plotArea")
+    chart_node: ET.Element | None = None
+    raw_chart_type = "unknown"
+    if plot_area is not None:
+        for child in plot_area:
+            lt = _local_tag(child.tag)
+            if lt.endswith("Chart"):
+                chart_node = child
+                raw_chart_type = lt
+                break
+
+    categories: list[str] = []
+    series_list: list[dict[str, Any]] = []
+    if chart_node is not None:
+        for si, ser in enumerate(chart_node.findall(f"{{{C_NS}}}ser")):
+            tx_el = ser.find(f"{{{C_NS}}}tx")
+            ser_name = ""
+            if tx_el is not None:
+                tx_formula = _extract_chart_ref_formula(tx_el)
+                if tx_formula:
+                    tx_vals = _resolve_excel_formula_values(tx_formula, wb_val, wb_raw, default_sheet=default_sheet)
+                    ser_name = " ".join(_clean_text(v) for v in tx_vals if not _is_empty_cell(v))
+                if not ser_name:
+                    v_el = tx_el.find(f".//{{{C_NS}}}v")
+                    if v_el is not None and v_el.text:
+                        ser_name = v_el.text.strip()
+            if not ser_name:
+                ser_name = f"系列 {si + 1}"
+
+            if raw_chart_type == "scatterChart":
+                x_el = ser.find(f"{{{C_NS}}}xVal")
+                y_el = ser.find(f"{{{C_NS}}}yVal")
+                x_f = _extract_chart_ref_formula(x_el)
+                y_f = _extract_chart_ref_formula(y_el)
+                xs_src = _resolve_excel_formula_values(x_f, wb_val, wb_raw, default_sheet=default_sheet) if x_f else []
+                ys_src = _resolve_excel_formula_values(y_f, wb_val, wb_raw, default_sheet=default_sheet) if y_f else []
+                if not xs_src:
+                    xs_src = _read_ooxml_pts(x_el)
+                if not ys_src:
+                    ys_src = _read_ooxml_pts(y_el)
+                xs = [float(v) for v in (_parse_numeric_cell(s)[0] for s in xs_src) if v is not None]
+                ys = [float(v) for v in (_parse_numeric_cell(s)[0] for s in ys_src) if v is not None]
+                series_list.append({"name": ser_name, "x": xs, "y": ys, "values": ys})
+            else:
+                cat_el = ser.find(f"{{{C_NS}}}cat")
+                val_el = ser.find(f"{{{C_NS}}}val")
+                cat_f = _extract_chart_ref_formula(cat_el)
+                val_f = _extract_chart_ref_formula(val_el)
+                cat_src = _resolve_excel_formula_values(cat_f, wb_val, wb_raw, default_sheet=default_sheet) if cat_f else []
+                if not cat_src:
+                    cat_src = _read_ooxml_pts(cat_el)
+                cats = [_clean_text(v) for v in cat_src]
+                if cats and not categories:
+                    categories = cats
+
+                val_src = _resolve_excel_formula_values(val_f, wb_val, wb_raw, default_sheet=default_sheet) if val_f else []
+                if not val_src:
+                    val_src = _read_ooxml_pts(val_el)
+                vals: list[float] = []
+                for s in val_src:
+                    fv, _ = _parse_numeric_cell(s)
+                    vals.append(float(fv) if fv is not None else 0.0)
+                series_list.append({"name": ser_name, "values": vals})
+
+    if not categories and series_list and series_list[0].get("values"):
+        categories = [f"项目 {i + 1}" for i in range(len(series_list[0]["values"]))]
+
+    low_raw = raw_chart_type.lower()
+    if "line" in low_raw or "area" in low_raw:
+        inferred_type = "story_line"
+    elif "scatter" in low_raw:
+        inferred_type = "scatter"
+    elif "bar" in low_raw:
+        if len(series_list) <= 1:
+            inferred_type = "bar_ranked"
+        elif len(series_list) == 2:
+            inferred_type = "dumbbell_delta"
+        else:
+            inferred_type = "story_line"
+    else:
+        inferred_type = "bar_ranked" if len(series_list) <= 1 else "story_line"
+
+    return {
+        "raw_chart_type": raw_chart_type,
+        "inferred_type": inferred_type,
+        "title": title_text,
+        "categories": categories,
+        "series": series_list,
+    }
+
+
+def extract_xlsx_charts(src_xlsx: Path | str) -> list[dict[str, Any]]:
+    """扫描存量 Excel .xlsx 中的全部原生图表，通过 sheet->drawing->chart 关系链精准定位并从单元格引用抽取真值。"""
+    from openpyxl import load_workbook
+
+    src = Path(src_xlsx)
+    if not src.is_file():
+        raise FileNotFoundError(f"源 XLSX 文件不存在：{src}")
+
+    wb_val = load_workbook(str(src), data_only=True)
+    wb_raw = load_workbook(str(src), data_only=False)
+    extracted: list[dict[str, Any]] = []
+    seen_charts: set[str] = set()
+
+    try:
+        with zipfile.ZipFile(str(src), "r") as zf:
+            names_set = set(zf.namelist())
+            wb_rels = _read_zip_rels(zf, "xl/_rels/workbook.xml.rels")
+            sheet_entries: list[tuple[str, str]] = []
+
+            if "xl/workbook.xml" in names_set:
+                wb_xml = ET.fromstring(zf.read("xl/workbook.xml"))
+                for sh in wb_xml.findall(f".//{{{_MAIN_SS_NS}}}sheet"):
+                    sname = sh.attrib.get("name", "")
+                    rid = sh.attrib.get(f"{{{R_NS}}}id", "")
+                    if rid in wb_rels:
+                        _, tgt = wb_rels[rid]
+                        sheet_entries.append((sname, _norm_zip_target("xl", tgt)))
+
+            chart_pairs: list[tuple[str, str]] = []
+            for sname, spath in sheet_entries:
+                s_dir, s_file = spath.rsplit("/", 1) if "/" in spath else ("", spath)
+                s_rels = _read_zip_rels(zf, f"{s_dir}/_rels/{s_file}.rels")
+                for _, (rtype, tgt) in s_rels.items():
+                    if not rtype.endswith("/drawing"):
+                        continue
+                    dpath = _norm_zip_target(s_dir, tgt)
+                    d_dir, d_file = dpath.rsplit("/", 1) if "/" in dpath else ("", dpath)
+                    d_rels = _read_zip_rels(zf, f"{d_dir}/_rels/{d_file}.rels")
+                    for _, (crtype, ctgt) in d_rels.items():
+                        if not crtype.endswith("/chart"):
+                            continue
+                        cpath = _norm_zip_target(d_dir, ctgt)
+                        if cpath in names_set and cpath not in seen_charts:
+                            seen_charts.add(cpath)
+                            chart_pairs.append((sname, cpath))
+
+            # 兜底扫描未通过关系链挂接的 xl/charts/chart*.xml
+            default_sh = wb_val.sheetnames[0] if wb_val.sheetnames else ""
+            for name in sorted(names_set):
+                if re.fullmatch(r"xl/charts/chart\d+\.xml", name) and name not in seen_charts:
+                    seen_charts.add(name)
+                    chart_pairs.append((default_sh, name))
+
+            for idx, (sname, cpath) in enumerate(chart_pairs, start=1):
+                parsed = _parse_xlsx_chart_xml(
+                    zf.read(cpath),
+                    wb_val,
+                    wb_raw,
+                    default_sheet=sname,
+                )
+                extracted.append({
+                    "chart_index": idx,
+                    "sheet_name": sname,
+                    "chart_part": cpath,
+                    **parsed,
+                })
+    finally:
+        wb_val.close()
+        wb_raw.close()
+
+    return extracted
+
+
+def upgrade_xlsx_charts(
+    src_xlsx: Path | str,
+    out_xlsx: Path | str,
+    *,
+    style: str = "economist",
+    palette_name: str | None = None,
+    theme_mode: str = "light",
+    mode: str = "sheet",
+    strip_legacy_charts: bool = True,
+    width_px: int = 820,
+    scale: int = 3,
+    display_width_px: int = 660,
+    chart_type: str = "auto",
+    source: str = "",
+    assets_dir: Path | str | None = None,
+) -> dict[str, Any]:
+    """将存量 Excel .xlsx 中的原生丑图无损升级为 300 DPI 出版级图表，完整保留全部原始数据与公式。"""
+    from openpyxl import load_workbook
+    from openpyxl.drawing.image import Image as XLImage
+    from openpyxl.styles import Alignment, Font
+    from openpyxl.utils import get_column_letter
+    from PIL import Image as PILImage
+
+    src = Path(src_xlsx)
+    out = Path(out_xlsx)
+    if not src.is_file():
+        raise FileNotFoundError(f"源 XLSX 文件不存在：{src}")
+    if src.resolve() == out.resolve():
+        raise ValueError("输出路径不能与源 XLSX 相同，请指定新的 --out 路径以保护原稿。")
+    mode_norm = str(mode or "sheet").strip().lower()
+    if mode_norm not in ("sheet", "inplace"):
+        raise ValueError(f"不支持的 mode 参数：{mode!r}（可选 sheet | inplace）")
+
+    extracted = extract_xlsx_charts(src)
+    wb = load_workbook(str(src))
+
+    save_assets = assets_dir is not None
+    tmp_ctx = None if save_assets else tempfile.TemporaryDirectory()
+    work_dir = Path(assets_dir) if save_assets else Path(tmp_ctx.name)
+    work_dir.mkdir(parents=True, exist_ok=True)
+
+    upgraded: list[dict[str, Any]] = []
+    skipped: list[dict[str, Any]] = []
+    upgraded_sheets: set[str] = set()
+    rendered_items: list[tuple[dict[str, Any], Path, int, int, str, str, dict[str, Any]]] = []
+
+    try:
+        for info in extracted:
+            chart_idx = int(info["chart_index"])
+            if not info.get("series"):
+                skipped.append({"chart_index": chart_idx, "sheet_name": info.get("sheet_name"), "reason": "未能解析出有效系列数据"})
+                continue
+
+            asset_base = work_dir / f"chart_{chart_idx:02d}"
+            target_formats = ("png", "svg") if save_assets else ("png",)
+            eng, spec = _build_spec_from_ooxml_chart(
+                info,
+                chart_type_override=chart_type,
+                source=source or f"来源：{src.name}（{info.get('sheet_name') or '工作表'}）",
+            )
+            if eng == "editorial":
+                r_res = viz_editorial.render_editorial_chart(
+                    spec,
+                    asset_base,
+                    style=style,
+                    palette_name=palette_name,
+                    theme_mode=theme_mode,
+                    width=width_px,
+                    formats=target_formats,
+                    scale=scale,
+                )
+            else:
+                r_res = figure_chart.render_figure(
+                    spec,
+                    asset_base,
+                    formats=target_formats,
+                    dpi=300,
+                    palette_name=palette_name,
+                )
+
+            png_path = Path(r_res["outputs"]["png"])
+            with PILImage.open(png_path) as im:
+                iw, ih = im.size
+            disp_w = int(display_width_px)
+            disp_h = max(120, int(round(disp_w * ih / max(1, iw))))
+
+            rendered_items.append((info, png_path, disp_w, disp_h, eng, spec["type"], r_res["outputs"]))
+            if info.get("sheet_name"):
+                upgraded_sheets.add(str(info["sheet_name"]))
+
+        if strip_legacy_charts:
+            for sname in upgraded_sheets:
+                if sname in wb.sheetnames:
+                    wb[sname]._charts.clear()
+
+        if mode_norm == "sheet":
+            gallery_name = "出版级图表"
+            if gallery_name in wb.sheetnames:
+                del wb[gallery_name]
+            ws_gal = wb.create_sheet(title=gallery_name)
+            ws_gal.views.sheetView[0].showGridLines = False
+            ws_gal.column_dimensions["A"].width = 4
+            ws_gal.column_dimensions["B"].width = 96
+            ws_gal["B1"] = f"出版级高清图表汇总（共 {len(rendered_items)} 张）"
+            ws_gal["B1"].font = Font(name="Microsoft YaHei", size=14, bold=True)
+            ws_gal["B1"].alignment = Alignment(vertical="center")
+            style_labels = {
+                "ft": "Financial Times 出版风格",
+                "economist": "The Economist 出版风格",
+                "mckinsey": "McKinsey 咨询风格",
+                "editorial": "OKLCH 编辑出版风格",
+            }
+            style_disp = style_labels.get(str(style).lower(), str(style))
+            ws_gal["B2"] = f"源文件：{src.name} · 视觉风格：{style_disp} · 300 DPI 无损升级"
+            ws_gal["B2"].font = Font(name="Microsoft YaHei", size=10, color="595959")
+            ws_gal.row_dimensions[1].height = 28
+            ws_gal.row_dimensions[2].height = 20
+            ws_gal.page_setup.fitToWidth = 1
+            ws_gal.page_setup.fitToHeight = 0
+            ws_gal.sheet_properties.pageSetUpPr.fitToPage = True
+
+            cur_row = 4
+            for info, png_path, disp_w, disp_h, eng, used_type, used_outputs in rendered_items:
+                anchor_cell = f"B{cur_row}"
+                xl_img = XLImage(str(png_path))
+                xl_img.width = disp_w
+                xl_img.height = disp_h
+                ws_gal.add_image(xl_img, anchor_cell)
+                upgraded.append({
+                    "chart_index": info["chart_index"],
+                    "sheet_name": info["sheet_name"],
+                    "target_sheet": gallery_name,
+                    "anchor": anchor_cell,
+                    "title": info["title"],
+                    "raw_chart_type": info["raw_chart_type"],
+                    "engine": eng,
+                    "chart_type": used_type,
+                    "assets": used_outputs if save_assets else {},
+                })
+                cur_row += max(18, int(math.ceil(disp_h / 19.0)) + 3)
+        else:
+            sheet_next_row: dict[str, int] = {}
+            for info, png_path, disp_w, disp_h, eng, used_type, used_outputs in rendered_items:
+                sname = info["sheet_name"] if info["sheet_name"] in wb.sheetnames else wb.active.title
+                ws_t = wb[sname]
+                anchor_col_idx = max(ws_t.max_column + 2, 4)
+                anchor_col = get_column_letter(anchor_col_idx)
+                cur_row = sheet_next_row.get(sname, 2)
+                anchor_cell = f"{anchor_col}{cur_row}"
+                xl_img = XLImage(str(png_path))
+                xl_img.width = disp_w
+                xl_img.height = disp_h
+                ws_t.add_image(xl_img, anchor_cell)
+                upgraded.append({
+                    "chart_index": info["chart_index"],
+                    "sheet_name": info["sheet_name"],
+                    "target_sheet": sname,
+                    "anchor": anchor_cell,
+                    "title": info["title"],
+                    "raw_chart_type": info["raw_chart_type"],
+                    "engine": eng,
+                    "chart_type": used_type,
+                    "assets": used_outputs if save_assets else {},
+                })
+                sheet_next_row[sname] = cur_row + max(18, int(math.ceil(disp_h / 19.0)) + 3)
+
+        out.parent.mkdir(parents=True, exist_ok=True)
+        wb.save(str(out))
+        wb.close()
+    finally:
+        if tmp_ctx is not None:
+            tmp_ctx.cleanup()
+
+    return {
+        "ok": True,
+        "src_xlsx": str(src),
+        "out_xlsx": str(out),
+        "mode": mode_norm,
+        "charts_found": len(extracted),
+        "charts_upgraded": len(upgraded),
+        "upgraded": upgraded,
+        "skipped": skipped,
+    }
+
+
 def _parse_data_map_arg(raw: str | None) -> dict[int, Path]:
     if not raw or not raw.strip():
         return {}
@@ -1791,6 +2340,22 @@ def main(argv: list[str] | None = None) -> int:
     p_up.add_argument("--source", default="")
     p_up.add_argument("--json", action="store_true")
 
+    p_ux = sub.add_parser("upgrade-xlsx", help="存量 Excel .xlsx 原生图表无损升级为 300 DPI 出版级高清图")
+    p_ux.add_argument("src_xlsx", type=Path, help="源 .xlsx 文件路径")
+    p_ux.add_argument("--out", required=True, type=Path, help="输出新 .xlsx 路径（禁止与源文件相同）")
+    p_ux.add_argument("--style", default="economist", choices=["ft", "economist", "mckinsey", "editorial"])
+    p_ux.add_argument("--palette", default=None)
+    p_ux.add_argument("--theme-mode", default="light", choices=["light", "dark"])
+    p_ux.add_argument("--mode", default="sheet", choices=["sheet", "inplace"])
+    p_ux.add_argument("--keep-legacy", action="store_true", help="保留原工作表中的旧原生图表")
+    p_ux.add_argument("--width-px", type=int, default=820)
+    p_ux.add_argument("--scale", type=int, default=3)
+    p_ux.add_argument("--display-width-px", type=int, default=660)
+    p_ux.add_argument("--type", dest="chart_type", default="auto")
+    p_ux.add_argument("--assets-dir", type=Path, default=None, help="可选：同步留存高清 PNG 与 SVG 资产目录")
+    p_ux.add_argument("--source", default="")
+    p_ux.add_argument("--json", action="store_true")
+
     args = parser.parse_args(argv)
 
     if args.cmd == "inspect":
@@ -1853,6 +2418,28 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(res, ensure_ascii=False, indent=2))
         else:
             print(f"升级完成：{res['charts_upgraded']}/{res['charts_found']} 张图表 -> {res['out_docx']}")
+        return 0
+
+    if args.cmd == "upgrade-xlsx":
+        res = upgrade_xlsx_charts(
+            args.src_xlsx,
+            args.out,
+            style=args.style,
+            palette_name=args.palette,
+            theme_mode=args.theme_mode,
+            mode=args.mode,
+            strip_legacy_charts=not args.keep_legacy,
+            width_px=args.width_px,
+            scale=args.scale,
+            display_width_px=args.display_width_px,
+            chart_type=args.chart_type,
+            source=args.source,
+            assets_dir=args.assets_dir,
+        )
+        if args.json:
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+        else:
+            print(f"升级完成：{res['charts_upgraded']}/{res['charts_found']} 张 Excel 图表 -> {res['out_xlsx']}")
         return 0
 
     return 1

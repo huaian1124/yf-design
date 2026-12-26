@@ -31,7 +31,9 @@ from palette import (
     colorblind_safe_series,
     ensure_contrast,
     ensure_contrast_all,
+    hex_to_oklch,
     nudge_away_from_tailwind,
+    oklch_to_hex,
     resolve_theme,
 )
 
@@ -44,6 +46,12 @@ EDITORIAL_CHART_TYPES: tuple[str, ...] = (
     "bump",
     "slope_story",
     "kpi_sparkgrid",
+    "small_multiples",
+    "marimekko",
+    "fan_forecast",
+    "bullet_target",
+    "cohort_heatmap",
+    "stacked_bar_100",
 )
 
 EDITORIAL_STYLES: dict[str, dict[str, Any]] = {
@@ -130,6 +138,12 @@ _CHART_META: dict[str, str] = {
     "bump": "多期排名变迁坡度图（三次贝塞尔曲线 + 排名徽章）",
     "slope_story": "两点对比斜率故事图（双侧垂直避碰标签）",
     "kpi_sparkgrid": "高管多指标迷你趋势网格（等宽数字 + 增量徽章 + 迷你面积图）",
+    "small_multiples": "分面小多图（幽灵参照背景线 + 同轴可比微面板）",
+    "marimekko": "变宽 100% 堆叠梅科图（列宽映射规模 + WCAG 自适应直标）",
+    "fan_forecast": "预测置信扇形带折线图（历史实线 + 预测虚线 + 多层置信带）",
+    "bullet_target": "高管 KPI 目标达成子弹图（三层定性背景带 + 实绩条 + 目标靶标线）",
+    "cohort_heatmap": "留存三角 / 二维矩阵热力图（OKLCH 连续色阶 + 三角留空 + WCAG 反色）",
+    "stacked_bar_100": "100% 构成水平/垂直堆叠条形图（自动归一化 + WCAG 百分比直标）",
 }
 
 
@@ -430,7 +444,7 @@ def _nice_ticks(
 
 
 def _wrap_text(text: str, max_width_px: float, font_size: float) -> list[str]:
-    """按视觉像素宽度智能换行（兼容中英文混排）。"""
+    """按视觉像素宽度智能换行（兼容中英文混排，防止中文末行 1–3 字孤字撕裂词组）。"""
     raw = str(text or "").strip()
     if not raw:
         return []
@@ -448,6 +462,32 @@ def _wrap_text(text: str, max_width_px: float, font_size: float) -> list[str]:
             cur = cand
     if cur.strip():
         lines.append(cur.rstrip())
+    # 防中文孤字：若末行仅有 1–3 个字符且上一行含中文停顿标点，则优先在标点处提前优雅断行
+    if len(lines) >= 2 and len(lines[-1]) <= 3 and has_cjk(lines[-1]):
+        prev = lines[-2]
+        last = lines[-1]
+        rebalanced = False
+        for punct in ("，", "；", "：", "、"):
+            pos = prev.rfind(punct)
+            if pos >= 3:
+                cand_prev = prev[: pos + 1].rstrip()
+                cand_last = (prev[pos + 1 :].lstrip() + last).strip()
+                if (
+                    cand_prev
+                    and _estimate_text_width(cand_prev, font_size) <= max_width_px
+                    and _estimate_text_width(cand_last, font_size) <= max_width_px
+                ):
+                    lines[-2] = cand_prev
+                    lines[-1] = cand_last
+                    rebalanced = True
+                    break
+        if not rebalanced and len(prev) >= 6:
+            shift = min(3, len(prev) - 4)
+            cand_prev = prev[:-shift].rstrip()
+            cand_last = (prev[-shift:] + last).strip()
+            if _estimate_text_width(cand_last, font_size) <= max_width_px:
+                lines[-2] = cand_prev
+                lines[-1] = cand_last
     return lines or [raw]
 
 
@@ -555,10 +595,14 @@ def _render_header_and_footer(
         )
         cur_y += 22.0
 
-    # 2. 强结论主标题
+    # 2. 强结论主标题（窄幅多图简报面板自动收敛字号防挤压折行）
     title = str(spec.get("title") or "数据洞察图表").strip()
-    title_fs = 23.0 if st == "ft" else 22.0
-    title_lh = 31.0
+    if width <= 640:
+        title_fs = 19.5 if st == "ft" else 19.0
+        title_lh = 26.0
+    else:
+        title_fs = 23.0 if st == "ft" else 22.0
+        title_lh = 31.0
     title_lines = _wrap_text(title, width - 2 * pad_x, title_fs)
     for li, line in enumerate(title_lines):
         ty = cur_y + 20.0 + li * title_lh
@@ -1701,6 +1745,1058 @@ def _draw_kpi_sparkgrid(
     return "\n".join(defs), "\n".join(parts)
 
 
+def _best_ink_on_bg(bg_hex: str) -> str:
+    """按 WCAG 2.1 对比度在纯白与深墨之间自动择优，保证色块内文字清晰可读。"""
+    white_r = check_wcag_contrast("#FFFFFF", bg_hex)["ratio"]
+    dark_r = check_wcag_contrast("#14191F", bg_hex)["ratio"]
+    return "#FFFFFF" if white_r >= dark_r else "#14191F"
+
+
+def _interpolate_oklch(hex_a: str, hex_b: str, t: float) -> str:
+    """在 OKLCH 空间对两色平滑插值，并自动规避 Tailwind 默认原值色。"""
+    u = max(0.0, min(1.0, float(t)))
+    la, ca, ha = hex_to_oklch(hex_a)
+    lb, cb, hb = hex_to_oklch(hex_b)
+    if ca < 0.008:
+        ha = hb
+    elif cb < 0.008:
+        hb = ha
+    dh = (hb - ha + 180.0) % 360.0 - 180.0
+    h = (ha + dh * u) % 360.0
+    L = la + (lb - la) * u
+    C = ca + (cb - ca) * u
+    return nudge_away_from_tailwind(oklch_to_hex(L, C, h))
+
+
+def _render_wrapped_legend(
+    items: list[tuple[str, str]],
+    x_start: float,
+    y_top: float,
+    max_width: float,
+    tokens: dict[str, Any],
+) -> tuple[str, float]:
+    """渲染自动换行的顶部色块横向图例，返回 (svg_markup, occupied_height)。"""
+    if not items:
+        return "", 0.0
+    parts: list[str] = []
+    cur_x = x_start
+    cur_y = y_top
+    row_h = 20.0
+    rows = 1
+    for name, color in items:
+        item_w = 14.0 + _estimate_text_width(name, 11.5) + 18.0
+        if cur_x > x_start and (cur_x - x_start) + item_w > max_width:
+            cur_x = x_start
+            cur_y += row_h
+            rows += 1
+        parts.append(
+            f'<rect x="{cur_x:.1f}" y="{cur_y - 9.0:.1f}" width="10" height="10" rx="2.5" fill="{color}" />'
+        )
+        parts.append(
+            f'<text x="{cur_x + 14.0:.1f}" y="{cur_y:.1f}" fill="{tokens["ink_sec"]}" '
+            f'font-family="{tokens["font_sans"]}" font-size="11.5" font-weight="600">{escape(name)}</text>'
+        )
+        cur_x += item_w
+    return "\n".join(parts), rows * row_h + 6.0
+
+
+def _draw_small_multiples(
+    spec: dict[str, Any],
+    tokens: dict[str, Any],
+    width: int,
+    plot_top: float,
+    plot_h: float,
+    pad_x: float,
+) -> tuple[str, str]:
+    x_labels = [str(v) for v in (spec.get("x") or [])]
+    raw_series = spec.get("series") or []
+    if not x_labels or not raw_series:
+        raise ValueError("small_multiples 需要非空的 x 与 series。")
+    unit = str(spec.get("unit") or "")
+    shared_y = bool(spec.get("shared_y", True))
+    show_ghost = bool(spec.get("show_ghost", True))
+    n_series = len(raw_series)
+    cols = max(1, min(n_series, int(spec.get("cols") or (2 if n_series <= 4 else 3))))
+    rows = max(1, math.ceil(n_series / cols))
+
+    all_vals: list[float] = []
+    series_list: list[dict[str, Any]] = []
+    for idx, s in enumerate(raw_series):
+        vals = [float(v) for v in (s.get("values") or [])]
+        if len(vals) != len(x_labels):
+            raise ValueError(f"small_multiples 系列 {s.get('name', idx)!r} 长度与 x 不一致。")
+        all_vals.extend(vals)
+        col = str(s.get("color") or tokens["series"][idx % len(tokens["series"])])
+        series_list.append({
+            "name": str(s.get("name") or f"系列 {idx + 1}"),
+            "values": vals,
+            "highlight": bool(s.get("highlight", False)),
+            "color": col,
+        })
+
+    val_dec = _infer_decimals(all_vals, max_dec=1)
+    global_lo, global_hi, global_ticks = _nice_ticks(min(all_vals), max(all_vals), count=3, include_zero=bool(spec.get("y_zero", False)))
+    tick_dec = _infer_decimals(global_ticks, max_dec=1)
+
+    gap_x = 14.0
+    gap_y = 14.0
+    usable_w = width - 2 * pad_x
+    usable_h = max(140.0, plot_h - 10.0)
+    card_w = (usable_w - gap_x * (cols - 1)) / cols
+    card_h = (usable_h - gap_y * (rows - 1)) / rows
+
+    defs: list[str] = []
+    parts: list[str] = []
+
+    for idx, s in enumerate(series_list):
+        r = idx // cols
+        c = idx % cols
+        cx = pad_x + c * (card_w + gap_x)
+        cy = plot_top + 4.0 + r * (card_h + gap_y)
+        col = s["color"]
+        col_txt = ensure_contrast(col, tokens["surface"], dark_bg=tokens["is_dark"], min_ratio=4.5)
+        border_col = col if s["highlight"] else tokens["grid"]
+        border_w = "1.6" if s["highlight"] else "1"
+
+        parts.append(
+            f'<rect class="sm-panel" x="{cx:.1f}" y="{cy:.1f}" width="{card_w:.1f}" height="{card_h:.1f}" '
+            f'rx="8" fill="{tokens["surface"]}" stroke="{border_col}" stroke-width="{border_w}" />'
+        )
+        # 面板顶栏：左置系列名，右置期末值与较期初变化
+        last_v = s["values"][-1]
+        first_v = s["values"][0]
+        delta_v = last_v - first_v
+        delta_unit = "pp" if unit == "%" else unit
+        delta_txt = _fmt_num(delta_v, delta_unit, signed=True, decimals=val_dec)
+        end_txt = _fmt_num(last_v, unit, decimals=val_dec)
+        delta_col = ensure_contrast(
+            tokens["pos"] if delta_v >= 0 else tokens["neg"],
+            tokens["surface"],
+            dark_bg=tokens["is_dark"],
+            min_ratio=4.5,
+        )
+        parts.append(
+            f'<text x="{cx + 12.0:.1f}" y="{cy + 21.0:.1f}" fill="{tokens["ink"]}" '
+            f'font-family="{tokens["font_sans"]}" font-size="12.5" font-weight="700">{escape(s["name"])}</text>'
+        )
+        parts.append(
+            f'<text x="{cx + card_w - 12.0:.1f}" y="{cy + 21.0:.1f}" text-anchor="end" fill="{col_txt}" '
+            f'font-family="{tokens["font_num"]}" font-size="12.5" font-weight="700">{escape(end_txt)} '
+            f'<tspan fill="{delta_col}" font-size="10.5" font-weight="600">({escape(delta_txt)})</tspan></text>'
+        )
+
+        # 微面板内部绘图区
+        if shared_y:
+            y_lo, y_hi, y_ticks = global_lo, global_hi, global_ticks
+            t_dec = tick_dec
+        else:
+            y_lo, y_hi, y_ticks = _nice_ticks(min(s["values"]), max(s["values"]), count=3, include_zero=bool(spec.get("y_zero", False)))
+            t_dec = _infer_decimals(y_ticks, max_dec=1)
+
+        show_y_labels = (c == 0) or (not shared_y)
+        left_pad = (max(36.0, max(_estimate_text_width(_fmt_num(t, unit, decimals=t_dec), 10.0) for t in y_ticks) + 12.0)) if show_y_labels else 14.0
+        px0 = cx + left_pad
+        px1 = cx + card_w - 14.0
+        py0 = cy + 36.0
+        py1 = cy + card_h - 24.0
+
+        def x_at(i: int, _px0: float = px0, _px1: float = px1) -> float:
+            if len(x_labels) == 1:
+                return (_px0 + _px1) * 0.5
+            return _px0 + (i / float(len(x_labels) - 1)) * max(10.0, _px1 - _px0)
+
+        def y_at(v: float, _lo: float = y_lo, _hi: float = y_hi, _py0: float = py0, _py1: float = py1) -> float:
+            return _py1 - ((v - _lo) / max(1e-9, _hi - _lo)) * max(10.0, _py1 - _py0)
+
+        # 水平参考网格与 Y 轴刻度（仅外侧/非共享时显示）
+        for tv in y_ticks:
+            ty = y_at(tv)
+            parts.append(
+                f'<line x1="{px0:.1f}" y1="{ty:.1f}" x2="{px1:.1f}" y2="{ty:.1f}" '
+                f'stroke="{tokens["grid"]}" stroke-width="0.9" opacity="0.85" />'
+            )
+            if show_y_labels:
+                parts.append(
+                    f'<text x="{px0 - 6.0:.1f}" y="{ty + 3.5:.1f}" text-anchor="end" fill="{tokens["ink_muted"]}" '
+                    f'font-family="{tokens["font_num"]}" font-size="10">{escape(_fmt_num(tv, unit, decimals=t_dec))}</text>'
+                )
+
+        # 幽灵参照背景线（其余所有系列）
+        if show_ghost and n_series > 1:
+            for g_idx, gs in enumerate(series_list):
+                if g_idx == idx:
+                    continue
+                g_pts = [(x_at(i), y_at(v)) for i, v in enumerate(gs["values"])]
+                g_d = "M " + " L ".join(f"{gx:.1f},{gy:.1f}" for gx, gy in g_pts)
+                parts.append(
+                    f'<path class="sm-ghost" d="{g_d}" fill="none" stroke="{tokens["axis"]}" '
+                    f'stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round" opacity="0.28" />'
+                )
+
+        # 当前焦点系列渐变面积 + 粗线 + 交互节点
+        pts = [(x_at(i), y_at(v)) for i, v in enumerate(s["values"])]
+        path_d = "M " + " L ".join(f"{px:.1f},{py:.1f}" for px, py in pts)
+        gid = f"smAreaGrad_{idx}"
+        defs.append(
+            f'<linearGradient id="{gid}" x1="0" y1="0" x2="0" y2="1">'
+            f'<stop offset="0%" stop-color="{col}" stop-opacity="0.22" />'
+            f'<stop offset="100%" stop-color="{col}" stop-opacity="0.0" />'
+            f"</linearGradient>"
+        )
+        area_d = f"{path_d} L {pts[-1][0]:.1f},{py1:.1f} L {pts[0][0]:.1f},{py1:.1f} Z"
+        parts.append(f'<path d="{area_d}" fill="url(#{gid})" />')
+        parts.append(
+            f'<path d="{path_d}" fill="none" stroke="{col}" stroke-width="2.6" '
+            f'stroke-linecap="round" stroke-linejoin="round" />'
+        )
+        for i, (px, py) in enumerate(pts):
+            tip = escape(f"{s['name']} · {x_labels[i]}：{_fmt_num(s['values'][i], unit, decimals=val_dec)}")
+            is_end = i == len(pts) - 1
+            r_pt = "3.8" if is_end else "2.2"
+            fill_pt = col if is_end else tokens["surface"]
+            parts.append(
+                f'<circle class="ed-mark" cx="{px:.1f}" cy="{py:.1f}" r="{r_pt}" fill="{fill_pt}" '
+                f'stroke="{col}" stroke-width="1.6" data-tip="{tip}" tabindex="0" />'
+            )
+
+        # 仅标首末 X 轴起止期别，彻底避免噪音
+        parts.append(
+            f'<text x="{px0:.1f}" y="{py1 + 15.0:.1f}" text-anchor="start" fill="{tokens["ink_muted"]}" '
+            f'font-family="{tokens["font_sans"]}" font-size="10">{escape(x_labels[0])}</text>'
+        )
+        if len(x_labels) > 1:
+            parts.append(
+                f'<text x="{px1:.1f}" y="{py1 + 15.0:.1f}" text-anchor="end" fill="{tokens["ink_muted"]}" '
+                f'font-family="{tokens["font_sans"]}" font-size="10">{escape(x_labels[-1])}</text>'
+            )
+
+    return "\n".join(defs), "\n".join(parts)
+
+
+def _draw_marimekko(
+    spec: dict[str, Any],
+    tokens: dict[str, Any],
+    width: int,
+    plot_top: float,
+    plot_h: float,
+    pad_x: float,
+) -> tuple[str, str]:
+    raw_cols = spec.get("columns") or []
+    if not raw_cols:
+        raise ValueError("marimekko 需要非空的 columns。")
+    size_unit = str(spec.get("size_unit") or spec.get("unit") or "")
+    if size_unit == "%":
+        size_unit = ""
+
+    cols_data: list[dict[str, Any]] = []
+    seg_order: list[str] = []
+    for c_idx, col_item in enumerate(raw_cols):
+        lbl = str(col_item.get("label") or f"列 {c_idx + 1}")
+        raw_segs = col_item.get("segments") or []
+        segs: list[dict[str, Any]] = []
+        seg_sum = 0.0
+        for s_item in raw_segs:
+            sname = str(s_item.get("name") or "")
+            sval = max(0.0, float(s_item.get("value", 0.0)))
+            seg_sum += sval
+            if sname and sname not in seg_order:
+                seg_order.append(sname)
+            segs.append({"name": sname, "value": sval})
+        tot = float(col_item.get("total") if col_item.get("total") is not None else seg_sum)
+        tot = max(1e-6, tot)
+        cols_data.append({"label": lbl, "total": tot, "segments": segs, "seg_sum": max(1e-6, seg_sum)})
+
+    grand_total = sum(c["total"] for c in cols_data)
+    seg_colors = {
+        name: tokens["series"][i % len(tokens["series"])]
+        for i, name in enumerate(seg_order)
+    }
+
+    parts: list[str] = []
+    leg_svg, leg_h = _render_wrapped_legend(
+        [(name, seg_colors[name]) for name in seg_order],
+        pad_x,
+        plot_top + 14.0,
+        width - 2 * pad_x,
+        tokens,
+    )
+    parts.append(leg_svg)
+
+    left_w = 46.0
+    px_left = pad_x + left_w
+    px_right = width - pad_x - 8.0
+    py_top = plot_top + leg_h + 36.0
+    py_bot = plot_top + plot_h - 18.0
+    area_h = max(80.0, py_bot - py_top)
+
+    # 左侧 0% / 50% / 100% 刻度
+    for pct in (0, 50, 100):
+        ty = py_bot - (pct / 100.0) * area_h
+        parts.append(
+            f'<line x1="{px_left:.1f}" y1="{ty:.1f}" x2="{px_right:.1f}" y2="{ty:.1f}" '
+            f'stroke="{tokens["axis"] if pct == 0 else tokens["grid"]}" stroke-width="{1.2 if pct == 0 else 0.9}" />'
+        )
+        parts.append(
+            f'<text x="{px_left - 8.0:.1f}" y="{ty + 4.0:.1f}" text-anchor="end" fill="{tokens["ink_muted"]}" '
+            f'font-family="{tokens["font_num"]}" font-size="11">{pct}%</text>'
+        )
+
+    col_gap = 2.5
+    usable_w = max(80.0, (px_right - px_left) - col_gap * max(0, len(cols_data) - 1))
+    cur_x = px_left
+
+    for c_item in cols_data:
+        share_x = c_item["total"] / grand_total
+        cw = usable_w * share_x
+        cx_mid = cur_x + cw * 0.5
+        col_pct_str = f"{share_x * 100.0:.0f}%"
+        size_str = _fmt_num(c_item["total"], size_unit) if size_unit else col_pct_str
+
+        # 列顶标签（窄列自动精简避免重叠）
+        if cw >= max(46.0, _estimate_text_width(c_item["label"], 12.0) + 6.0):
+            parts.append(
+                f'<text x="{cx_mid:.1f}" y="{py_top - 20.0:.1f}" text-anchor="middle" fill="{tokens["ink"]}" '
+                f'font-family="{tokens["font_sans"]}" font-size="12" font-weight="700">{escape(c_item["label"])}</text>'
+            )
+            sub_hdr = f"{col_pct_str} · {size_str}" if (size_unit and cw >= 98.0) else col_pct_str
+            parts.append(
+                f'<text x="{cx_mid:.1f}" y="{py_top - 6.0:.1f}" text-anchor="middle" fill="{tokens["ink_muted"]}" '
+                f'font-family="{tokens["font_num"]}" font-size="10.5" font-weight="600">{escape(sub_hdr)}</text>'
+            )
+        elif cw >= 24.0:
+            parts.append(
+                f'<text x="{cx_mid:.1f}" y="{py_top - 8.0:.1f}" text-anchor="middle" fill="{tokens["ink_sec"]}" '
+                f'font-family="{tokens["font_num"]}" font-size="10" font-weight="700">{escape(col_pct_str)}</text>'
+            )
+
+        # 列内由下至上堆叠至 100%
+        acc_y = py_bot
+        for seg in c_item["segments"]:
+            pct = (seg["value"] / c_item["seg_sum"]) * 100.0
+            sh = (pct / 100.0) * area_h
+            sy = acc_y - sh
+            scol = seg_colors.get(seg["name"], tokens["accent"])
+            pct_txt = f"{pct:.0f}%" if pct >= 9.5 or abs(pct - round(pct)) < 0.05 else f"{pct:.1f}%"
+            tip_size = f"（规模 {_fmt_num(c_item['total'], size_unit)}，列占比 {col_pct_str}）" if size_unit else f"（列占比 {col_pct_str}）"
+            tip = escape(f"{c_item['label']} · {seg['name']}：{pct_txt}{tip_size}")
+            parts.append(
+                f'<rect class="ed-mark marimekko-cell" x="{cur_x:.2f}" y="{sy:.2f}" width="{cw:.2f}" height="{max(0.8, sh):.2f}" '
+                f'fill="{scol}" stroke="{tokens["bg"]}" stroke-width="0.9" data-tip="{tip}" tabindex="0" />'
+            )
+
+            # 面积充足时内嵌 WCAG 高对比直标
+            txt_col = _best_ink_on_bg(scol)
+            need_pct_w = _estimate_text_width(pct_txt, 11.0) + 10.0
+            need_name_w = _estimate_text_width(seg["name"], 11.0) + 12.0
+            if cw >= max(68.0, need_name_w, need_pct_w) and sh >= 36.0:
+                parts.append(
+                    f'<text x="{cx_mid:.1f}" y="{sy + sh * 0.5 - 3.0:.1f}" text-anchor="middle" fill="{txt_col}" '
+                    f'font-family="{tokens["font_sans"]}" font-size="11" font-weight="700">{escape(seg["name"])}</text>'
+                )
+                parts.append(
+                    f'<text x="{cx_mid:.1f}" y="{sy + sh * 0.5 + 11.5:.1f}" text-anchor="middle" fill="{txt_col}" '
+                    f'font-family="{tokens["font_num"]}" font-size="11" font-weight="600">{escape(pct_txt)}</text>'
+                )
+            elif cw >= max(34.0, need_pct_w) and sh >= 19.0:
+                parts.append(
+                    f'<text x="{cx_mid:.1f}" y="{sy + sh * 0.5 + 4.0:.1f}" text-anchor="middle" fill="{txt_col}" '
+                    f'font-family="{tokens["font_num"]}" font-size="11" font-weight="700">{escape(pct_txt)}</text>'
+                )
+            acc_y = sy
+
+        cur_x += cw + col_gap
+
+    return "", "\n".join(parts)
+
+
+def _draw_fan_forecast(
+    spec: dict[str, Any],
+    tokens: dict[str, Any],
+    width: int,
+    plot_top: float,
+    plot_h: float,
+    pad_x: float,
+) -> tuple[str, str]:
+    x_labels = [str(v) for v in (spec.get("x") or [])]
+    raw_actual = spec.get("actual") or []
+    raw_forecast = spec.get("forecast") or []
+    raw_bands = spec.get("bands") or []
+    if not x_labels or (not raw_actual and not raw_forecast):
+        raise ValueError("fan_forecast 需要非空的 x 以及 actual / forecast。")
+
+    n_x = len(x_labels)
+
+    def _norm_opt_seq(seq: list[Any]) -> list[float | None]:
+        out: list[float | None] = []
+        for i in range(n_x):
+            v = seq[i] if i < len(seq) else None
+            out.append(None if v is None else float(v))
+        return out
+
+    actual = _norm_opt_seq(raw_actual)
+    forecast = _norm_opt_seq(raw_forecast)
+    bands: list[dict[str, Any]] = []
+    all_vals: list[float] = [v for v in actual if v is not None] + [v for v in forecast if v is not None]
+    for b_idx, b in enumerate(raw_bands):
+        lo_seq = _norm_opt_seq(b.get("low") or [])
+        hi_seq = _norm_opt_seq(b.get("high") or [])
+        all_vals.extend(v for v in lo_seq if v is not None)
+        all_vals.extend(v for v in hi_seq if v is not None)
+        # 计算末端区间跨度以便按由宽到窄排序叠放
+        span_end = 0.0
+        for i in range(n_x - 1, -1, -1):
+            if lo_seq[i] is not None and hi_seq[i] is not None:
+                span_end = abs(hi_seq[i] - lo_seq[i])
+                break
+        bands.append({
+            "label": str(b.get("label") or f"区间 {b_idx + 1}"),
+            "low": lo_seq,
+            "high": hi_seq,
+            "span_end": span_end,
+        })
+    bands.sort(key=lambda b: b["span_end"], reverse=True)
+
+    unit = str(spec.get("unit") or "")
+    split_label = str(spec.get("split_label") or "预测起点").strip()
+    val_dec = _infer_decimals(all_vals, max_dec=1)
+    y_lo, y_hi, y_ticks = _nice_ticks(min(all_vals), max(all_vals), count=5, include_zero=bool(spec.get("y_zero", False)))
+    tick_dec = _infer_decimals(y_ticks, max_dec=1)
+
+    # 预估右侧廊道宽度
+    end_f_idx = max((i for i, v in enumerate(forecast) if v is not None), default=n_x - 1)
+    end_f_val = forecast[end_f_idx]
+    corridor_entries: list[dict[str, Any]] = []
+    if end_f_val is not None:
+        corridor_entries.append({
+            "val": end_f_val,
+            "text": f"基准预测 {_fmt_num(end_f_val, unit, decimals=val_dec)}",
+            "color": ensure_contrast(tokens["accent"], tokens["bg"], dark_bg=tokens["is_dark"], min_ratio=4.5),
+            "bold": True,
+        })
+    if bands:
+        outer = bands[0]
+        if outer["high"][end_f_idx] is not None and outer["low"][end_f_idx] is not None:
+            hi_v = outer["high"][end_f_idx]
+            lo_v = outer["low"][end_f_idx]
+            assert hi_v is not None and lo_v is not None
+            corridor_entries.append({
+                "val": hi_v,
+                "text": f"{outer['label']} 上界 {_fmt_num(hi_v, unit, decimals=val_dec)}",
+                "color": tokens["ink_sec"],
+                "bold": False,
+            })
+            corridor_entries.append({
+                "val": lo_v,
+                "text": f"{outer['label']} 下界 {_fmt_num(lo_v, unit, decimals=val_dec)}",
+                "color": tokens["ink_muted"],
+                "bold": False,
+            })
+
+    max_corr_w = max((_estimate_text_width(e["text"], 11.5) for e in corridor_entries), default=120.0)
+    corridor_w = max(160.0, min(228.0, max_corr_w + 22.0))
+    left_w = max(48.0, min(84.0, max(_estimate_text_width(_fmt_num(t, unit, decimals=tick_dec), 11.5) for t in y_ticks) + 14.0))
+
+    px_left = pad_x + left_w
+    px_right = width - pad_x - corridor_w
+    py_top = plot_top + 28.0
+    py_bot = plot_top + plot_h - 32.0
+    inner_x = 14.0
+    usable_w = max(80.0, (px_right - px_left) - 2 * inner_x)
+
+    def x_at(i: int) -> float:
+        if n_x == 1:
+            return (px_left + px_right) * 0.5
+        return px_left + inner_x + (i / float(n_x - 1)) * usable_w
+
+    def y_at(v: float) -> float:
+        return py_bot - ((v - y_lo) / max(1e-9, y_hi - y_lo)) * (py_bot - py_top)
+
+    parts: list[str] = []
+    # 水平网格线与 Y 刻度
+    for tv in y_ticks:
+        ty = y_at(tv)
+        is_z = abs(tv) < 1e-9
+        parts.append(
+            f'<line x1="{px_left:.1f}" y1="{ty:.1f}" x2="{px_right:.1f}" y2="{ty:.1f}" '
+            f'stroke="{tokens["axis"] if is_z else tokens["grid"]}" stroke-width="{1.3 if is_z else 1}" />'
+        )
+        parts.append(
+            f'<text x="{px_left - 8.0:.1f}" y="{ty + 4.0:.1f}" text-anchor="end" fill="{tokens["ink_muted"]}" '
+            f'font-family="{tokens["font_num"]}" font-size="11.5">{escape(_fmt_num(tv, unit, decimals=tick_dec))}</text>'
+        )
+
+    # X 轴刻度
+    max_x_w = max(_estimate_text_width(lbl, 11.5) for lbl in x_labels) + 14.0
+    max_ticks = max(2, int(usable_w // max(36.0, max_x_w)))
+    step = max(1, math.ceil(n_x / max_ticks))
+    shown_idxs = list(range(0, n_x, step))
+    if (n_x - 1) not in shown_idxs and x_at(n_x - 1) - x_at(shown_idxs[-1]) >= max_x_w * 0.68:
+        shown_idxs.append(n_x - 1)
+    for i in shown_idxs:
+        xi = x_at(i)
+        parts.append(
+            f'<line x1="{xi:.1f}" y1="{py_bot:.1f}" x2="{xi:.1f}" y2="{py_bot + 5:.1f}" '
+            f'stroke="{tokens["axis"]}" stroke-width="1" />'
+        )
+        parts.append(
+            f'<text x="{xi:.1f}" y="{py_bot + 20.0:.1f}" text-anchor="middle" fill="{tokens["ink_muted"]}" '
+            f'font-family="{tokens["font_sans"]}" font-size="11.5">{escape(x_labels[i])}</text>'
+        )
+
+    # 多层扇形置信带（由外向内透明度递增）
+    fan_col = tokens["accent"]
+    n_bands = len(bands)
+    for b_idx, b in enumerate(bands):
+        valid_idxs = [i for i in range(n_x) if b["low"][i] is not None and b["high"][i] is not None]
+        if len(valid_idxs) < 2:
+            continue
+        upper_pts = [(x_at(i), y_at(float(b["high"][i]))) for i in valid_idxs]  # type: ignore[arg-type]
+        lower_pts = [(x_at(i), y_at(float(b["low"][i]))) for i in reversed(valid_idxs)]  # type: ignore[arg-type]
+        poly_d = "M " + " L ".join(f"{px:.1f},{py:.1f}" for px, py in upper_pts + lower_pts) + " Z"
+        frac = (b_idx + 1) / float(max(1, n_bands))
+        op = 0.12 + 0.24 * frac
+        tip = escape(
+            f"{b['label']} 置信区间（{x_labels[valid_idxs[-1]]}）："
+            f"{_fmt_num(float(b['low'][valid_idxs[-1]]), unit, decimals=val_dec)} – "
+            f"{_fmt_num(float(b['high'][valid_idxs[-1]]), unit, decimals=val_dec)}"
+        )
+        parts.append(
+            f'<path class="ed-mark fan-band" d="{poly_d}" fill="{fan_col}" fill-opacity="{op:.2f}" '
+            f'data-tip="{tip}" tabindex="0" />'
+        )
+
+    # 预测起点垂直虚线 + 顶部胶囊标签
+    split_idxs = [i for i, v in enumerate(actual) if v is not None]
+    split_idx = split_idxs[-1] if split_idxs else next((i for i, v in enumerate(forecast) if v is not None), 0)
+    sx = x_at(split_idx)
+    parts.append(
+        f'<line class="fan-split-line" x1="{sx:.1f}" y1="{py_top - 4.0:.1f}" x2="{sx:.1f}" y2="{py_bot:.1f}" '
+        f'stroke="{tokens["axis"]}" stroke-width="1.3" stroke-dasharray="4 3" />'
+    )
+    if split_label:
+        pill_w = _estimate_text_width(split_label, 11.0) + 18.0
+        pill_x = max(px_left, min(px_right - pill_w, sx - pill_w * 0.5))
+        pill_y = py_top - 24.0
+        parts.append(
+            f'<rect class="fan-split-pill" x="{pill_x:.1f}" y="{pill_y:.1f}" width="{pill_w:.1f}" height="20" rx="10" '
+            f'fill="{tokens["pill_bg"]}" stroke="{tokens["pill_border"]}" stroke-width="1" />'
+        )
+        parts.append(
+            f'<text x="{pill_x + pill_w * 0.5:.1f}" y="{pill_y + 13.8:.1f}" text-anchor="middle" fill="{tokens["ink_sec"]}" '
+            f'font-family="{tokens["font_sans"]}" font-size="11" font-weight="700">{escape(split_label)}</text>'
+        )
+
+    # 历史实测实线
+    act_pts = [(i, x_at(i), y_at(v)) for i, v in enumerate(actual) if v is not None]
+    if len(act_pts) >= 2:
+        act_d = "M " + " L ".join(f"{px:.1f},{py:.1f}" for _, px, py in act_pts)
+        parts.append(
+            f'<path class="fan-actual" d="{act_d}" fill="none" stroke="{tokens["ink"]}" stroke-width="2.8" '
+            f'stroke-linecap="round" stroke-linejoin="round" />'
+        )
+    for i, px, py in act_pts:
+        tip = escape(f"历史实测 · {x_labels[i]}：{_fmt_num(float(actual[i]), unit, decimals=val_dec)}")  # type: ignore[arg-type]
+        parts.append(
+            f'<circle class="ed-mark" cx="{px:.1f}" cy="{py:.1f}" r="3.2" fill="{tokens["bg"]}" '
+            f'stroke="{tokens["ink"]}" stroke-width="2" data-tip="{tip}" tabindex="0" />'
+        )
+
+    # 预测中位虚线
+    fc_pts = [(i, x_at(i), y_at(v)) for i, v in enumerate(forecast) if v is not None]
+    if len(fc_pts) >= 2:
+        fc_d = "M " + " L ".join(f"{px:.1f},{py:.1f}" for _, px, py in fc_pts)
+        parts.append(
+            f'<path class="fan-forecast" d="{fc_d}" fill="none" stroke="{fan_col}" stroke-width="2.6" '
+            f'stroke-dasharray="6 4" stroke-linecap="round" stroke-linejoin="round" />'
+        )
+    for i, px, py in fc_pts:
+        is_end = i == fc_pts[-1][0]
+        tip = escape(f"基准预测 · {x_labels[i]}：{_fmt_num(float(forecast[i]), unit, decimals=val_dec)}")  # type: ignore[arg-type]
+        parts.append(
+            f'<circle class="ed-mark" cx="{px:.1f}" cy="{py:.1f}" r="{"4.2" if is_end else "2.8"}" '
+            f'fill="{fan_col if is_end else tokens["bg"]}" stroke="{fan_col}" stroke-width="2" '
+            f'data-tip="{tip}" tabindex="0" />'
+        )
+
+    # 右侧廊道直标（防碰撞）
+    if corridor_entries:
+        raw_ys = [y_at(e["val"]) for e in corridor_entries]
+        solved_ys = solve_label_collisions(raw_ys, min_gap=22.0, y_min=py_top + 8.0, y_max=py_bot - 6.0)
+        lbl_x = px_right + 12.0
+        end_x = x_at(end_f_idx)
+        for entry, ey, sy in zip(corridor_entries, raw_ys, solved_ys):
+            parts.append(
+                f'<path d="M {end_x + 4.0:.1f},{ey:.1f} L {(end_x + lbl_x) * 0.5:.1f},{ey:.1f} L {lbl_x - 4.0:.1f},{sy:.1f}" '
+                f'fill="none" stroke="{tokens["axis"]}" stroke-width="1" opacity="0.6" />'
+            )
+            parts.append(
+                f'<text x="{lbl_x:.1f}" y="{sy + 4.0:.1f}" fill="{entry["color"]}" '
+                f'font-family="{tokens["font_sans"]}" font-size="11.5" font-weight="{"700" if entry["bold"] else "600"}">'
+                f'{escape(entry["text"])}</text>'
+            )
+
+    return "", "\n".join(parts)
+
+
+def _draw_bullet_target(
+    spec: dict[str, Any],
+    tokens: dict[str, Any],
+    width: int,
+    plot_top: float,
+    plot_h: float,
+    pad_x: float,
+) -> tuple[str, str]:
+    items = spec.get("items") or []
+    if not items:
+        raise ValueError("bullet_target 需要非空的 items。")
+    default_unit = str(spec.get("unit") or "")
+
+    # 三层定性背景带（差→良→优，自动适配浅/深色）
+    if tokens["is_dark"]:
+        band_poor = _interpolate_oklch(tokens["axis"], tokens["bg"], 0.35)
+        band_good = _interpolate_oklch(tokens["axis"], tokens["bg"], 0.58)
+        band_best = _interpolate_oklch(tokens["axis"], tokens["bg"], 0.78)
+    else:
+        band_poor = _interpolate_oklch(tokens["axis"], tokens["bg"], 0.42)
+        band_good = _interpolate_oklch(tokens["axis"], tokens["bg"], 0.66)
+        band_best = _interpolate_oklch(tokens["axis"], tokens["bg"], 0.84)
+
+    is_compact = width <= 600
+    lbl_fs = 12.5 if is_compact else 13.0
+    left_w = (
+        max(74.0, min(width * 0.22, max(_estimate_text_width(str(it.get("label") or ""), lbl_fs) for it in items) + 12.0))
+        if is_compact
+        else max(92.0, min(width * 0.28, max(_estimate_text_width(str(it.get("label") or ""), lbl_fs) for it in items) + 18.0))
+    )
+    right_col_w = 104.0 if is_compact else 136.0
+    px_left = pad_x + left_w
+    px_right = width - pad_x - right_col_w - (8.0 if is_compact else 14.0)
+    py_top = plot_top + 36.0
+    py_bot = plot_top + plot_h - 14.0
+
+    parts: list[str] = []
+    # 顶部清晰图例（左对齐至内容左缘 pad_x，补充未达标警示说明）
+    leg_y = plot_top + 14.0
+    lx = pad_x
+    parts.append(f'<rect x="{lx:.1f}" y="{leg_y - 6.0:.1f}" width="14" height="8" rx="2" fill="{tokens["accent"]}" />')
+    parts.append(
+        f'<text x="{lx + 18.0:.1f}" y="{leg_y + 2.0:.1f}" fill="{tokens["ink_sec"]}" '
+        f'font-family="{tokens["font_sans"]}" font-size="11.5" font-weight="600">达标</text>'
+    )
+    lx += 48.0
+    parts.append(f'<rect x="{lx:.1f}" y="{leg_y - 6.0:.1f}" width="14" height="8" rx="2" fill="{tokens["neg"]}" />')
+    parts.append(
+        f'<text x="{lx + 18.0:.1f}" y="{leg_y + 2.0:.1f}" fill="{tokens["ink_sec"]}" '
+        f'font-family="{tokens["font_sans"]}" font-size="11.5" font-weight="600">未达标</text>'
+    )
+    lx += 60.0
+    parts.append(
+        f'<line x1="{lx:.1f}" y1="{leg_y - 8.0:.1f}" x2="{lx:.1f}" y2="{leg_y + 4.0:.1f}" '
+        f'stroke="{tokens["ink"]}" stroke-width="3" stroke-linecap="round" />'
+    )
+    parts.append(
+        f'<text x="{lx + 7.0:.1f}" y="{leg_y + 2.0:.1f}" fill="{tokens["ink_sec"]}" '
+        f'font-family="{tokens["font_sans"]}" font-size="11.5" font-weight="600">目标</text>'
+    )
+    lx += 40.0
+    for bi, bcol in enumerate((band_poor, band_good, band_best)):
+        parts.append(f'<rect x="{lx + bi * 10.0:.1f}" y="{leg_y - 6.5:.1f}" width="9" height="9" fill="{bcol}" />')
+    parts.append(
+        f'<text x="{lx + 34.0:.1f}" y="{leg_y + 2.0:.1f}" fill="{tokens["ink_muted"]}" '
+        f'font-family="{tokens["font_sans"]}" font-size="11">差/良/优</text>'
+    )
+
+    # 右侧双列表头
+    val_col_x = width - pad_x - (44.0 if is_compact else 62.0)
+    pct_col_x = width - pad_x
+    parts.append(
+        f'<text x="{val_col_x:.1f}" y="{leg_y + 2.0:.1f}" text-anchor="end" fill="{tokens["ink_muted"]}" '
+        f'font-family="{tokens["font_sans"]}" font-size="11.5" font-weight="700">实绩</text>'
+    )
+    parts.append(
+        f'<text x="{pct_col_x:.1f}" y="{leg_y + 2.0:.1f}" text-anchor="end" fill="{tokens["ink_muted"]}" '
+        f'font-family="{tokens["font_sans"]}" font-size="11.5" font-weight="700">达成率</text>'
+    )
+
+    n = len(items)
+    raw_row_h = (py_bot - py_top) / max(1, n)
+    row_h = min(raw_row_h, 68.0) if is_compact else raw_row_h
+    extra_top_pad = max(0.0, ((py_bot - py_top) - row_h * n) * 0.35)
+    band_h = min(32.0, max(18.0, row_h * 0.52))
+    bar_h = max(8.5, band_h * 0.44)
+    track_w = max(80.0, px_right - px_left)
+
+    for idx, it in enumerate(items):
+        lbl = str(it.get("label") or f"指标 {idx + 1}")
+        actual = float(it.get("actual", 0.0))
+        target = float(it.get("target", 0.0))
+        u = str(it.get("unit") if it.get("unit") is not None else default_unit)
+        raw_ranges = [float(v) for v in (it.get("ranges") or [target * 0.6, target * 0.85, max(target * 1.2, actual * 1.1, 1.0)])]
+        while len(raw_ranges) < 3:
+            raw_ranges.append(raw_ranges[-1] * 1.25 if raw_ranges else 100.0)
+        r_poor, r_good, r_max = sorted(raw_ranges[:3])
+        scale_max = max(r_max, actual, target, 1e-6)
+
+        cy = py_top + extra_top_pad + (idx + 0.5) * row_h - 4.0
+        band_y = cy - band_h * 0.5
+        bar_y = cy - bar_h * 0.5
+
+        def x_at(v: float, _max: float = scale_max) -> float:
+            return px_left + max(0.0, min(1.0, v / _max)) * track_w
+
+        # 左侧指标名
+        parts.append(
+            f'<text x="{px_left - 10.0:.1f}" y="{cy + 4.5:.1f}" text-anchor="end" fill="{tokens["ink"]}" '
+            f'font-family="{tokens["font_sans"]}" font-size="{lbl_fs}" font-weight="600">{escape(lbl)}</text>'
+        )
+
+        # 三层阶梯定性背景带（由外到内：优/满分 -> 良 -> 差）
+        for r_val, b_col, cls_name in (
+            (r_max, band_best, "bullet-band-best"),
+            (r_good, band_good, "bullet-band-good"),
+            (r_poor, band_poor, "bullet-band-poor"),
+        ):
+            bw = max(2.0, x_at(r_val) - px_left)
+            parts.append(
+                f'<rect class="{cls_name}" x="{px_left:.1f}" y="{band_y:.1f}" width="{bw:.1f}" height="{band_h:.1f}" '
+                f'rx="2.5" fill="{b_col}" />'
+            )
+
+        # 实绩条
+        met = actual >= target
+        act_col = tokens["accent"] if met else tokens["neg"]
+        act_w = max(2.0, x_at(actual) - px_left)
+        attain = (actual / target * 100.0) if abs(target) > 1e-9 else 0.0
+        attain_txt = f"{attain:.0f}%" if abs(target) > 1e-9 else "—"
+        act_txt = _fmt_num(actual, u)
+        tgt_txt = _fmt_num(target, u)
+        tip = escape(f"{lbl}：实绩 {act_txt} / 目标 {tgt_txt}（达成率 {attain_txt}）")
+        parts.append(
+            f'<rect class="ed-mark bullet-actual" x="{px_left:.1f}" y="{bar_y:.1f}" width="{act_w:.1f}" height="{bar_h:.1f}" '
+            f'rx="2" fill="{act_col}" data-tip="{tip}" tabindex="0" />'
+        )
+
+        # 高对比目标垂直靶标线（高出背景带上下各 3px）
+        tx = x_at(target)
+        parts.append(
+            f'<line class="bullet-target-line" x1="{tx:.1f}" y1="{band_y - 3.0:.1f}" x2="{tx:.1f}" y2="{band_y + band_h + 3.0:.1f}" '
+            f'stroke="{tokens["ink"]}" stroke-width="3.2" stroke-linecap="round" />'
+        )
+
+        # 轻量微刻度（0 与满分，保证 A4 半栏印刷可读下限 >= 10.5px）
+        parts.append(
+            f'<text x="{px_left:.1f}" y="{band_y + band_h + 13.5:.1f}" text-anchor="start" fill="{tokens["ink_muted"]}" '
+            f'font-family="{tokens["font_num"]}" font-size="10.5">0</text>'
+        )
+        parts.append(
+            f'<text x="{x_at(r_max):.1f}" y="{band_y + band_h + 13.5:.1f}" text-anchor="end" fill="{tokens["ink_muted"]}" '
+            f'font-family="{tokens["font_num"]}" font-size="10.5">{escape(_fmt_num(r_max, u))}</text>'
+        )
+
+        # 右侧双列对齐：实绩值 + 目标达成率
+        num_fs = 12.0 if is_compact else 12.5
+        parts.append(
+            f'<text x="{val_col_x:.1f}" y="{cy + 4.5:.1f}" text-anchor="end" fill="{tokens["ink"]}" '
+            f'font-family="{tokens["font_num"]}" font-size="{num_fs}" font-weight="700">{escape(act_txt)}</text>'
+        )
+        rate_col = ensure_contrast(tokens["pos"] if met else tokens["neg"], tokens["bg"], dark_bg=tokens["is_dark"], min_ratio=4.5)
+        parts.append(
+            f'<text x="{pct_col_x:.1f}" y="{cy + 4.5:.1f}" text-anchor="end" fill="{rate_col}" '
+            f'font-family="{tokens["font_num"]}" font-size="{num_fs}" font-weight="700">{escape(attain_txt)}</text>'
+        )
+
+    return "", "\n".join(parts)
+
+
+def _draw_cohort_heatmap(
+    spec: dict[str, Any],
+    tokens: dict[str, Any],
+    width: int,
+    plot_top: float,
+    plot_h: float,
+    pad_x: float,
+) -> tuple[str, str]:
+    row_labels = [str(r) for r in (spec.get("rows") or [])]
+    col_labels = [str(c) for c in (spec.get("cols") or [])]
+    raw_vals = spec.get("values") or []
+    if not row_labels or not col_labels or not raw_vals:
+        raise ValueError("cohort_heatmap 需要非空的 rows、cols 与 values。")
+    unit = str(spec.get("unit") if spec.get("unit") is not None else "%")
+
+    finite_vals: list[float] = []
+    for r_idx in range(len(row_labels)):
+        row = raw_vals[r_idx] if r_idx < len(raw_vals) else []
+        for c_idx in range(len(col_labels)):
+            v = row[c_idx] if c_idx < len(row) else None
+            if v is not None:
+                fv = float(v)
+                if math.isfinite(fv):
+                    finite_vals.append(fv)
+    if not finite_vals:
+        raise ValueError("cohort_heatmap 缺少有效数值单元格。")
+
+    vmin = float(spec["vmin"]) if spec.get("vmin") is not None else min(finite_vals)
+    vmax = float(spec["vmax"]) if spec.get("vmax") is not None else max(finite_vals)
+    if abs(vmax - vmin) < 1e-9:
+        vmax = vmin + 1.0
+    val_dec = _infer_decimals(finite_vals, max_dec=1)
+
+    # OKLCH 主题连续单色阶两端色
+    acc_L, acc_C, acc_h = hex_to_oklch(tokens["accent"])
+    if tokens["is_dark"]:
+        lo_hex = nudge_away_from_tailwind(oklch_to_hex(0.24, 0.025, acc_h))
+        hi_hex = nudge_away_from_tailwind(oklch_to_hex(max(0.66, acc_L), max(0.11, acc_C), acc_h))
+    else:
+        lo_hex = nudge_away_from_tailwind(oklch_to_hex(0.95, 0.02, acc_h))
+        hi_hex = nudge_away_from_tailwind(oklch_to_hex(min(0.42, acc_L), max(0.10, acc_C), acc_h))
+
+    def color_for(v: float) -> str:
+        t = (v - vmin) / max(1e-9, vmax - vmin)
+        return _interpolate_oklch(lo_hex, hi_hex, t)
+
+    defs: list[str] = []
+    parts: list[str] = []
+
+    # 顶部水平连续色带图例
+    grad_id = "cohortHeatGrad"
+    stops = "".join(
+        f'<stop offset="{int(k * 25)}%" stop-color="{_interpolate_oklch(lo_hex, hi_hex, k * 0.25)}" />'
+        for k in range(5)
+    )
+    defs.append(f'<linearGradient id="{grad_id}" x1="0" y1="0" x2="1" y2="0">{stops}</linearGradient>')
+
+    bar_w = 170.0
+    bar_h = 10.0
+    vmin_txt = _fmt_num(vmin, unit, decimals=val_dec)
+    vmax_txt = _fmt_num(vmax, unit, decimals=val_dec)
+    vmax_w = _estimate_text_width(vmax_txt, 11.0)
+    bar_x = width - pad_x - vmax_w - 8.0 - bar_w
+    bar_y = plot_top + 6.0
+    parts.append(
+        f'<text x="{bar_x - 8.0:.1f}" y="{bar_y + 9.0:.1f}" text-anchor="end" fill="{tokens["ink_muted"]}" '
+        f'font-family="{tokens["font_num"]}" font-size="11">{escape(vmin_txt)}</text>'
+    )
+    parts.append(
+        f'<rect class="cohort-legend-bar" x="{bar_x:.1f}" y="{bar_y:.1f}" width="{bar_w:.1f}" height="{bar_h:.1f}" '
+        f'rx="4" fill="url(#{grad_id})" stroke="{tokens["grid"]}" stroke-width="0.8" />'
+    )
+    parts.append(
+        f'<text x="{bar_x + bar_w + 8.0:.1f}" y="{bar_y + 9.0:.1f}" text-anchor="start" fill="{tokens["ink_muted"]}" '
+        f'font-family="{tokens["font_num"]}" font-size="11">{escape(vmax_txt)}</text>'
+    )
+
+    left_w = max(72.0, min(width * 0.26, max(_estimate_text_width(r, 12.0) for r in row_labels) + 18.0))
+    px_left = pad_x + left_w
+    px_right = width - pad_x
+    py_top = plot_top + 48.0
+    py_bot = plot_top + plot_h - 10.0
+
+    n_rows = len(row_labels)
+    n_cols = len(col_labels)
+    gap = 3.0
+    cell_w = max(24.0, (px_right - px_left - gap * (n_cols - 1)) / n_cols)
+    cell_h = max(20.0, (py_bot - py_top - gap * (n_rows - 1)) / n_rows)
+
+    # 列标题
+    for ci, clbl in enumerate(col_labels):
+        cx = px_left + ci * (cell_w + gap) + cell_w * 0.5
+        parts.append(
+            f'<text x="{cx:.1f}" y="{py_top - 10.0:.1f}" text-anchor="middle" fill="{tokens["ink_sec"]}" '
+            f'font-family="{tokens["font_sans"]}" font-size="11.5" font-weight="700">{escape(clbl)}</text>'
+        )
+
+    # 行标题 + 单元格
+    cell_fs = 11.5 if cell_w >= 46.0 else 10.0
+    for ri, rlbl in enumerate(row_labels):
+        ry = py_top + ri * (cell_h + gap)
+        parts.append(
+            f'<text x="{px_left - 10.0:.1f}" y="{ry + cell_h * 0.5 + 4.0:.1f}" text-anchor="end" fill="{tokens["ink"]}" '
+            f'font-family="{tokens["font_sans"]}" font-size="12" font-weight="600">{escape(rlbl)}</text>'
+        )
+        row = raw_vals[ri] if ri < len(raw_vals) else []
+        for ci, clbl in enumerate(col_labels):
+            v = row[ci] if ci < len(row) else None
+            if v is None:
+                continue
+            fv = float(v)
+            if not math.isfinite(fv):
+                continue
+            cx = px_left + ci * (cell_w + gap)
+            ccol = color_for(fv)
+            tcol = _best_ink_on_bg(ccol)
+            v_txt = _fmt_num(fv, unit, decimals=val_dec)
+            tip = escape(f"{rlbl} · {clbl}：{v_txt}")
+            parts.append(
+                f'<rect class="ed-mark cohort-cell" x="{cx:.1f}" y="{ry:.1f}" width="{cell_w:.1f}" height="{cell_h:.1f}" '
+                f'rx="4" fill="{ccol}" data-tip="{tip}" tabindex="0" />'
+            )
+            parts.append(
+                f'<text x="{cx + cell_w * 0.5:.1f}" y="{ry + cell_h * 0.5 + 4.0:.1f}" text-anchor="middle" '
+                f'fill="{tcol}" font-family="{tokens["font_num"]}" font-size="{cell_fs}" font-weight="700">{escape(v_txt)}</text>'
+            )
+
+    return "\n".join(defs), "\n".join(parts)
+
+
+def _draw_stacked_bar_100(
+    spec: dict[str, Any],
+    tokens: dict[str, Any],
+    width: int,
+    plot_top: float,
+    plot_h: float,
+    pad_x: float,
+) -> tuple[str, str]:
+    categories = [str(c) for c in (spec.get("categories") or [])]
+    raw_series = spec.get("series") or []
+    if not categories or not raw_series:
+        raise ValueError("stacked_bar_100 需要非空的 categories 与 series。")
+    orientation = str(spec.get("orientation") or "horizontal").strip().lower()
+
+    n_cat = len(categories)
+    series_list: list[dict[str, Any]] = []
+    for idx, s in enumerate(raw_series):
+        vals = [max(0.0, float(v)) for v in (s.get("values") or [])]
+        if len(vals) != n_cat:
+            raise ValueError(f"stacked_bar_100 系列 {s.get('name', idx)!r} 长度与 categories 不一致。")
+        col = str(s.get("color") or tokens["series"][idx % len(tokens["series"])])
+        series_list.append({"name": str(s.get("name") or f"系列 {idx + 1}"), "values": vals, "color": col})
+
+    # 自动归一化为 100%
+    totals = [
+        max(1e-9, sum(s["values"][ci] for s in series_list))
+        for ci in range(n_cat)
+    ]
+
+    parts: list[str] = []
+    leg_svg, leg_h = _render_wrapped_legend(
+        [(s["name"], s["color"]) for s in series_list],
+        pad_x,
+        plot_top + 14.0,
+        width - 2 * pad_x,
+        tokens,
+    )
+    parts.append(leg_svg)
+
+    if orientation == "vertical":
+        left_w = 46.0
+        px_left = pad_x + left_w
+        px_right = width - pad_x - 10.0
+        py_top = plot_top + leg_h + 12.0
+        py_bot = plot_top + plot_h - 36.0
+        area_h = max(80.0, py_bot - py_top)
+
+        for pct in (0, 25, 50, 75, 100):
+            ty = py_bot - (pct / 100.0) * area_h
+            parts.append(
+                f'<line x1="{px_left:.1f}" y1="{ty:.1f}" x2="{px_right:.1f}" y2="{ty:.1f}" '
+                f'stroke="{tokens["axis"] if pct == 0 else tokens["grid"]}" stroke-width="{1.2 if pct == 0 else 0.9}" />'
+            )
+            parts.append(
+                f'<text x="{px_left - 8.0:.1f}" y="{ty + 4.0:.1f}" text-anchor="end" fill="{tokens["ink_muted"]}" '
+                f'font-family="{tokens["font_num"]}" font-size="11">{pct}%</text>'
+            )
+
+        slot_w = (px_right - px_left) / n_cat
+        bar_w = min(64.0, slot_w * 0.58)
+        for ci, cat in enumerate(categories):
+            cx = px_left + (ci + 0.5) * slot_w
+            bx = cx - bar_w * 0.5
+            acc_y = py_bot
+            for s in series_list:
+                pct = (s["values"][ci] / totals[ci]) * 100.0
+                sh = (pct / 100.0) * area_h
+                sy = acc_y - sh
+                pct_txt = f"{pct:.0f}%" if pct >= 9.5 or abs(pct - round(pct)) < 0.05 else f"{pct:.1f}%"
+                tip = escape(f"{cat} · {s['name']}：{pct_txt}（原始值 {_fmt_num(s['values'][ci])}）")
+                parts.append(
+                    f'<rect class="ed-mark stacked-seg" x="{bx:.1f}" y="{sy:.2f}" width="{bar_w:.1f}" height="{max(0.8, sh):.2f}" '
+                    f'fill="{s["color"]}" stroke="{tokens["bg"]}" stroke-width="1" data-tip="{tip}" tabindex="0" />'
+                )
+                if sh >= 22.0 and bar_w >= 38.0:
+                    tcol = _best_ink_on_bg(s["color"])
+                    parts.append(
+                        f'<text x="{cx:.1f}" y="{sy + sh * 0.5 + 4.0:.1f}" text-anchor="middle" fill="{tcol}" '
+                        f'font-family="{tokens["font_num"]}" font-size="11.5" font-weight="700">{escape(pct_txt)}</text>'
+                    )
+                acc_y = sy
+            parts.append(
+                f'<text x="{cx:.1f}" y="{py_bot + 20.0:.1f}" text-anchor="middle" fill="{tokens["ink"]}" '
+                f'font-family="{tokens["font_sans"]}" font-size="12" font-weight="600">{escape(cat)}</text>'
+            )
+        return "", "\n".join(parts)
+
+    # 默认水平 100% 堆叠条形图（采用最大余数法保证每行整数百分比严格加总 100%，窄段外引不静默丢失）
+    def _largest_remainder_pcts(raw_pcts: list[float]) -> list[int]:
+        floors = [int(math.floor(p)) for p in raw_pcts]
+        rem = 100 - sum(floors)
+        order = sorted(range(len(raw_pcts)), key=lambda idx: raw_pcts[idx] - floors[idx], reverse=True)
+        for idx in order[: max(0, rem)]:
+            floors[idx] += 1
+        return floors
+
+    left_w = max(84.0, min(width * 0.30, max(_estimate_text_width(c, 13.0) for c in categories) + 18.0))
+    px_left = pad_x + left_w
+    px_right = width - pad_x - 14.0
+    py_top = plot_top + leg_h + 14.0
+    py_bot = plot_top + plot_h - 28.0
+    track_w = max(80.0, px_right - px_left)
+
+    for pct in (0, 25, 50, 75, 100):
+        tx = px_left + (pct / 100.0) * track_w
+        parts.append(
+            f'<line x1="{tx:.1f}" y1="{py_top:.1f}" x2="{tx:.1f}" y2="{py_bot:.1f}" '
+            f'stroke="{tokens["axis"] if pct == 0 else tokens["grid"]}" stroke-width="{1.2 if pct == 0 else 0.9}" />'
+        )
+        parts.append(
+            f'<text x="{tx:.1f}" y="{py_bot + 18.0:.1f}" text-anchor="middle" fill="{tokens["ink_muted"]}" '
+            f'font-family="{tokens["font_num"]}" font-size="11">{pct}%</text>'
+        )
+
+    row_h = (py_bot - py_top) / max(1, n_cat)
+    bar_h = min(28.0, max(16.0, row_h * 0.52))
+    for ci, cat in enumerate(categories):
+        cy = py_top + (ci + 0.5) * row_h + 2.0
+        by = cy - bar_h * 0.5
+        parts.append(
+            f'<text x="{px_left - 12.0:.1f}" y="{cy + 4.5:.1f}" text-anchor="end" fill="{tokens["ink"]}" '
+            f'font-family="{tokens["font_sans"]}" font-size="13" font-weight="600">{escape(cat)}</text>'
+        )
+        raw_pcts = [(s["values"][ci] / totals[ci]) * 100.0 for s in series_list]
+        int_pcts = _largest_remainder_pcts(raw_pcts)
+        cur_x = px_left
+        for si, s in enumerate(series_list):
+            pct = raw_pcts[si]
+            sw = (pct / 100.0) * track_w
+            pct_txt = f"{int_pcts[si]}%"
+            tip = escape(f"{cat} · {s['name']}：{pct:.1f}%（原始值 {_fmt_num(s['values'][ci])}）")
+            parts.append(
+                f'<rect class="ed-mark stacked-seg" x="{cur_x:.2f}" y="{by:.1f}" width="{max(0.8, sw):.2f}" height="{bar_h:.1f}" '
+                f'fill="{s["color"]}" stroke="{tokens["bg"]}" stroke-width="1.2" data-tip="{tip}" tabindex="0" />'
+            )
+            lbl_w = _estimate_text_width(pct_txt, 11.5)
+            if sw >= lbl_w + 10.0:
+                tcol = _best_ink_on_bg(s["color"])
+                parts.append(
+                    f'<text x="{cur_x + sw * 0.5:.1f}" y="{cy + 4.2:.1f}" text-anchor="middle" fill="{tcol}" '
+                    f'font-family="{tokens["font_num"]}" font-size="11.5" font-weight="700">{escape(pct_txt)}</text>'
+                )
+            elif pct >= 2.0:
+                # 窄段采用柱上方清爽短引线标注，杜绝数据静默消失
+                mx = cur_x + sw * 0.5
+                tx_clamped = max(px_left + lbl_w * 0.5, min(px_right - lbl_w * 0.5, mx))
+                parts.append(
+                    f'<line x1="{mx:.1f}" y1="{by - 1.0:.1f}" x2="{mx:.1f}" y2="{by - 5.5:.1f}" '
+                    f'stroke="{tokens["ink_sec"]}" stroke-width="1" />'
+                )
+                parts.append(
+                    f'<text x="{tx_clamped:.1f}" y="{by - 7.5:.1f}" text-anchor="middle" fill="{tokens["ink_sec"]}" '
+                    f'font-family="{tokens["font_num"]}" font-size="10.5" font-weight="700">{escape(pct_txt)}</text>'
+                )
+            cur_x += sw
+
+    return "", "\n".join(parts)
+
+
 def _default_plot_height(chart_type: str, spec: dict[str, Any]) -> int:
     if chart_type in ("bar_ranked", "lollipop"):
         n = len(spec.get("labels") or [])
@@ -1722,6 +2818,27 @@ def _default_plot_height(chart_type: str, spec: dict[str, Any]) -> int:
         cols = int(spec.get("cols") or (2 if len(cards) <= 4 else 3))
         rows = max(1, math.ceil(len(cards) / max(1, cols)))
         return rows * 168 + max(0, rows - 1) * 16 + 20
+    if chart_type == "small_multiples":
+        series = spec.get("series") or []
+        cols = int(spec.get("cols") or (2 if len(series) <= 4 else 3))
+        rows = max(1, math.ceil(len(series) / max(1, cols)))
+        return rows * 170 + max(0, rows - 1) * 14 + 20
+    if chart_type == "marimekko":
+        return 390
+    if chart_type == "fan_forecast":
+        return 360
+    if chart_type == "bullet_target":
+        n = len(spec.get("items") or [])
+        return max(260, min(620, n * 58 + 72))
+    if chart_type == "cohort_heatmap":
+        n = len(spec.get("rows") or [])
+        return max(260, min(620, n * 42 + 96))
+    if chart_type == "stacked_bar_100":
+        orientation = str(spec.get("orientation") or "horizontal").strip().lower()
+        if orientation == "vertical":
+            return 370
+        n = len(spec.get("categories") or [])
+        return max(260, min(620, n * 46 + 88))
     return 360
 
 
@@ -1765,6 +2882,12 @@ def render_editorial_svg(
         "bump": _draw_bump,
         "slope_story": _draw_slope_story,
         "kpi_sparkgrid": _draw_kpi_sparkgrid,
+        "small_multiples": _draw_small_multiples,
+        "marimekko": _draw_marimekko,
+        "fan_forecast": _draw_fan_forecast,
+        "bullet_target": _draw_bullet_target,
+        "cohort_heatmap": _draw_cohort_heatmap,
+        "stacked_bar_100": _draw_stacked_bar_100,
     }
     defs_svg, body_svg = draw_map[chart_type](spec, tokens, w, plot_top, plot_h, pad_x)
     footer_svg = _finalize_footer(footer_tpl, tokens, w, h, pad_x, footer_h)
@@ -2047,7 +3170,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_list = sub.add_parser("list", help="列出全部 8 类图型、4 套视觉风格与 10 套 OKLCH 色板")
+    p_list = sub.add_parser("list", help="列出全部 14 类图型、4 套视觉风格与 10 套 OKLCH 色板")
     p_list.add_argument("--json", action="store_true", help="以 JSON 格式输出目录")
 
     p_render = sub.add_parser("render", help="按 JSON 规范渲染出版级图表并导出四件套")

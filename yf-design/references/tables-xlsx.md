@@ -1,4 +1,4 @@
-# 专业 Excel（XLSX）表格、三线表与原始数据一键智能成图规范（v5.3.0）
+# 专业 Excel（XLSX）表格、三线表与原始数据一键智能成图规范（v5.4.0）
 
 ## 一、专业 Excel（XLSX）与三线表（`scripts/table_builder.py`）
 
@@ -12,6 +12,7 @@
 
 - **零手写 JSON 一键智能出图**：`inspect` 自动以 `utf-8-sig`/`utf-8`/`gb18030`/`gbk` 安全读取 `.csv`/`.tsv`/`.xlsx`（多 Sheet 支持），识别 `time`/`category`/`group`/`survival_time`+`survival_event`/`waterfall_kind`/`numeric` 列语义与单位（`%`、`亿元` 等），输出 Top-3 图型推荐；`render` 根据数据结构自动路由至商业数据新闻引擎（`viz_editorial.py`：`story_line`/`bar_ranked`/`waterfall`/`dumbbell_delta`/`slope_story`）或顶刊科研引擎（`figure_chart.py` + `stats_engine.py`：`raincloud`/`box` 自动算 p 值标星号、`kaplan_meier` 生存曲线+风险表、`scatter` 回归），零 WPS/Excel 廉价感。
 - **存量 Word `.docx` 原生 `<c:chart>` 无损高清替换（`upgrade-docx`）**：自动解析旧文档内嵌 OOXML `word/charts/chart*.xml`（及关联 `word/embeddings/*.xlsx`）或使用 `--data-map 1=a.csv` 外部数据源，以 FT/Economist/McKinsey 商业 SVG 引擎重绘为 3x（300 DPI）无白边高清图原位替换，100% 保留原有标题、正文、表格与样式，严格禁止覆盖原稿（强制指定新 `--out`），可选 `--assets-dir` 同步留存高清 PNG 与可编辑矢量 SVG。
+- **存量 Excel `.xlsx` 原生丑图无损升级（`upgrade-xlsx`）**：解析 `.xlsx` 原生 `xl/charts/chart*.xml` 并自动还原 `<c:f>` 单元格公式范围真值，以 FT/Economist/McKinsey 引擎 3x 重绘高清图并输出无损新 `.xlsx`（`--mode sheet` 新建「出版级图表」汇总页或 `--mode inplace` 原位替换，默认剥离旧丑原生图并 100% 保留全部源工作表数值与公式，严禁覆盖原稿）。
 
 ## 常用命令
 
@@ -23,4 +24,5 @@ python -X utf8 "<技能目录>/scripts/table_builder.py" xlsx-to-booktabs dist/m
 python -X utf8 "<技能目录>/scripts/data_to_chart.py" inspect sales.xlsx --json
 python -X utf8 "<技能目录>/scripts/data_to_chart.py" render sales.xlsx --out dist/fig_sales --style ft --json
 python -X utf8 "<技能目录>/scripts/data_to_chart.py" upgrade-docx old_report.docx --out dist/new_report.docx --style economist --assets-dir dist/charts --json
+python -X utf8 "<技能目录>/scripts/data_to_chart.py" upgrade-xlsx old_book.xlsx --out dist/new_book.xlsx --style economist --mode sheet --assets-dir dist/xlsx_charts --json
 ```

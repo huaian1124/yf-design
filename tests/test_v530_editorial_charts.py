@@ -277,7 +277,7 @@ class V530EditorialChartsTests(unittest.TestCase):
             check=True,
         )
         cat = json.loads(list_proc.stdout)
-        self.assertEqual(len(cat["chart_types"]), 8)
+        self.assertGreaterEqual(len(cat["chart_types"]), 8)
         self.assertEqual(len(cat["styles"]), 4)
 
         spec_path = self.root / "cli_spec.json"

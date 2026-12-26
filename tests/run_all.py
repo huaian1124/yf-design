@@ -1,4 +1,4 @@
-"""yf-design v5.3.0 全量并发与按依赖路由测试调度器。"""
+"""yf-design v5.4.0 全量并发与按依赖路由测试调度器。"""
 from __future__ import annotations
 
 import argparse
@@ -125,6 +125,8 @@ def main(argv: list[str] | None = None) -> int:
         "test_v520_image_cards_cutout.py": {"playwright", "psd_tools", "cv2", "pymupdf"},
         "test_v530_editorial_charts.py": {"playwright", "pymupdf"},
         "test_v530_data_to_chart.py": {"playwright", "docx", "openpyxl", "matplotlib", "scipy"},
+        "test_v540_editorial_storyboard.py": {"playwright", "pymupdf"},
+        "test_v540_pgfplots_xlsx_upgrade.py": {"playwright", "openpyxl", "pymupdf"},
     }
     split_targets = {
         "test_poster.py": [
@@ -149,7 +151,7 @@ def main(argv: list[str] | None = None) -> int:
             jobs.append((path.stem, [chosen, "-X", "utf8", "-B", "-m", "unittest", f"tests.{path.stem}"]))
 
     heavy_priority = {
-        "test_v460_brand_guidelines": 0, "test_v500_flagship_integration": 0, "test_v510_ui_kit": 1, "test_v520_image_cards_cutout": 1, "test_v530_data_to_chart": 1, "test_v530_editorial_charts": 1, "test_v480_bundle_and_polish": 1, "test_v470_clinical_omics": 1, "test_v450_academic_poster": 2, "test_v440_university_presets": 3,
+        "test_v460_brand_guidelines": 0, "test_v500_flagship_integration": 0, "test_v510_ui_kit": 1, "test_v520_image_cards_cutout": 1, "test_v530_data_to_chart": 1, "test_v530_editorial_charts": 1, "test_v540_editorial_storyboard": 1, "test_v540_pgfplots_xlsx_upgrade": 1, "test_v480_bundle_and_polish": 1, "test_v470_clinical_omics": 1, "test_v450_academic_poster": 2, "test_v440_university_presets": 3,
         "test_v440_thesis_fixer": 3, "test_v420_longtable_showcase": 4, "test_v430_diagram_composer": 5, "test_v430_advanced_figures": 6,
         "test_v420_thesis_audit": 5, "test_v420_figure_composer": 6,
         "test_v410_thesis_gbt7714": 3, "test_v410_poster_studio": 4, "test_v400_cli_showcase_hardening": 5,
