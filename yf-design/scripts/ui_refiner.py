@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import argparse
+import html
 import json
 from pathlib import Path
 import re
+import shutil
 import sys
 from typing import Any
 
@@ -75,7 +77,7 @@ def _norm_hex(raw: str) -> str:
     return s
 
 
-def _map_hex_to_token(hex6: str, prop: str) -> str | None:
+def _map_hex_to_token(hex6: str, prop: str, *, is_heading: bool = False) -> str | None:
     p = prop.strip().lower()
     is_bg = p in {"background", "background-color"}
     is_border = "border" in p or "outline" in p
@@ -105,9 +107,11 @@ def _map_hex_to_token(hex6: str, prop: str) -> str | None:
         if is_color:
             if hex6 in _INK_HEXES:
                 return "var(--yf-fg)"
-            if hex6 in _SEC_HEXES:
+            if is_heading and (hex6 in _MUTED_HEXES or hex6 in _BORDER_HEXES or hex6 in _LIGHT_BG_HEXES):
+                return "var(--yf-fg)"
+            if hex6 in _SEC_HEXES or hex6 in _BORDER_HEXES or hex6 in _LIGHT_BG_HEXES:
                 return "var(--yf-fg-sec)"
-            if hex6 in _MUTED_HEXES or hex6 in _BORDER_HEXES or hex6 in _LIGHT_BG_HEXES:
+            if hex6 in _MUTED_HEXES:
                 return "var(--yf-fg-muted)"
             if hex6 in _ACCENT_HEXES:
                 return "var(--yf-accent)"
@@ -150,9 +154,11 @@ def _map_hex_to_token(hex6: str, prop: str) -> str | None:
             if lum <= 0.15:
                 return "var(--yf-surface-alt)"
         elif is_color:
+            if is_heading:
+                return "var(--yf-fg)"
             if lum <= 0.12:
                 return "var(--yf-fg)"
-            if lum <= 0.35:
+            if lum <= 0.35 or lum >= 0.65:
                 return "var(--yf-fg-sec)"
             return "var(--yf-fg-muted)"
         elif is_border:
@@ -161,9 +167,37 @@ def _map_hex_to_token(hex6: str, prop: str) -> str | None:
     return None
 
 
+_SKIP_DIR_NAMES: frozenset[str] = frozenset({
+    ".git",
+    "node_modules",
+    "__pycache__",
+    ".yf-design-runtime",
+})
+
+
+def _ensure_apca_bundle_vars(bundle: dict[str, Any]) -> tuple[dict[str, str], dict[str, str]]:
+    """对浅/深双模式核心文字与按钮文字施加 APCA-W3 感知对比度护栏（正文 |Lc|>=75，辅文/按钮 |Lc|>=60）。"""
+    lv = dict(bundle["light_vars"])
+    dv = dict(bundle["dark_vars"])
+
+    lv["--fg"] = palette.ensure_apca_contrast(lv["--fg"], lv["--bg"], dark_bg=False, min_lc=75.0, min_wcag=7.0)
+    lv["--fg-sec"] = palette.ensure_apca_contrast(lv["--fg-sec"], lv["--bg"], dark_bg=False, min_lc=60.0, min_wcag=4.85)
+    lv["--fg-muted"] = palette.ensure_apca_contrast(lv["--fg-muted"], lv["--bg"], dark_bg=False, min_lc=60.0, min_wcag=4.85)
+    lv["--accent-btn-fg"] = palette.ensure_apca_contrast(
+        lv["--accent-btn-fg"], lv["--accent-btn-bg"], dark_bg=True, min_lc=60.0, min_wcag=4.85
+    )
+
+    dv["--fg"] = palette.ensure_apca_contrast(dv["--fg"], dv["--bg"], dark_bg=True, min_lc=75.0, min_wcag=7.0)
+    dv["--fg-sec"] = palette.ensure_apca_contrast(dv["--fg-sec"], dv["--bg"], dark_bg=True, min_lc=60.0, min_wcag=4.85)
+    dv["--fg-muted"] = palette.ensure_apca_contrast(dv["--fg-muted"], dv["--bg"], dark_bg=True, min_lc=60.0, min_wcag=4.85)
+    dv["--accent-btn-fg"] = palette.ensure_apca_contrast(
+        dv["--accent-btn-fg"], dv["--accent-btn-bg"], dark_bg=False, min_lc=60.0, min_wcag=4.85
+    )
+    return lv, dv
+
+
 def _build_refiner_tokens_css(bundle: dict[str, Any], *, include_html_guards: bool) -> str:
-    lv = bundle["light_vars"]
-    dv = bundle["dark_vars"]
+    lv, dv = _ensure_apca_bundle_vars(bundle)
     fonts = bundle["fonts"]
 
     def _yf_vars(v: dict[str, str], indent: str = "  ") -> str:
@@ -286,6 +320,7 @@ def _build_refiner_tokens_css(bundle: dict[str, Any], *, include_html_guards: bo
             "  text-align: left;\n"
             "  border-bottom: 1px solid var(--yf-border);\n"
             "  color: var(--yf-fg);\n"
+            "  font-variant-numeric: tabular-nums;\n"
             "  word-break: keep-all;\n"
             "}\n"
             ".yf-table-wrap th {\n"
@@ -323,6 +358,7 @@ def _build_refiner_tokens_css(bundle: dict[str, Any], *, include_html_guards: bo
         "@media (prefers-reduced-motion: reduce) {\n"
         "  *, *::before, *::after {\n"
         "    animation-duration: 0.01ms !important;\n"
+        "    animation-iteration-count: 1 !important;\n"
         "    transition-duration: 0.01ms !important;\n"
         "    scroll-behavior: auto !important;\n"
         "  }\n"
@@ -331,16 +367,48 @@ def _build_refiner_tokens_css(bundle: dict[str, Any], *, include_html_guards: bo
     return css
 
 
+def _find_low_opacity_keyframes(css_text: str) -> set[str]:
+    """扫描 @keyframes 块，识别会令元素透明度跌破 0.9 的装饰性闪烁动画名称。"""
+    low_names: set[str] = set()
+    for m in re.finditer(r"@(?:-webkit-)?keyframes\s+([a-zA-Z0-9_-]+)\s*\{", css_text, re.IGNORECASE):
+        name = m.group(1).lower()
+        idx = m.end()
+        depth = 1
+        while idx < len(css_text) and depth > 0:
+            ch = css_text[idx]
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+            idx += 1
+        block = css_text[m.end():idx - 1]
+        for op_m in re.finditer(r"\bopacity\s*:\s*([0-9]*\.?[0-9]+)", block, re.IGNORECASE):
+            try:
+                if float(op_m.group(1)) < 0.9:
+                    low_names.add(name)
+                    break
+            except ValueError:
+                continue
+    return low_names
+
+
 def _transform_declarations(
     decl_text: str,
     *,
     selector: str,
     stats: dict[str, int],
+    low_opacity_keyframes: set[str] | None = None,
 ) -> str:
     sel_lower = selector.lower()
     is_root_body = bool(re.search(r"(?:^|[,\s>])(?:body|html)(?:$|[,\s.#:\[])", sel_lower))
     is_interactive = bool(re.search(r"(?:^|[,\s>])(?:button|a|\.btn|input|select)(?:$|[,\s.#:\[])", sel_lower))
+    is_heading = bool(re.search(
+        r"(?:^|[,\s>+~])(?:h[1-4]|(?:\.|#)(?:hero|banner|title|heading|headline)[\w-]*)(?:$|[,\s.#:\[])",
+        sel_lower,
+    ))
+    is_spinner = bool(re.search(r"(?:spinner|loader|loading-icon|spin-icon)", sel_lower))
     is_table_inner = "table-wrap" in sel_lower
+    low_kf = low_opacity_keyframes or set()
 
     # Split declarations by semicolon cleanly
     raw_parts = decl_text.split(";")
@@ -380,6 +448,17 @@ def _transform_declarations(
             prop = "outline-offset"
             val = "2px"
             stats["focus_restored"] += 1
+
+        # 3b. Neutralize decorative infinite / low-opacity flicker animations on non-spinner containers
+        if not is_spinner and prop_l in {"animation", "animation-name"}:
+            val_l = val.lower()
+            has_infinite = bool(re.search(r"\binfinite\b", val_l))
+            has_low_kf = any(re.search(rf"\b{re.escape(kf)}\b", val_l) for kf in low_kf)
+            has_flicker_name = bool(re.search(r"\b(?:pulse|glow|blink|flash|flicker)[a-z0-9_-]*\b", val_l))
+            if has_infinite or has_low_kf or has_flicker_name:
+                prop = "animation"
+                val = "none"
+                stats["flicker_animations_neutralized"] = stats.get("flicker_animations_neutralized", 0) + 1
 
         # 4. Enforce >= 16px on body/html, >= 14px on interactive controls, and >= 12px elsewhere
         if prop_l == "font-size":
@@ -424,7 +503,7 @@ def _transform_declarations(
         # 7. Map Tailwind banned & generic neutral hexes to OKLCH tokens
         def _repl_hex(m: re.Match[str]) -> str:
             h6 = _norm_hex(m.group(1))
-            tok = _map_hex_to_token(h6, prop_l)
+            tok = _map_hex_to_token(h6, prop_l, is_heading=is_heading)
             if tok is not None:
                 if h6 in _ALL_BANNED_HEXES:
                     stats["tailwind_hexes_replaced"] += 1
@@ -484,6 +563,10 @@ def _transform_declarations(
         cur_col = out_parts[seen_color_idx].lower()
         if "var(--yf-fg-muted)" in cur_col or "var(--yf-accent-btn-fg)" in cur_col:
             out_parts[seen_color_idx] = " color: var(--yf-fg)"
+    elif is_heading and seen_color_idx is not None:
+        cur_col = out_parts[seen_color_idx].lower()
+        if "var(--yf-fg-muted)" in cur_col:
+            out_parts[seen_color_idx] = " color: var(--yf-fg)"
 
     joined = ";".join(out_parts)
     if joined and not joined.endswith(";"):
@@ -514,12 +597,19 @@ def _transform_declarations(
 
 def _transform_css(css_text: str, stats: dict[str, int]) -> str:
     """对整段 CSS 按规则块执行确定性反 AI 味与无障碍重构。"""
+    low_opacity_kf = _find_low_opacity_keyframes(css_text)
+
     def _repl_block(m: re.Match[str]) -> str:
         selector = m.group(1)
         body = m.group(2)
         if "{" in body or "}" in body:
             return m.group(0)
-        new_body = _transform_declarations(body, selector=selector, stats=stats)
+        new_body = _transform_declarations(
+            body,
+            selector=selector,
+            stats=stats,
+            low_opacity_keyframes=low_opacity_kf,
+        )
         return f"{selector}{{{new_body}}}"
 
     return re.sub(r"([^{}@;]+)\{([^{}]*)\}", _repl_block, css_text)
@@ -595,6 +685,8 @@ def _summarize_changes(stats: dict[str, int], *, is_html: bool) -> list[str]:
         changes.append(f"恢复 {stats['focus_restored']} 处被移除的键盘焦点轮廓并注入高对比 :focus-visible")
     if stats["contrast_pairs_fixed"]:
         changes.append(f"修复 {stats['contrast_pairs_fixed']} 处静态低对比前景/背景组合")
+    if stats.get("flicker_animations_neutralized"):
+        changes.append(f"中和低对比循环闪烁动效（{stats['flicker_animations_neutralized']} 处）")
     if is_html and stats["tables_wrapped"]:
         changes.append(f"为 {stats['tables_wrapped']} 个裸 <table> 外包 .yf-table-wrap 防 320px 塌缩与水平溢出")
     if is_html and stats["emojis_stripped"]:
@@ -613,6 +705,7 @@ def refine_ui_file(
     compare_dir: Path | str | None = None,
     render_audit: bool = False,
     title: str = "网页自动改版诊断与前后对比报告",
+    font_style: str | None = None,
 ) -> dict[str, Any]:
     """对存量 AI 味 HTML 或 CSS 文件执行非破坏性自动改版与静态/渲染双层复检。"""
     src = Path(src_path).resolve()
@@ -637,7 +730,9 @@ def refine_ui_file(
         palette_name=palette_name,
         accent_hex=accent_hex,
         reference_image=ref_img_path,
+        font_style=font_style,
     )
+    lv, dv = _ensure_apca_bundle_vars(bundle)
 
     stats: dict[str, int] = {
         "tailwind_hexes_replaced": 0,
@@ -650,6 +745,7 @@ def refine_ui_file(
         "fixed_widths_fixed": 0,
         "focus_restored": 0,
         "contrast_pairs_fixed": 0,
+        "flicker_animations_neutralized": 0,
         "tables_wrapped": 0,
         "emojis_stripped": 0,
     }
@@ -741,6 +837,20 @@ def refine_ui_file(
     changes_applied = _summarize_changes(stats, is_html=is_html)
     ok = after_static["error_count"] == 0 and (after_render is None or after_render["error_count"] == 0)
 
+    light_lc = round(palette.apca_contrast(lv["--fg"], lv["--bg"]), 2)
+    dark_lc = round(palette.apca_contrast(dv["--fg"], dv["--bg"]), 2)
+    if after_render is not None:
+        ren_m = after_render.get("metrics") or {}
+        if ren_m.get("apca_light_lc") is not None:
+            light_lc = float(ren_m["apca_light_lc"])
+        if ren_m.get("apca_dark_lc") is not None:
+            dark_lc = float(ren_m["apca_dark_lc"])
+    apca_info = {
+        "light_lc": light_lc,
+        "dark_lc": dark_lc,
+        "ok": abs(light_lc) >= 60.0 and abs(dark_lc) >= 60.0,
+    }
+
     return {
         "ok": ok,
         "src": str(src),
@@ -753,7 +863,488 @@ def refine_ui_file(
         "changes_applied": changes_applied,
         "manual_review_items": manual_review_items,
         "compare": compare_res,
+        "apca": apca_info,
+        "stats": dict(stats),
     }
+
+
+def _render_batch_refine_report_html(
+    *,
+    title: str,
+    bundle: dict[str, Any],
+    summary: dict[str, Any],
+    file_results: list[dict[str, Any]],
+    copied_assets: list[str],
+    run_render_audit: bool,
+) -> str:
+    """生成零 CDN、浅/深双模式、320px 零溢出且严格通过 ui_audit 0E/0W 的多页面改版汇总报告。"""
+    tokens_css = _build_refiner_tokens_css(bundle, include_html_guards=True)
+    esc_title = html.escape(title)
+    esc_palette = html.escape(str(bundle["source"]))
+
+    rows_html: list[str] = []
+    for item in file_results:
+        rel_esc = html.escape(item["rel_path"])
+        kind_esc = html.escape(item["kind"].upper())
+        st_before = f"{item['before_static_errors']}E / {item['before_static_warnings']}W"
+        st_after = f"{item['after_static_errors']}E / {item['after_static_warnings']}W"
+        if run_render_audit and item["kind"] == "html":
+            ren_cell = (
+                f"{item['before_render_errors']}E/{item['before_render_warnings']}W"
+                f" → {item['after_render_errors']}E/{item['after_render_warnings']}W"
+            )
+        else:
+            ren_cell = "-"
+        apca = item["apca"]
+        apca_cell = f"{apca['light_lc']:+.1f} / {apca['dark_lc']:+.1f}"
+        status_cls = "badge-pass" if item["ok"] and apca["ok"] else "badge-fail"
+        status_txt = "通过" if item["ok"] and apca["ok"] else "待核查"
+        rows_html.append(
+            "<tr>"
+            f'<td data-label="相对路径"><code>{rel_esc}</code></td>'
+            f'<td data-label="类型">{kind_esc}</td>'
+            f'<td data-label="改版前静态" class="num">{st_before}</td>'
+            f'<td data-label="改版后静态" class="num">{st_after}</td>'
+            f'<td data-label="渲染审计" class="num">{ren_cell}</td>'
+            f'<td data-label="清 Tailwind 色" class="num num-right">{item["tailwind_hexes_replaced"]}</td>'
+            f'<td data-label="APCA Lc（浅 / 深）" class="num">{apca_cell}</td>'
+            f'<td data-label="状态"><span class="badge {status_cls}">{status_txt}</span></td>'
+            "</tr>"
+        )
+
+    rows_joined = "\n          ".join(rows_html) if rows_html else (
+        "<tr><td colspan=\"8\">源目录中未发现可改版的 .html / .htm / .css 文件。</td></tr>"
+    )
+
+    manual_items: list[str] = []
+    for item in file_results:
+        for note in item.get("manual_review_items") or []:
+            manual_items.append(f"<li><code>{html.escape(item['rel_path'])}</code>：{html.escape(note)}</li>")
+    manual_section = ""
+    if manual_items:
+        manual_section = (
+            "<section class=\"panel\" aria-labelledby=\"manual-heading\">\n"
+            "      <h2 id=\"manual-heading\">待人工确认占位内容</h2>\n"
+            "      <ul class=\"note-list\">\n"
+            f"        {''.join(manual_items)}\n"
+            "      </ul>\n"
+            "    </section>"
+        )
+
+    return f"""<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{esc_title}</title>
+  <style id="yf-refiner-tokens">
+{tokens_css}
+  </style>
+  <style>
+    .report-shell {{
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 28px 20px 56px;
+    }}
+    .report-header {{
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 16px;
+      padding-bottom: 20px;
+      border-bottom: 1px solid var(--yf-border);
+    }}
+    .report-header h1 {{
+      margin: 0 0 8px;
+      font-size: clamp(1.5rem, 2.5vw, 2.1rem);
+    }}
+    .report-sub {{
+      margin: 0;
+      color: var(--yf-fg-sec);
+      font-size: 0.95rem;
+    }}
+    .kpi-grid {{
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));
+      gap: 14px;
+      margin: 24px 0;
+    }}
+    .kpi-card {{
+      background: var(--yf-surface);
+      border: 1px solid var(--yf-border);
+      border-radius: 12px;
+      padding: 16px 18px;
+    }}
+    .kpi-label {{
+      margin: 0 0 6px;
+      font-size: 0.875rem;
+      color: var(--yf-fg-sec);
+    }}
+    .kpi-value {{
+      margin: 0;
+      font-size: 1.5rem;
+      font-weight: 700;
+      color: var(--yf-fg);
+    }}
+    .panel {{
+      background: var(--yf-surface);
+      border: 1px solid var(--yf-border);
+      border-radius: 12px;
+      padding: 20px;
+      margin-top: 20px;
+    }}
+    .panel h2 {{
+      margin: 0 0 12px;
+      font-size: 1.2rem;
+    }}
+    .badge {{
+      display: inline-block;
+      padding: 2px 10px;
+      border-radius: 999px;
+      font-size: 0.85rem;
+      font-weight: 600;
+      border: 1px solid transparent;
+    }}
+    .badge-pass {{
+      background: var(--yf-pass-bg);
+      color: var(--yf-pass-fg);
+      border-color: rgba(22, 128, 60, 0.25);
+    }}
+    .badge-warn {{
+      background: var(--yf-warn-bg);
+      color: var(--yf-warn-fg);
+      border-color: rgba(180, 96, 12, 0.28);
+    }}
+    .badge-fail {{
+      background: var(--yf-fail-bg);
+      color: var(--yf-fail-fg);
+      border-color: rgba(185, 28, 28, 0.28);
+    }}
+    :root[data-theme="dark"] .badge-pass {{
+      border-color: rgba(94, 188, 123, 0.45);
+    }}
+    :root[data-theme="dark"] .badge-warn {{
+      border-color: rgba(235, 179, 82, 0.45);
+    }}
+    :root[data-theme="dark"] .badge-fail {{
+      border-color: rgba(235, 112, 112, 0.45);
+    }}
+    @media (prefers-color-scheme: dark) {{
+      :root:not([data-theme="light"]) .badge-pass {{
+        border-color: rgba(94, 188, 123, 0.45);
+      }}
+      :root:not([data-theme="light"]) .badge-warn {{
+        border-color: rgba(235, 179, 82, 0.45);
+      }}
+      :root:not([data-theme="light"]) .badge-fail {{
+        border-color: rgba(235, 112, 112, 0.45);
+      }}
+    }}
+    .yf-table-wrap th,
+    .yf-table-wrap td,
+    .yf-table-wrap code {{
+      white-space: nowrap;
+      overflow-wrap: normal;
+      word-break: normal;
+      font-variant-numeric: tabular-nums;
+    }}
+    .yf-table-wrap th.num-right,
+    .yf-table-wrap td.num-right {{
+      text-align: right;
+    }}
+    .note-list {{
+      margin: 0;
+      padding-left: 1.25rem;
+      display: grid;
+      gap: 8px;
+    }}
+    @media (max-width: 640px) {{
+      .report-shell {{
+        padding: 20px 14px 44px;
+      }}
+      .panel {{
+        padding: 16px 14px;
+      }}
+      .yf-table-wrap {{
+        border: none;
+        background: transparent;
+        overflow-x: visible;
+      }}
+      .yf-table-wrap table {{
+        min-width: 0;
+        width: 100%;
+        display: block;
+      }}
+      .yf-table-wrap thead {{
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        padding: 0;
+        margin: -1px;
+        overflow: hidden;
+        clip: rect(0, 0, 0, 0);
+        white-space: nowrap;
+        border: 0;
+      }}
+      .yf-table-wrap tbody {{
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        width: 100%;
+        gap: 12px;
+      }}
+      .yf-table-wrap tbody tr {{
+        display: block;
+        min-width: 0;
+        max-width: 100%;
+        overflow: hidden;
+        background: var(--yf-surface-alt);
+        border: 1px solid var(--yf-border);
+        border-radius: 10px;
+        padding: 10px 12px;
+      }}
+      .yf-table-wrap tbody td {{
+        display: flex;
+        flex-wrap: wrap;
+        align-items: baseline;
+        justify-content: space-between;
+        gap: 4px 10px;
+        padding: 6px 0;
+        border-bottom: 1px solid var(--yf-border);
+        text-align: right;
+        min-width: 0;
+        max-width: 100%;
+        white-space: normal;
+        overflow-wrap: normal;
+        word-break: normal;
+      }}
+      .yf-table-wrap tbody td:last-child {{
+        border-bottom: none;
+        padding-bottom: 2px;
+      }}
+      .yf-table-wrap tbody td::before {{
+        content: attr(data-label);
+        font-size: 0.8125rem;
+        font-weight: 600;
+        color: var(--yf-fg-sec);
+        text-align: left;
+        flex: 0 1 auto;
+        white-space: normal;
+      }}
+      .yf-table-wrap tbody td code {{
+        max-width: 100%;
+        white-space: normal;
+        overflow-wrap: break-word;
+        word-break: break-word;
+        text-align: right;
+      }}
+      .yf-table-wrap tbody td[colspan] {{
+        display: block;
+        text-align: left;
+        white-space: normal;
+      }}
+      .yf-table-wrap tbody td[colspan]::before {{
+        content: none;
+      }}
+    }}
+  </style>
+</head>
+<body>
+  <main class="report-shell">
+    <header class="report-header">
+      <div>
+        <h1>{esc_title}</h1>
+        <p class="report-sub">统一 OKLCH 令牌来源：{esc_palette} · 共享样式表：<code>yf-tokens.css</code> · 复制静态资源：{len(copied_assets)} 项</p>
+      </div>
+      <button type="button" id="theme-toggle" aria-label="切换深浅显示模式">切换深浅模式</button>
+    </header>
+
+    <section class="kpi-grid" aria-label="核心改版汇总指标">
+      <article class="kpi-card">
+        <p class="kpi-label">已改版文件数</p>
+        <p class="kpi-value">{summary['files_refined']}</p>
+      </article>
+      <article class="kpi-card">
+        <p class="kpi-label">静态错误（前 → 后）</p>
+        <p class="kpi-value">{summary['before_static_errors']} → {summary['after_static_errors']}</p>
+      </article>
+      <article class="kpi-card">
+        <p class="kpi-label">静态预警（前 → 后）</p>
+        <p class="kpi-value">{summary['before_static_warnings']} → {summary['after_static_warnings']}</p>
+      </article>
+      <article class="kpi-card">
+        <p class="kpi-label">清除 Tailwind 脏色数</p>
+        <p class="kpi-value">{summary['tailwind_hexes_replaced']}</p>
+      </article>
+    </section>
+
+    <section class="panel" aria-labelledby="detail-heading">
+      <h2 id="detail-heading">逐文件改版与 APCA 感知对比度明细</h2>
+      <div class="yf-table-wrap" role="region" tabindex="0" aria-label="逐文件改版明细表">
+        <table>
+          <thead>
+            <tr>
+              <th>相对路径</th>
+              <th>类型</th>
+              <th>改版前静态</th>
+              <th>改版后静态</th>
+              <th>渲染审计</th>
+              <th class="num-right">清 Tailwind 色</th>
+              <th>APCA Lc（浅 / 深）</th>
+              <th>状态</th>
+            </tr>
+          </thead>
+          <tbody>
+          {rows_joined}
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    {manual_section}
+  </main>
+  <script>
+    (function () {{
+      var btn = document.getElementById('theme-toggle');
+      if (!btn) return;
+      btn.addEventListener('click', function () {{
+        var root = document.documentElement;
+        var cur = root.getAttribute('data-theme');
+        if (!cur) {{
+          var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+          root.setAttribute('data-theme', prefersDark ? 'light' : 'dark');
+        }} else {{
+          root.setAttribute('data-theme', cur === 'dark' ? 'light' : 'dark');
+        }}
+      }});
+    }})();
+  </script>
+</body>
+</html>
+"""
+
+
+def refine_ui_directory(
+    src_dir: Path | str,
+    out_dir: Path | str,
+    *,
+    palette_name: str = "warm-editorial",
+    accent_hex: str | None = None,
+    reference_image: Path | str | None = None,
+    font_style: str | None = None,
+    run_render_audit: bool = False,
+    title: str = "多页面项目 AI 味自动改版汇总报告",
+) -> dict[str, Any]:
+    """对整个前端目录执行非破坏性批量改版，输出共享 OKLCH 令牌、改版页面与零 CDN 汇总报告。"""
+    src_root = Path(src_dir).resolve()
+    out_root = Path(out_dir).resolve()
+    if not src_root.is_dir():
+        raise FileNotFoundError(f"源项目目录不存在：{src_root}")
+    if out_root == src_root or src_root in out_root.parents:
+        raise ValueError("输出目录不能与源目录相同或位于源目录内部，请指定独立的 --out-dir 以保护原项目。")
+
+    out_root.mkdir(parents=True, exist_ok=True)
+    ref_img_path = Path(reference_image) if reference_image is not None else None
+    bundle = ui_kit._resolve_dual_theme(
+        palette_name=palette_name,
+        accent_hex=accent_hex,
+        reference_image=ref_img_path,
+        font_style=font_style,
+    )
+
+    tokens_css_path = out_root / "yf-tokens.css"
+    tokens_css_path.write_text(
+        _build_refiner_tokens_css(bundle, include_html_guards=False),
+        encoding="utf-8",
+    )
+
+    file_results: list[dict[str, Any]] = []
+    copied_assets: list[str] = []
+
+    for child in sorted(src_root.rglob("*")):
+        if not child.is_file():
+            continue
+        rel = child.relative_to(src_root)
+        if any(part in _SKIP_DIR_NAMES for part in rel.parts):
+            continue
+        dst = out_root / rel
+        suffix = child.suffix.lower()
+        if suffix in {".html", ".htm", ".css"}:
+            res = refine_ui_file(
+                child,
+                dst,
+                palette_name=palette_name,
+                accent_hex=accent_hex,
+                reference_image=ref_img_path,
+                render_audit=run_render_audit,
+                font_style=font_style,
+            )
+            b_ren = res["before_render"]
+            a_ren = res["after_render"]
+            file_results.append({
+                "rel_path": rel.as_posix(),
+                "src": res["src"],
+                "out": res["out"],
+                "kind": "css" if suffix == ".css" else "html",
+                "ok": bool(res["ok"]),
+                "before_static_errors": int(res["before_static"]["error_count"]),
+                "before_static_warnings": int(res["before_static"]["warning_count"]),
+                "after_static_errors": int(res["after_static"]["error_count"]),
+                "after_static_warnings": int(res["after_static"]["warning_count"]),
+                "before_render_errors": int(b_ren["error_count"]) if b_ren is not None else None,
+                "before_render_warnings": int(b_ren["warning_count"]) if b_ren is not None else None,
+                "after_render_errors": int(a_ren["error_count"]) if a_ren is not None else None,
+                "after_render_warnings": int(a_ren["warning_count"]) if a_ren is not None else None,
+                "tailwind_hexes_replaced": int(res["stats"]["tailwind_hexes_replaced"]),
+                "apca": res["apca"],
+                "changes_applied": res["changes_applied"],
+                "manual_review_items": res["manual_review_items"],
+            })
+        else:
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(child, dst)
+            copied_assets.append(rel.as_posix())
+
+    summary = {
+        "files_refined": len(file_results),
+        "assets_copied": len(copied_assets),
+        "before_static_errors": sum(item["before_static_errors"] for item in file_results),
+        "after_static_errors": sum(item["after_static_errors"] for item in file_results),
+        "before_static_warnings": sum(item["before_static_warnings"] for item in file_results),
+        "after_static_warnings": sum(item["after_static_warnings"] for item in file_results),
+        "tailwind_hexes_replaced": sum(item["tailwind_hexes_replaced"] for item in file_results),
+        "apca_all_ok": all(item["apca"]["ok"] for item in file_results),
+    }
+
+    report_html_path = out_root / "batch_refine_report.html"
+    report_html_path.write_text(
+        _render_batch_refine_report_html(
+            title=title,
+            bundle=bundle,
+            summary=summary,
+            file_results=file_results,
+            copied_assets=copied_assets,
+            run_render_audit=run_render_audit,
+        ),
+        encoding="utf-8",
+    )
+
+    all_ok = all(item["ok"] for item in file_results) and summary["apca_all_ok"]
+    manifest: dict[str, Any] = {
+        "ok": all_ok,
+        "src_dir": str(src_root),
+        "out_dir": str(out_root),
+        "palette": bundle["source"],
+        "tokens_css": str(tokens_css_path),
+        "report_html": str(report_html_path),
+        "manifest_json": str(out_root / "batch_refine_manifest.json"),
+        "summary": summary,
+        "files": file_results,
+        "copied_assets": copied_assets,
+    }
+    manifest_json_path = out_root / "batch_refine_manifest.json"
+    manifest_json_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+    return manifest
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -773,6 +1364,17 @@ def main(argv: list[str] | None = None) -> int:
     p_fix.add_argument("--render-audit", action="store_true", help="对改版前后 HTML 执行 Playwright 浅/深真渲染复检")
     p_fix.add_argument("--title", default="网页自动改版诊断与前后对比报告", help="对比看板报告标题")
     p_fix.add_argument("--json", action="store_true", help="以 JSON 格式输出结果")
+
+    p_dir = sub.add_parser("fix-dir", help="对整个前端项目目录执行非破坏性批量自动改版与汇总报告生成")
+    p_dir.add_argument("src_dir", type=Path, help="源项目目录路径（只读不覆盖）")
+    p_dir.add_argument("--out-dir", type=Path, required=True, help="改版输出目录（严禁与源目录相同或位于其内部）")
+    p_dir.add_argument("--palette", default="warm-editorial", help="预设策展色板名（默认 warm-editorial）")
+    p_dir.add_argument("--accent", help="自定义品牌强调色 #RRGGBB")
+    p_dir.add_argument("--reference-image", type=Path, help="标杆参考图路径（自动抽色）")
+    p_dir.add_argument("--font-style", help="字体预设名（如 editorial-tech / poster-bold / literary / academic）")
+    p_dir.add_argument("--render-audit", action="store_true", help="对每个改版前后 HTML 执行 Playwright 浅/深真渲染复检")
+    p_dir.add_argument("--title", default="多页面项目 AI 味自动改版汇总报告", help="汇总报告标题")
+    p_dir.add_argument("--json", action="store_true", help="以 JSON 格式输出汇总清单")
 
     args = parser.parse_args(argv)
     if args.cmd == "fix":
@@ -794,6 +1396,26 @@ def main(argv: list[str] | None = None) -> int:
             print(f"[OK] ui-fix 完成：{res['out']} | 静态错误 {b_err} -> {a_err} | 改版项 {len(res['changes_applied'])} 项")
             if res["manual_review_items"]:
                 print(f"[INFO] 待人工确认占位文案：{len(res['manual_review_items'])} 项")
+        return 0 if res["ok"] else 1
+    if args.cmd == "fix-dir":
+        res = refine_ui_directory(
+            args.src_dir,
+            args.out_dir,
+            palette_name=args.palette,
+            accent_hex=args.accent,
+            reference_image=args.reference_image,
+            font_style=args.font_style,
+            run_render_audit=args.render_audit,
+            title=args.title,
+        )
+        if args.json:
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+        else:
+            s = res["summary"]
+            print(
+                f"[OK] ui-fix fix-dir 完成：{res['out_dir']} | 文件 {s['files_refined']} 个 | "
+                f"静态错误 {s['before_static_errors']} -> {s['after_static_errors']} | 汇总报告：{res['report_html']}"
+            )
         return 0 if res["ok"] else 1
     return 1
 

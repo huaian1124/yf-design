@@ -143,6 +143,114 @@ def check_wcag_contrast(fg_hex: str, bg_hex: str, *, large_text: bool = False) -
     }
 
 
+def apca_luminance(rgb: tuple[int, int, int]) -> float:
+    """按 APCA-W3 0.0.98G-4g 计算感知相对亮度 Ys（含黑位软钳制）。"""
+    r, g, b = (max(0.0, min(255.0, float(c))) / 255.0 for c in rgb)
+    y = 0.2126729 * (r ** 2.4) + 0.7151522 * (g ** 2.4) + 0.0721750 * (b ** 2.4)
+    if y < 0.022:
+        y = y + (0.022 - y) ** 1.414
+    return y
+
+
+def apca_contrast(text_hex: str, bg_hex: str) -> float:
+    """按 APCA-W3 0.0.98G-4g 返回带极性感知对比度 Lc（黑字白底 ≈ +106.0，白字黑底 ≈ -107.9）。"""
+    norm_bg = 0.56
+    norm_txt = 0.57
+    rev_txt = 0.62
+    rev_bg = 0.65
+    scale_bow = 1.14
+    scale_wob = 1.14
+    lo_bow_offset = 0.027
+    lo_wob_offset = 0.027
+    lo_clip = 0.1
+    delta_y_min = 0.0005
+
+    txt_y = apca_luminance(_parse_hex(text_hex))
+    bg_y = apca_luminance(_parse_hex(bg_hex))
+    if abs(bg_y - txt_y) < delta_y_min:
+        return 0.0
+
+    if bg_y > txt_y:
+        sapc = ((bg_y ** norm_bg) - (txt_y ** norm_txt)) * scale_bow
+        output = 0.0 if sapc < lo_clip else (sapc - lo_bow_offset)
+        return output * 100.0
+    sapc = ((bg_y ** rev_bg) - (txt_y ** rev_txt)) * scale_wob
+    output = 0.0 if sapc > -lo_clip else (sapc + lo_wob_offset)
+    return output * 100.0
+
+
+def check_apca_contrast(text_hex: str, bg_hex: str, *, min_lc: float = 60.0) -> dict[str, Any]:
+    """执行 WCAG 3.0 APCA-W3 0.0.98G-4g 感知对比度分级判定。"""
+    lc = apca_contrast(text_hex, bg_hex)
+    abs_lc = abs(lc)
+    if lc > 0:
+        polarity = "dark-on-light"
+    elif lc < 0:
+        polarity = "light-on-dark"
+    else:
+        polarity = "equal"
+    return {
+        "text": format_hex(text_hex),
+        "bg": format_hex(bg_hex),
+        "lc": round(lc, 2),
+        "abs_lc": round(abs_lc, 2),
+        "polarity": polarity,
+        "min_lc": float(min_lc),
+        "pass_large_45": abs_lc >= 45.0,
+        "pass_body_60": abs_lc >= 60.0,
+        "pass_fluent_75": abs_lc >= 75.0,
+        "ok": abs_lc >= float(min_lc),
+    }
+
+
+def ensure_apca_contrast(
+    fg_hex: str,
+    bg_hex: str,
+    *,
+    dark_bg: bool,
+    min_lc: float = 60.0,
+    min_wcag: float = 4.5,
+) -> str:
+    """沿 OKLCH 明度轴微调前景色，同时满足 APCA |Lc| >= min_lc、WCAG >= min_wcag 且零 Tailwind 原值。"""
+    bg_norm = format_hex(bg_hex)
+    bg_rgb = parse_hex(bg_norm)
+    cand = nudge_away_from_tailwind(format_hex(fg_hex))
+
+    def _ok(hex_val: str) -> bool:
+        return (
+            abs(apca_contrast(hex_val, bg_norm)) >= min_lc
+            and contrast_ratio(parse_hex(hex_val), bg_rgb) >= min_wcag
+        )
+
+    if _ok(cand):
+        return cand
+
+    L, C, h = hex_to_oklch(cand)
+    step = 0.025 if dark_bg else -0.025
+    for _ in range(44):
+        L = max(0.03, min(0.98, L + step))
+        trial = nudge_away_from_tailwind(oklch_to_hex(L, C, h))
+        if _ok(trial):
+            return trial
+        if (dark_bg and L >= 0.96) or (not dark_bg and L <= 0.05):
+            C *= 0.65
+
+    fallback = "#FAF8F5" if dark_bg else "#141210"
+    if _ok(fallback):
+        return fallback
+    alt = "#141210" if dark_bg else "#FAF8F5"
+    if _ok(alt):
+        return alt
+    # Mid-luminance background where max achievable |Lc| < min_lc: prioritize WCAG compliance first
+    fb_wcag = contrast_ratio(parse_hex(fallback), bg_rgb)
+    alt_wcag = contrast_ratio(parse_hex(alt), bg_rgb)
+    if (fb_wcag >= min_wcag) != (alt_wcag >= min_wcag):
+        return fallback if fb_wcag >= min_wcag else alt
+    if fb_wcag >= min_wcag and alt_wcag >= min_wcag:
+        return fallback if abs(apca_contrast(fallback, bg_norm)) >= abs(apca_contrast(alt, bg_norm)) else alt
+    return fallback if fb_wcag >= alt_wcag else alt
+
+
 def hex_to_oklch(hex_str: str) -> tuple[float, float, float]:
     """将 #RRGGBB 精确转换为 OKLCH (L∈[0,1], C>=0, h∈[0,360))。"""
     r, g, b = (c / 255.0 for c in _parse_hex(hex_str))
@@ -568,6 +676,11 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.contrast:
         res = check_wcag_contrast(args.contrast[0], args.contrast[1], large_text=args.large)
+        res["apca"] = check_apca_contrast(
+            args.contrast[0],
+            args.contrast[1],
+            min_lc=45.0 if args.large else 60.0,
+        )
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return 0 if res["pass"] else 1
 

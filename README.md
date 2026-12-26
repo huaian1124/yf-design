@@ -1,8 +1,8 @@
-# yf-design v5.8.0
+# yf-design v5.9.0
 
-统一视觉设计与学术文档出版旗舰 Agent Skill —— 通过零重依赖公共底座 **`scripts/_common.py`** + 共享 OKLCH/WCAG 双模式令牌内核 **`scripts/palette.py`** + 统一薄总入口 **`scripts/yf_design.py <子命令>`**（37 项子命令 + **存量 AI 味网页一键无损改版引擎 `ui-fix` + W3C DTCG/CSS/Tailwind v4 设计令牌、React/TSX 无障碍组件库、4 套反 AI 味 UI 骨架与网页改版对比看板 `ui-kit`** + **FT/Economist/McKinsey/Editorial 18 类零 CDN 商业 SVG 图谱 `editorial-chart` + 可二次拖拽编辑 `.drawio` 与 2.5D 神经网络架构图 `arch-diagram` + 一页纸高管多图数据简报 `storyboard` + 原生 LaTeX `PGFPlots` 真编译纯矢量出图 `pgfplots` + 科研 23 类配图含 UpSet 交集图 + 原始 CSV/Excel 智能一键成图与存量 Word/Excel `<c:chart>` 丑图高清替换 `from-data`** + **PyMatting 前景去色溢与物理阴影实景合成 `cutout` + 真 Photoshop `lsct` 图层组 PSD / 3mm 印刷出血裁切 + 商品实拍一键直出海报与商图直嵌社媒卡 `factory`/`cards`** + **12 套结构化品牌徽标（含 8 套黄金比例徽标）/全端图标包 `icon-pack`/商务 VI 物料包 `collateral`（3mm 出血双面名片 PDF/A4 信纸 DOCX+PDF/邮件签名/1280×640 头图）** + 声明式 **`yf-project.json/yaml` 11 阶段全栈交付编排器与跨资产 OKLCH DNA 审计 `bundle`** + **交互式滑块对比审阅看板 v2 `review`** + 16 项全景环境自检 **`doctor`** + 一键全链路旗舰演练 **`showcase`**），将四大模块全面整合于同一套零 Tailwind OKLCH 审美内核之下。
+统一视觉设计与学术文档出版旗舰 Agent Skill —— 通过零重依赖公共底座 **`scripts/_common.py`** + 共享 OKLCH / WCAG 2.1 / **APCA-W3 (`Lc`)** 双模式令牌内核 **`scripts/palette.py`** + 统一薄总入口 **`scripts/yf_design.py <子命令>`**（37 项子命令 + **存量 AI 味网页/多文件项目目录一键无损改版引擎 `ui-fix`/`fix-dir` + Style Dictionary 级多端令牌（DTCG/CSS/Tailwind v4/SCSS/Figma/SwiftUI/Android）、React/TSX + Vue 3 SFC 无障碍组件库、离线交互式 Design System 文档站 `docs` 与 4 套反 AI 味 UI 骨架 `ui-kit`** + **FT/Economist/McKinsey/Editorial 18 类零 CDN 商业 SVG 图谱 `editorial-chart` + 可二次拖拽编辑 `.drawio` 与 2.5D 神经网络架构图 `arch-diagram` + 一页纸高管多图数据简报 `storyboard` + 原生 LaTeX `PGFPlots` 真编译纯矢量出图 `pgfplots` + 科研 23 类配图含 UpSet 交集图 + 原始 CSV/Excel 智能一键成图与存量 Word/Excel `<c:chart>` 丑图高清替换 `from-data`** + **PyMatting 前景去色溢与物理阴影实景合成 `cutout` + 真 Photoshop `lsct` 图层组 PSD / 3mm 印刷出血裁切 + 商品实拍一键直出海报与商图直嵌社媒卡 `factory`/`cards`** + **12 套结构化品牌徽标（含 8 套黄金比例徽标）/全端图标包 `icon-pack`/商务 VI 物料包 `collateral`（3mm 出血双面名片 PDF/A4 信纸 DOCX+PDF/邮件签名/1280×640 头图）** + 声明式 **`yf-project.json/yaml` 11 阶段全栈交付编排器与跨资产 OKLCH DNA 审计 `bundle`** + **交互式滑块对比审阅看板 v2 `review`** + 16 项全景环境自检 **`doctor`** + 一键全链路旗舰演练 **`showcase`**），将四大模块全面整合于同一套零 Tailwind OKLCH 审美内核之下。
 
-## v5.8.0 统一总入口 `yf_design.py`（37 项子命令）
+## v5.9.0 统一总入口 `yf_design.py`（37 项子命令）
 
 ```powershell
 # 查看分组子命令目录（毫秒级启动，透明透传各脚本 -h/--help 与参数）
@@ -29,7 +29,7 @@
 | 能力域 | 核心脚本 | 主要交付物与门禁 |
 | --- | --- | --- |
 | **共享审美内核** | `scripts/palette.py`、`extract_palette.py`、`aesthetic_audit.py` | 7 套策展 + 3 套学术零 Tailwind OKLCH 色板、50–900 十阶色阶、深浅语义令牌、WCAG 不舍入对比度、参考图抽色、灰度对照图 |
-| **UI 设计系统 / React 组件库 / 存量自动改版 & 16 条门禁** | `scripts/ui_kit.py`、`ui_refiner.py`、`ui_audit.py` + `references/ui-aesthetic.md` | W3C DTCG/CSS/Tailwind v4 令牌、**8 个 WAI-ARIA APG 无障碍 React/TSX 组件库 + 离线预览页**、4 套反 AI 味 UI 骨架；**`ui-fix` 存量 AI 味网页无损自动改版（OKLCH 令牌替换/320px 表格防塌缩/双模式对比度修复 + `ui_compare.html` 前后对比）**；16 条静态 + 深浅双模式真渲染审计 |
+| **UI 设计系统 / React+Vue 3 / 多端令牌 / 目录批改 & APCA 门禁** | `scripts/ui_kit.py`、`ui_refiner.py`、`ui_audit.py` + `references/ui-aesthetic.md` | **WCAG 3.0 APCA (`Lc`) + WCAG 2.1 双对比度引擎**；**Style Dictionary 级多端令牌**（DTCG/CSS/Tailwind v4/SCSS/Figma/SwiftUI/Android）；**React/TSX + Vue 3 SFC 双框架 8 组件无障碍库**；**离线交互式 Design System 文档站（浅/深/高对比三态 + 6 端代码一键复制）**；**`ui-fix`/`fix-dir` 单页与多文件目录无损批改（APCA 护栏 + 动效降级自动注入 + 汇总报告）**；16 条静态 + 真渲染审计 |
 | **商业平面 / 商品直出 / 3mm 印前出血 / 分组 PSD & 学术展板** | `scripts/poster_factory.py`、`social_cards.py`、`poster_studio.py`、`academic_poster.py`、`poster.py`、`psd_export.py`、`image_to_psd.py` | 5 模板工厂 + **商品实拍一键直出闭环（`product-flow`）** + **社媒多页卡片与海报直嵌 14 类矢量商图**；**真 Photoshop `lsct` 分组文件夹 PSD** + **3mm 印刷出血/裁切线/套准标/色标条**；**离线 GrabCut + PyMatting 多尺度去色溢 + 物理双层阴影实景合成**；顶会 A0/A1 学术展板与 300 DPI Graphical Abstract |
 | **品牌徽标 / 全端图标 / 商务 VI 物料 / 11 阶段编排 / 滑块看板 v2** | `scripts/brand_kit.py`、`brand_guide.py`、`project_bundle.py`、`review_board.py`、`qr_svg.py`、`image_gen.py` | BM25 检索；**12 套结构化徽标（含 8 套黄金比例徽标）+ 全端图标包（多尺寸 `.ico`/Apple Touch/PWA `192/512/maskable`/`manifest.webmanifest`）**；**五变体矢量 Logo 套件 + 出版级 VI 规范书 + `collateral` 商务物料包（90×54mm 3mm 出血双面印刷名片 PDF/A4 信纸 DOCX+PDF/过 `ui_audit` 0E/0W 邮件签名/1280×640 头图）**；**11 阶段全栈编排器 + 跨资产 OKLCH DNA 审计**；**交互式前后对比滑块 + 6 大语义领域筛选离线审阅看板 v2** |
 | **商业 18 类 SVG 商图 / `.drawio`&2.5D 架构图 / 简报 / PGFPlots / 换图** | `scripts/viz_editorial.py`、`arch_diagram.py`、`viz_storyboard.py`、`figure_pgfplots.py`、`data_to_chart.py` | **FT / The Economist / McKinsey / Editorial 4 风格 × 18 类零 CDN 商业 SVG 图谱**（新增 `sparkline_table` 富视觉评分卡表、中国 34 省/全球 `hex_tile_map` 等面积六边形地图、Squarified `treemap`、核密度 `ridgeline` 山脊图）；**可二次拖拽编辑 `.drawio` 系统图 + `PlotNeuralNet` 2.5D 神经网络张量图（含 Tectonic TikZ 真编译）**；**A4 / 16:9 一页纸简报**；**纯矢量 LaTeX `PGFPlots`**；**原始 `.csv`/`.xlsx` 一键成图 & Word/Excel 丑图无损替换** |
@@ -53,5 +53,5 @@
 .yf-design-runtime\Scripts\python.exe -X utf8 tools\release.py --hygiene-only
 
 # 一键验收、打包、同步本机多端并发布 GitHub Release
-.yf-design-runtime\Scripts\python.exe -X utf8 tools\release.py --version 5.8.0 --sync --publish
+.yf-design-runtime\Scripts\python.exe -X utf8 tools\release.py --version 5.9.0 --sync --publish
 ```

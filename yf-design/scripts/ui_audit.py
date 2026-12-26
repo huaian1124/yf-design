@@ -15,6 +15,7 @@ if str(SCRIPT_DIR) not in sys.path:
 from palette import (
     AI_PURPLE_BLUE_HEXES,
     _parse_hex,
+    apca_contrast,
     check_wcag_contrast,
     contrast_ratio,
     detect_tailwind_hexes,
@@ -29,6 +30,7 @@ CLICHE_NAME_RE = re.compile(
 OUTLINE_NONE_RE = re.compile(r"outline\s*:\s*(none|0)\b", re.IGNORECASE)
 FOCUS_VISIBLE_RE = re.compile(r":focus-visible\b")
 REDUCED_MOTION_RE = re.compile(r"prefers-reduced-motion\b")
+KEYFRAMES_RE = re.compile(r"@(?:-webkit-)?keyframes\b", re.IGNORECASE)
 ANIMATION_RE = re.compile(r"\b(animation|transition)\s*:", re.IGNORECASE)
 COLOR_SCHEME_RE = re.compile(r"color-scheme\s*:", re.IGNORECASE)
 DARK_MEDIA_RE = re.compile(r"prefers-color-scheme\s*:\s*dark|data-theme\s*=\s*['\"]dark['\"]|\.dark\b", re.IGNORECASE)
@@ -231,6 +233,18 @@ def audit_file(path: Path) -> list[dict[str, Any]]:
             "retest": "用 Tab / Shift+Tab 走查所有交互控件，确认焦点清晰且无遮挡。",
         })
 
+    if KEYFRAMES_RE.search(text) and not REDUCED_MOTION_RE.search(text):
+        m = KEYFRAMES_RE.search(text)
+        findings.append({
+            "rule": "16",
+            "code": "R16-REDUCED-MOTION",
+            "severity": "warn",
+            "location": f"{rel}:{_line_of_offset(text, m.start()) if m else 1}",
+            "evidence": "定义了 @keyframes 动画但缺少 @media (prefers-reduced-motion: reduce) 动效降级规则",
+            "fix": "补充 @media (prefers-reduced-motion: reduce) 媒体查询，在减少动态效果模式下停用或缩短动画。",
+            "retest": "重新运行 ui_audit.py，确认 R16-REDUCED-MOTION 告警清零。",
+        })
+
     if ANIMATION_RE.search(text) and not REDUCED_MOTION_RE.search(text):
         m = ANIMATION_RE.search(text)
         findings.append({
@@ -373,6 +387,29 @@ def audit_rendered_html(
         bodyBg: bodyStyle.backgroundColor,
         bodyFg: bodyStyle.color
       };
+      const bodyEffBg = effBg(bodyEl);
+      const bodyFgRaw = parseRgba(bodyStyle.color);
+      const bodyEffFg = blend([bodyFgRaw[0], bodyFgRaw[1], bodyFgRaw[2], bodyFgRaw[3] * (parseFloat(bodyStyle.opacity) || 1)], bodyEffBg);
+      let bodySample = {
+        fg: [bodyEffFg[0], bodyEffFg[1], bodyEffFg[2]],
+        bg: [bodyEffBg[0], bodyEffBg[1], bodyEffBg[2]]
+      };
+      const isDefaultBody = bodyStyle.color === 'rgb(0, 0, 0)' && bodyStyle.backgroundColor === 'rgba(0, 0, 0, 0)';
+      if (isDefaultBody) {
+        for (const pEl of document.querySelectorAll('main p, article p, section p, body > p')) {
+          const pr = pEl.getBoundingClientRect();
+          if (pr.width <= 0 || pr.height <= 0) continue;
+          const ps = getComputedStyle(pEl);
+          if (ps.visibility === 'hidden' || parseFloat(ps.opacity) === 0) continue;
+          if (!(pEl.innerText || '').trim()) continue;
+          const pBg = effBg(pEl);
+          const pFgRaw = parseRgba(ps.color);
+          const pFg = blend([pFgRaw[0], pFgRaw[1], pFgRaw[2], pFgRaw[3] * (parseFloat(ps.opacity) || 1)], pBg);
+          bodySample = { fg: [pFg[0], pFg[1], pFg[2]], bg: [pBg[0], pBg[1], pBg[2]] };
+          break;
+        }
+      }
+      const bodySamples = [bodySample];
 
       const overflowX = document.documentElement.scrollWidth - document.documentElement.clientWidth;
       const contrastFails = [];
@@ -418,10 +455,24 @@ def audit_rendered_html(
           });
         }
       }
-      return { overflowX, contrastFails: contrastFails.slice(0, 12), smallTargets: smallTargets.slice(0, 12), rootColors };
+      return { overflowX, contrastFails: contrastFails.slice(0, 12), smallTargets: smallTargets.slice(0, 12), rootColors, bodySamples };
     }"""
 
-    metrics: dict[str, Any] = {}
+    def _rgb_to_hex(rgb: list[int] | tuple[int, int, int]) -> str:
+        return f"#{int(rgb[0]):02X}{int(rgb[1]):02X}{int(rgb[2]):02X}"
+
+    def _measure_body_apca(probe_res: dict[str, Any]) -> float:
+        samples = probe_res.get("bodySamples") or []
+        if not samples:
+            return 0.0
+        lcs = [apca_contrast(_rgb_to_hex(s["fg"]), _rgb_to_hex(s["bg"])) for s in samples]
+        worst = min(lcs, key=lambda v: abs(v))
+        return round(worst, 2)
+
+    raw_html_text = html_path.read_text(encoding="utf-8", errors="replace")
+    reduced_motion_guarded = (not bool(KEYFRAMES_RE.search(raw_html_text))) or bool(REDUCED_MOTION_RE.search(raw_html_text))
+
+    metrics: dict[str, Any] = {"reduced_motion_guarded": reduced_motion_guarded}
     viewports = (("desktop-1440", {"width": 1440, "height": 900}), ("narrow-320", {"width": 320, "height": 640}))
     with open_browser() as browser:
         # 1. 浅色模式主审计（保持现有行为与截图命名不变）
@@ -548,6 +599,31 @@ def audit_rendered_html(
                         "fix": "为深色模式提供独立 OKLCH 明度映射，确保普通文字 ≥4.5:1、大字/控件 ≥3:1。",
                         "retest": "重新运行 ui_audit.py --render 确认深浅双模式对比度达标。",
                     })
+
+    apca_light_lc = _measure_body_apca(metrics.get("desktop-1440", {}))
+    apca_dark_lc = _measure_body_apca(metrics.get("desktop-1440-dark", {})) if check_dark else None
+    dark_responded_flag = bool(metrics.get("dark_mode_responded", False)) if check_dark else False
+    light_apca_ok = abs(apca_light_lc) >= 60.0
+    dark_apca_ok = (abs(apca_dark_lc) >= 60.0) if (check_dark and dark_responded_flag and apca_dark_lc is not None) else True
+    apca_body_ok = light_apca_ok and dark_apca_ok
+    metrics["apca_light_lc"] = apca_light_lc
+    metrics["apca_dark_lc"] = apca_dark_lc
+    metrics["apca_body_ok"] = apca_body_ok
+    if not apca_body_ok:
+        detail_parts: list[str] = []
+        if not light_apca_ok:
+            detail_parts.append(f"浅色正文 APCA Lc={apca_light_lc:+.2f}（|Lc| < 60.0）")
+        if not dark_apca_ok and apca_dark_lc is not None:
+            detail_parts.append(f"深色正文 APCA Lc={apca_dark_lc:+.2f}（|Lc| < 60.0）")
+        findings.append({
+            "rule": "14",
+            "code": "R14-APCA-CONTRAST",
+            "severity": "warn",
+            "location": f"{html_path.name}@apca",
+            "evidence": "；".join(detail_parts),
+            "fix": "使用 palette.ensure_apca_contrast 拉大深浅模式正文与背景的 OKLCH 明度差，使 |Lc| ≥ 60.0（推荐正文 ≥ 75.0）。",
+            "retest": "重新运行 ui_audit.py --render 确认 apca_body_ok 为 True。",
+        })
 
     visual = aesthetic_audit.audit_targets(screenshots, out_sheet=capture_dir / "overview-aesthetic.png")
     errors = [f for f in findings if f["severity"] == "error"]
