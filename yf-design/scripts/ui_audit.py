@@ -194,8 +194,8 @@ def audit_rendered_html(
     check_dark: bool = True,
 ) -> dict[str, Any]:
     """Playwright 真渲染态审计：实测 1440px/320px 重排溢出、200% 字体放大、合成背景 WCAG 对比度、24×24 触控区、Tab 焦点、深色模式与灰度分层。"""
+    from _common import open_browser
     import aesthetic_audit
-    import poster
 
     findings: list[dict[str, Any]] = []
     screenshots: list[Path] = []
@@ -297,7 +297,7 @@ def audit_rendered_html(
 
     metrics: dict[str, Any] = {}
     viewports = (("desktop-1440", {"width": 1440, "height": 900}), ("narrow-320", {"width": 320, "height": 640}))
-    with poster.open_browser() as browser:
+    with open_browser() as browser:
         # 1. 浅色模式主审计（保持现有行为与截图命名不变）
         for vp_name, vp in viewports:
             page = browser.new_page(viewport=vp, offline=True, color_scheme="light")

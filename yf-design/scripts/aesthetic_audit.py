@@ -3,29 +3,33 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 from pathlib import Path
 from typing import Any
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
+from _common import find_system_font, has_cjk
+
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp"}
 
 
-def _load_label_font(size: int = 16):
-    """跨平台优先加载清晰无衬线 TrueType 字体，彻底避免默认位图字体模糊与缺字。"""
-    candidates = (
-        "C:/Windows/Fonts/segoeui.ttf",
-        "C:/Windows/Fonts/arial.ttf",
-        "/System/Library/Fonts/Helvetica.ttc",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-    )
-    for fp in candidates:
-        if Path(fp).is_file():
-            try:
-                return ImageFont.truetype(fp, size)
-            except OSError:
-                continue
+def _load_label_font(size: int = 16, *, cjk: bool = False):
+    """跨平台优先加载支持中英文的清晰 TrueType 字体，彻底避免默认位图字体模糊与缺字。"""
+    font_path = find_system_font(cjk=cjk)
+    if font_path is not None:
+        try:
+            return ImageFont.truetype(str(font_path), size)
+        except OSError:
+            pass
     return ImageFont.load_default()
+
+
+def _measure_text_width(draw: ImageDraw.ImageDraw, text: str, font: Any) -> float:
+    if hasattr(draw, "textlength"):
+        return float(draw.textlength(text, font=font))
+    box = draw.textbbox((0, 0), text, font=font)
+    return float(box[2] - box[0])
 
 
 def _percentiles_from_hist(hist: list[int], pcts: tuple[float, ...]) -> list[int]:
@@ -81,13 +85,19 @@ def render_compare_sheet(
     thumb_h: int = 540,
     items: list[dict[str, Any]] | None = None,
 ) -> Path:
-    """将每张海报按「左全彩 · 右黑白灰度」并排拼合，直观复核明度层次与视觉重心。"""
+    """将每张海报按「左全彩 · 右黑白灰度」并排拼合，双层顶栏彻底消除标题碰撞与右缘裁切。"""
     pad = 24
-    label_h = 36
-    font = _load_label_font(16)
+    label_h = 54
+    need_cjk = any(has_cjk(p.name) for p in images)
+    title_font = _load_label_font(16, cjk=need_cjk)
+    sub_font = _load_label_font(13, cjk=False)
+    measure_draw = ImageDraw.Draw(Image.new("RGB", (1, 1)))
+    gray_lbl_w = _measure_text_width(measure_draw, "GRAYSCALE", sub_font)
+
     span_map = {it["file"]: it["dynamic_span"] for it in (items or [])}
-    rows: list[tuple[Image.Image, Image.Image, str, str]] = []
+    rows: list[tuple[Image.Image, Image.Image, str]] = []
     max_row_w = 0
+    max_header_w = 0.0
     for p in images:
         with Image.open(p) as raw:
             rgb = raw.convert("RGB")
@@ -95,27 +105,29 @@ def render_compare_sheet(
             tw = max(120, round(rgb.width * scale))
             color_im = rgb.resize((tw, thumb_h), Image.Resampling.LANCZOS)
             gray_im = ImageOps.grayscale(color_im).convert("RGB")
-            left_lbl = f"COLOR  |  {p.name} ({rgb.width}x{rgb.height})"
             span_val = span_map.get(p.name)
-            right_lbl = (
-                f"GRAYSCALE  |  LUMINANCE SPAN {span_val} (P99-P01)"
-                if span_val is not None
-                else "GRAYSCALE  |  LUMINANCE HIERARCHY"
-            )
-            rows.append((color_im, gray_im, left_lbl, right_lbl))
+            if span_val is not None:
+                title_lbl = f"{p.name} ({rgb.width}x{rgb.height})  ·  SPAN {span_val} (P99-P01)"
+            else:
+                title_lbl = f"{p.name} ({rgb.width}x{rgb.height})  ·  LUMINANCE HIERARCHY"
+            rows.append((color_im, gray_im, title_lbl))
             max_row_w = max(max_row_w, tw * 2 + pad)
+            title_w = _measure_text_width(measure_draw, title_lbl, title_font)
+            sub_end_w = tw + pad + gray_lbl_w
+            max_header_w = max(max_header_w, title_w, sub_end_w)
 
-    canvas_w = max_row_w + pad * 2
+    canvas_w = max(max_row_w, int(math.ceil(max_header_w))) + pad * 2
     canvas_h = pad + len(rows) * (thumb_h + label_h + pad)
     sheet = Image.new("RGB", (canvas_w, canvas_h), (24, 22, 20))
     draw = ImageDraw.Draw(sheet)
     y = pad
-    for color_im, gray_im, left_lbl, right_lbl in rows:
+    for color_im, gray_im, title_lbl in rows:
         tw = color_im.width
         sheet.paste(color_im, (pad, y + label_h))
         sheet.paste(gray_im, (pad + tw + pad, y + label_h))
-        draw.text((pad, y + 7), left_lbl, fill=(244, 239, 230), font=font)
-        draw.text((pad + tw + pad, y + 7), right_lbl, fill=(210, 203, 191), font=font)
+        draw.text((pad, y + 4), title_lbl, fill=(244, 239, 230), font=title_font)
+        draw.text((pad, y + 29), "COLOR", fill=(210, 203, 191), font=sub_font)
+        draw.text((pad + tw + pad, y + 29), "GRAYSCALE", fill=(210, 203, 191), font=sub_font)
         y += thumb_h + label_h + pad
     out_path.parent.mkdir(parents=True, exist_ok=True)
     sheet.save(out_path, format="PNG", optimize=True)

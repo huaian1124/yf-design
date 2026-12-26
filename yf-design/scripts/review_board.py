@@ -18,9 +18,12 @@ if str(SCRIPT_DIR) not in sys.path:
 
 from palette import (
     _parse_hex,
+    build_mode_vars,
     build_poster_palette,
     build_semantic_tokens,
     contrast_ratio,
+    ensure_contrast,
+    ensure_contrast_all,
     hex_to_oklch,
     nudge_away_from_tailwind,
     oklch_to_hex,
@@ -74,45 +77,15 @@ def _probe_image_size(path: Path) -> tuple[int, int] | None:
     return None
 
 
-def _ensure_contrast_all(
-    fg_hex: str,
-    bg_hexes: tuple[str, ...],
-    *,
-    dark_bg: bool,
-    min_ratio: float = 4.85,
-) -> str:
-    """沿 OKLCH 亮度轴微调前景色，确保对所有目标背景均满足 WCAG 对比度且零 Tailwind 原值。"""
-    bgs = [_parse_hex(b) for b in bg_hexes]
-    cand = nudge_away_from_tailwind(fg_hex)
-    if min(contrast_ratio(_parse_hex(cand), bg) for bg in bgs) >= min_ratio:
-        return cand
-    L, C, h = hex_to_oklch(cand)
-    step = 0.03 if dark_bg else -0.03
-    for _ in range(34):
-        L = max(0.04, min(0.97, L + step))
-        trial = nudge_away_from_tailwind(oklch_to_hex(L, C, h))
-        if min(contrast_ratio(_parse_hex(trial), bg) for bg in bgs) >= min_ratio:
-            return trial
-        if (dark_bg and L >= 0.96) or (not dark_bg and L <= 0.05):
-            C *= 0.6
-    return "#F6F4EF" if dark_bg else "#171614"
+_ensure_contrast = ensure_contrast
+_ensure_contrast_all = ensure_contrast_all
+_build_mode_vars = build_mode_vars
 
 
-def _ensure_contrast(fg_hex: str, bg_hex: str, *, dark_bg: bool, min_ratio: float = 4.65) -> str:
-    """沿 OKLCH 亮度轴微调前景色，确保对目标背景满足 WCAG ≥4.65:1 且零 Tailwind 原值。"""
-    cand = nudge_away_from_tailwind(fg_hex)
-    if contrast_ratio(_parse_hex(cand), _parse_hex(bg_hex)) >= min_ratio:
-        return cand
-    L, C, h = hex_to_oklch(cand)
-    step = 0.03 if dark_bg else -0.03
-    for _ in range(30):
-        L = max(0.04, min(0.97, L + step))
-        trial = nudge_away_from_tailwind(oklch_to_hex(L, C, h))
-        if contrast_ratio(_parse_hex(trial), _parse_hex(bg_hex)) >= min_ratio:
-            return trial
-        if (dark_bg and L >= 0.96) or (not dark_bg and L <= 0.05):
-            C *= 0.6
-    return "#F6F4EF" if dark_bg else "#171614"
+def _format_display_name(raw: str) -> str:
+    """对卡片展示文件名进行 HTML 转义，并在 _、-、/、. 后插入 <wbr> 软断点，防止长文件名生硬断词。"""
+    escaped = html.escape(raw)
+    return re.sub(r"([_\-/.])", r"\1<wbr>", escaped)
 
 
 def _human_size(num_bytes: int) -> str:
@@ -233,60 +206,6 @@ def _scan_project(project_dir: Path, out_html: Path) -> dict[str, list[dict[str,
     return buckets
 
 
-def _build_mode_vars(mode_pal: dict[str, Any], *, is_dark: bool) -> dict[str, str]:
-    surf1 = nudge_away_from_tailwind(mode_pal["surfaces"]["surface_1"])
-    surf2 = nudge_away_from_tailwind(mode_pal["surfaces"]["surface_2"])
-    surf3 = nudge_away_from_tailwind(mode_pal["surfaces"]["surface_3"])
-    sem = mode_pal["semantic"]
-    all_surfs = (surf1, surf2, surf3)
-
-    fg = _ensure_contrast_all(sem["text_primary"], all_surfs, dark_bg=is_dark, min_ratio=7.0)
-    fg_sec = _ensure_contrast_all(sem["text_secondary"], all_surfs, dark_bg=is_dark, min_ratio=4.85)
-    fg_muted = _ensure_contrast_all(sem["text_muted"], all_surfs, dark_bg=is_dark, min_ratio=4.85)
-    accent_fg = _ensure_contrast_all(sem["accent_fg"], all_surfs, dark_bg=is_dark, min_ratio=4.85)
-    accent_btn_bg = nudge_away_from_tailwind(
-        mode_pal["accent_scale"]["700"] if not is_dark else mode_pal["accent_scale"]["400"]
-    )
-    accent_btn_fg = _ensure_contrast(
-        "#FAF8F5" if not is_dark else "#141210",
-        accent_btn_bg,
-        dark_bg=not is_dark,
-        min_ratio=4.8,
-    )
-    border_subtle = nudge_away_from_tailwind(sem["border_subtle"])
-    border_strong = nudge_away_from_tailwind(sem["border_strong"])
-    focus_ring = _ensure_contrast(sem["focus_ring"], surf1, dark_bg=is_dark, min_ratio=3.5)
-
-    pass_bg = nudge_away_from_tailwind(oklch_to_hex(0.24 if is_dark else 0.94, 0.035, 152.0))
-    pass_fg = _ensure_contrast(sem["success"], pass_bg, dark_bg=is_dark, min_ratio=4.8)
-    warn_bg = nudge_away_from_tailwind(oklch_to_hex(0.26 if is_dark else 0.94, 0.045, 76.0))
-    warn_fg = _ensure_contrast(sem["warning"], warn_bg, dark_bg=is_dark, min_ratio=4.8)
-    fail_bg = nudge_away_from_tailwind(oklch_to_hex(0.25 if is_dark else 0.94, 0.045, 25.0))
-    fail_fg = _ensure_contrast(sem["error"], fail_bg, dark_bg=is_dark, min_ratio=4.8)
-
-    return {
-        "--bg": surf1,
-        "--surface": surf2,
-        "--surface-alt": surf3,
-        "--fg": fg,
-        "--fg-sec": fg_sec,
-        "--fg-muted": fg_muted,
-        "--accent": accent_fg,
-        "--accent-btn-bg": accent_btn_bg,
-        "--accent-btn-fg": accent_btn_fg,
-        "--border": border_subtle,
-        "--border-strong": border_strong,
-        "--focus-ring": focus_ring,
-        "--pass-bg": pass_bg,
-        "--pass-fg": pass_fg,
-        "--warn-bg": warn_bg,
-        "--warn-fg": warn_fg,
-        "--fail-bg": fail_bg,
-        "--fail-fg": fail_fg,
-        "--shadow": mode_pal["shadow_soft"],
-    }
-
-
 def _css_var_lines(mapping: dict[str, str], indent: str = "  ") -> str:
     return "\n".join(f"{indent}{k}: {v};" for k, v in mapping.items())
 
@@ -340,6 +259,7 @@ def _thumb_checker_class(item: dict[str, Any]) -> str:
 
 def _render_visual_card(item: dict[str, Any], *, show_dir_tag: bool = False) -> str:
     esc_name = html.escape(item["name"])
+    display_name = _format_display_name(item["name"])
     esc_rel = html.escape(item["rel_path"])
     esc_href = html.escape(item["href"], quote=True)
     esc_ext = html.escape(item["ext"])
@@ -366,7 +286,7 @@ def _render_visual_card(item: dict[str, Any], *, show_dir_tag: bool = False) -> 
         '<article class="card visual-card" data-category="visuals">'
         f"{preview}"
         '<div class="card-body">'
-        f'<div class="card-head"><h3 class="card-title">{esc_name}</h3><span class="ext-pill">{esc_ext}</span></div>'
+        f'<div class="card-head"><h3 class="card-title">{display_name}</h3><span class="ext-pill">{esc_ext}</span></div>'
         f"{dir_badge_html}"
         f'<p class="card-path">{esc_rel}</p>'
         f'<div class="card-foot"><span class="meta-text">{esc_meta}</span>'
@@ -376,7 +296,7 @@ def _render_visual_card(item: dict[str, Any], *, show_dir_tag: bool = False) -> 
 
 
 def _render_doc_card(item: dict[str, Any], *, show_dir_tag: bool = False) -> str:
-    esc_name = html.escape(item["name"])
+    display_name = _format_display_name(item["name"])
     esc_rel = html.escape(item["rel_path"])
     esc_href = html.escape(item["href"], quote=True)
     esc_ext = html.escape(item["ext"])
@@ -385,7 +305,7 @@ def _render_doc_card(item: dict[str, Any], *, show_dir_tag: bool = False) -> str
     dir_badge_html = f'<span class="dir-pill">{html.escape(dir_tag)}</span>' if dir_tag else ""
     return (
         '<article class="card item-card" data-category="documents">'
-        f'<div class="card-head"><h3 class="card-title">{esc_name}</h3><span class="ext-pill">{esc_ext}</span></div>'
+        f'<div class="card-head"><h3 class="card-title">{display_name}</h3><span class="ext-pill">{esc_ext}</span></div>'
         f"{dir_badge_html}"
         f'<p class="card-path">{esc_rel}</p>'
         f'<div class="card-foot"><span class="meta-text">{esc_meta}</span>'
@@ -395,7 +315,7 @@ def _render_doc_card(item: dict[str, Any], *, show_dir_tag: bool = False) -> str
 
 
 def _render_page_card(item: dict[str, Any], *, show_dir_tag: bool = False) -> str:
-    esc_name = html.escape(item["name"])
+    display_name = _format_display_name(item["name"])
     esc_rel = html.escape(item["rel_path"])
     esc_href = html.escape(item["href"], quote=True)
     esc_meta = html.escape(f"{item['size_human']} · {item['mtime']}")
@@ -403,7 +323,7 @@ def _render_page_card(item: dict[str, Any], *, show_dir_tag: bool = False) -> st
     dir_badge_html = f'<span class="dir-pill">{html.escape(dir_tag)}</span>' if dir_tag else ""
     return (
         '<article class="card item-card" data-category="pages">'
-        f'<div class="card-head"><h3 class="card-title">{esc_name}</h3><span class="ext-pill">HTML</span></div>'
+        f'<div class="card-head"><h3 class="card-title">{display_name}</h3><span class="ext-pill">HTML</span></div>'
         f"{dir_badge_html}"
         f'<p class="card-path">{esc_rel}</p>'
         f'<div class="card-foot"><span class="meta-text">{esc_meta}</span>'
@@ -413,7 +333,7 @@ def _render_page_card(item: dict[str, Any], *, show_dir_tag: bool = False) -> st
 
 
 def _render_report_card(item: dict[str, Any], *, show_dir_tag: bool = False) -> str:
-    esc_name = html.escape(item["name"])
+    display_name = _format_display_name(item["name"])
     esc_rel = html.escape(item["rel_path"])
     esc_href = html.escape(item["href"], quote=True)
     esc_meta = html.escape(f"{item['size_human']} · {item['mtime']}")
@@ -427,7 +347,7 @@ def _render_report_card(item: dict[str, Any], *, show_dir_tag: bool = False) -> 
     esc_summary = html.escape(str(item.get("summary") or ""))
     return (
         '<article class="card item-card" data-category="reports">'
-        f'<div class="card-head"><h3 class="card-title">{esc_name}</h3>{badge_html}</div>'
+        f'<div class="card-head"><h3 class="card-title">{display_name}</h3>{badge_html}</div>'
         f"{dir_badge_html}"
         f'<p class="card-path">{esc_rel}</p>'
         f'<p class="report-summary">{esc_summary}</p>'

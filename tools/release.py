@@ -91,16 +91,28 @@ def audit_skill_hygiene() -> dict:
                     seen_missing.add(key)
                     missing_scripts.append({"source": rel_src, "script": f"scripts/{script_name}"})
 
+    script_version: str | None = None
+    for ver_file in (PKG_DIR / "scripts" / "_common.py", PKG_DIR / "scripts" / "yf_design.py"):
+        if ver_file.is_file():
+            m_ver = re.search(r'^VERSION\s*=\s*"([^"]+)"', ver_file.read_text(encoding="utf-8"), re.MULTILINE)
+            if m_ver:
+                script_version = m_ver.group(1)
+                break
+    version_mismatch = script_version is None or script_version != ver
+
     est_total_tokens = skill_est_tokens + sum(r["est_tokens"] for r in ref_stats)
     ok = (
         skill_lines <= SKILL_MD_LINE_LIMIT
         and all(r["lines"] <= REFERENCE_LINE_LIMIT for r in ref_stats)
         and not broken_links
         and not missing_scripts
+        and not version_mismatch
     )
     return {
         "ok": ok,
         "version": ver,
+        "script_version": script_version,
+        "version_mismatch": version_mismatch,
         "skill_md_lines": skill_lines,
         "skill_md_limit": SKILL_MD_LINE_LIMIT,
         "skill_md_chars": skill_chars,

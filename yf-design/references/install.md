@@ -1,4 +1,4 @@
-# 初始化与运行环境（v3.5.0）
+# 初始化与运行环境（v5.0.0）
 
 纯标准库即可运行：OKLCH 策展色板（`palette.py`）、UI 静态审美审计（`ui_audit.py`）、品牌知识库检索（`brand_kit.py`）、离线 HTML 海报编译（`poster.py --formats html`）、LaTeX 生成与静态校验（`latex_builder.py generate/lint`）与三线表导出（`table_builder.py booktabs`）。
 
@@ -7,7 +7,7 @@
 | 模式（`--mode`） | 安装内容 | 适用能力 |
 | --- | --- | --- |
 | `poster` | `playwright` + Chromium + `psd-tools` | 海报 2K PNG/JPG/PDF/分层 PSD、出版级 PDF 渲染 |
-| `office` | `python-docx`、`openpyxl`、`PyMuPDF`、`reportlab`、`matplotlib`、`Pillow` | 论文 DOCX、XLSX 动态公式表格、PDF 拆合转图、300/600 DPI 科研配图、参考图抽色与灰度审计 |
+| `office` | `python-docx`、`openpyxl`、`PyMuPDF`、`reportlab`、`matplotlib`、`numpy`、`scipy`、`networkx`、`Pillow` | 论文 DOCX、XLSX 动态公式表格、PDF 拆合与真罗马页码重印、22 类全科科研图与统计检验、Sugiyama 分层架构图、参考图抽色与灰度审计 |
 | `psd` | `psd-tools`、`opencv-python-headless` | 已有蒙版的位图转分层 PSD |
 | `cutout` | `psd-tools`、`opencv-python-headless`、`rembg[cpu]` + BiRefNet 模型 | PNG/JPG 自动抠主体转分层 PSD |
 | `latex` | 单文件 `tectonic` 二进制（写入 `.yf-design-runtime/bin/`） | 轻量本地 LaTeX 真编译 PDF（无需安装完整 TeX Live） |
@@ -22,7 +22,7 @@ python -X utf8 "<技能目录>/scripts/setup_runtime.py" . --mode office
 python -X utf8 "<技能目录>/scripts/setup_runtime.py" . --mode poster
 python -X utf8 "<技能目录>/scripts/setup_runtime.py" . --mode latex
 
-# 一键只读环境与能力就绪自检（零副作用、不触发安装、仅返回密钥布尔配置状态）
+# 一键只读环境与能力就绪自检（返回版本号、16 项能力矩阵、TECTONIC_CACHE_DIR 缓存态与密钥布尔状态）
 python -X utf8 "<技能目录>/scripts/setup_runtime.py" . --doctor --json
 
 # 核查海报与浏览器渲染环境

@@ -18,6 +18,8 @@ import urllib.request
 import venv
 import zipfile
 
+from _common import VERSION, configure_utf8_stdio
+
 
 PSD_PACKAGE = "psd-tools>=1.27,<2"
 BROWSER_PACKAGE = "playwright>=1.50,<2"
@@ -30,6 +32,9 @@ OFFICE_PACKAGES = (
     "reportlab>=4.0,<5",
     "matplotlib>=3.8,<4",
     "Pillow>=10.0,<13",
+    "numpy>=1.26,<3",
+    "scipy>=1.11,<2",
+    "networkx>=3.0,<4",
 )
 AI_PACKAGES = ("google-genai>=1.0,<2", "Pillow>=10.0,<13")
 
@@ -128,6 +133,9 @@ DOCTOR_PACKAGES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("reportlab", ("reportlab",)),
     ("Pillow", ("PIL",)),
     ("google-genai", ("google.genai",)),
+    ("numpy", ("numpy",)),
+    ("scipy", ("scipy",)),
+    ("networkx", ("networkx",)),
 )
 
 
@@ -181,22 +189,37 @@ def run_doctor(project: Path | None = None) -> dict[str, Any]:
         Path(r"C:\Program Files\LibreOffice\program\soffice.exe"),
         Path(r"C:\Program Files (x86)\LibreOffice\program\soffice.exe"),
     ]
-    tectonic_candidates = [
+    tectonic_candidates: list[Path] = []
+    env_tectonic = (os.environ.get("TECTONIC_BIN") or "").strip()
+    if env_tectonic:
+        tectonic_candidates.append(Path(env_tectonic))
+    tectonic_candidates.extend([
         runtime_bin / ("tectonic.exe" if sys.platform == "win32" else "tectonic"),
         runtime_bin / "tectonic.exe",
         runtime_bin / "tectonic",
         Path(r"D:\Tectonic\tectonic.exe"),
-    ]
+        Path(r"C:\Tectonic\tectonic.exe"),
+    ])
     binaries_raw = {
         "pandoc": _find_binary([], ("pandoc",)),
         "soffice": _find_binary(soffice_candidates, ("soffice", "libreoffice")),
         "tectonic": _find_binary(tectonic_candidates, ("tectonic",)),
         "xelatex": _find_binary([], ("xelatex",)),
     }
-    binaries = {
+    binaries: dict[str, dict[str, Any]] = {
         name: {"available": path is not None, "path": path}
         for name, path in binaries_raw.items()
     }
+    env_cache = (os.environ.get("TECTONIC_CACHE_DIR") or "").strip()
+    fallback_cache = Path(r"D:\Tectonic\cache")
+    if env_cache:
+        tectonic_cache_dir: str | None = env_cache
+    elif fallback_cache.is_dir():
+        tectonic_cache_dir = str(fallback_cache)
+    else:
+        tectonic_cache_dir = None
+    binaries["tectonic"]["cache_dir"] = tectonic_cache_dir
+    binaries["tectonic"]["cache_ready"] = bool(tectonic_cache_dir and Path(tectonic_cache_dir).is_dir())
 
     env_info = {
         "GEMINI_API_KEY_configured": bool(
@@ -216,10 +239,18 @@ def run_doctor(project: Path | None = None) -> dict[str, Any]:
         "ui_render_audit": pkg_ok("playwright") and pkg_ok("Pillow"),
         "cutout_psd": pkg_ok("psd-tools") and pkg_ok("opencv-python-headless") and pkg_ok("rembg"),
         "ai_api": pkg_ok("google-genai") and env_info["GEMINI_API_KEY_configured"],
+        "stats_engine": pkg_ok("scipy") and pkg_ok("numpy"),
+        "diagram_layout": pkg_ok("networkx") and pkg_ok("matplotlib") and pkg_ok("numpy"),
+        "figure_composer": pkg_ok("matplotlib") and pkg_ok("PyMuPDF") and pkg_ok("Pillow") and pkg_ok("numpy"),
+        "academic_poster": pkg_ok("playwright") and pkg_ok("PyMuPDF") and pkg_ok("Pillow"),
+        "brand_guide": pkg_ok("playwright") and pkg_ok("PyMuPDF"),
+        "thesis_audit_fix": pkg_ok("python-docx") and pkg_ok("PyMuPDF"),
+        "project_bundle": pkg_ok("playwright") and pkg_ok("python-docx") and pkg_ok("PyMuPDF") and pkg_ok("matplotlib"),
     }
 
     return {
         "ok": python_info["ok"],
+        "version": VERSION,
         "project": str(proj),
         "python": python_info,
         "packages": packages,
@@ -230,11 +261,7 @@ def run_doctor(project: Path | None = None) -> dict[str, Any]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    if hasattr(sys.stdout, "reconfigure"):
-        try:
-            sys.stdout.reconfigure(encoding="utf-8")
-        except Exception:
-            pass
+    configure_utf8_stdio()
 
     parser = argparse.ArgumentParser(description="在项目内准备 yf-design 海报、PSD、抠图、Office/PDF、科研配图与 LaTeX 运行环境。")
     parser.add_argument("project", type=Path, nargs="?", default=Path.cwd(), help="项目目录")
@@ -256,6 +283,7 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(report, ensure_ascii=False, indent=2))
         else:
             py = report["python"]
+            print(f"yf-design v{report['version']}")
             print(f"Python：{py['version']} ({'OK' if py['ok'] else 'LOW'}) - {py['executable']}")
             ready = [k for k, v in report["capabilities"].items() if v]
             missing = [k for k, v in report["capabilities"].items() if not v]

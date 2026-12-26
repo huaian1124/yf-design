@@ -18,6 +18,7 @@ from urllib.parse import unquote, urlsplit
 SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
+from _common import configure_utf8_stdio, open_browser
 from palette import (
     AI_PURPLE_BLUE_HEXES,
     CURATED_PALETTES,
@@ -267,30 +268,6 @@ def build_html(
         prepare_html(source, palette_name=palette_name, theme_path=theme_path, font_style=font_style),
         size,
     )
-
-
-@contextmanager
-def open_browser():
-    from playwright.sync_api import Error, sync_playwright
-
-    with sync_playwright() as playwright:
-        errors = []
-        browser = None
-        for channel in (None, "chrome", "msedge"):
-            try:
-                # 透明图层和整张预览统一用灰度抗锯齿，避免叠合后字边出现彩边。
-                browser = playwright.chromium.launch(channel=channel, args=["--disable-lcd-text"])
-                break
-            except Error as exc:
-                errors.append(str(exc).split("\n", 1)[0])
-        if browser is None:
-            raise RuntimeError(f"Chromium 未能启动：{' / '.join(errors)}")
-        try:
-            yield browser
-        except Error as exc:
-            raise RuntimeError(str(exc)) from exc
-        finally:
-            browser.close()
 
 
 class CanvasError(ValueError):
@@ -632,8 +609,8 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--full-psd-capture", action="store_true", help="以完整画布逐层截图，用于疑难 PSD 对照")
     parser.add_argument("--doctor", action="store_true", help="测试当前环境能否实际启动 Chromium")
     args = parser.parse_args(argv)
-    if args.json and hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(encoding="utf-8")
+    if args.json:
+        configure_utf8_stdio()
     if args.doctor:
         with open_browser() as browser:
             status = {"ok": True, "python": sys.version.split()[0], "chromium": browser.version}

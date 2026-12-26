@@ -81,8 +81,9 @@ def detect_tailwind_hexes(hex_values: list[str] | set[str]) -> list[str]:
     return sorted(hits)
 
 
-def _parse_hex(raw: str, fallback: str = "B84A27") -> tuple[int, int, int]:
-    s = (raw or "").strip().lstrip("#")
+def parse_hex(value: str, fallback: str = "B84A27") -> tuple[int, int, int]:
+    """将 #RGB/#RRGGBB 解析为 (r, g, b) 整数三元组，非法值回退至 fallback。"""
+    s = (value or "").strip().lstrip("#")
     if len(s) == 3:
         s = "".join(c * 2 for c in s)
     if len(s) != 6:
@@ -92,6 +93,17 @@ def _parse_hex(raw: str, fallback: str = "B84A27") -> tuple[int, int, int]:
     except ValueError:
         fb = fallback.lstrip("#")
         return int(fb[0:2], 16), int(fb[2:4], 16), int(fb[4:6], 16)
+
+
+def _parse_hex(raw: str, fallback: str = "B84A27") -> tuple[int, int, int]:
+    return parse_hex(raw, fallback=fallback)
+
+
+def format_hex(raw: str, *, hash_prefix: bool = True) -> str:
+    """将颜色值规范化为大写 #RRGGBB 或 RRGGBB。"""
+    r, g, b = parse_hex(raw)
+    hex6 = f"{r:02X}{g:02X}{b:02X}"
+    return f"#{hex6}" if hash_prefix else hex6
 
 
 def _srgb_to_lin(v: float) -> float:
@@ -452,6 +464,96 @@ def build_base_css_tokens(theme: dict[str, Any] | None = None) -> str:
         ".r-concentric-inner{border-radius:var(--r-inner);}"
     )
     return f":root{{{''.join(lines)}}}{utility_css}"
+
+
+def ensure_contrast_all(
+    fg_hex: str,
+    bg_hexes: tuple[str, ...],
+    *,
+    dark_bg: bool,
+    min_ratio: float = 4.85,
+) -> str:
+    """沿 OKLCH 亮度轴微调前景色，确保对所有目标背景均满足 WCAG 对比度且零 Tailwind 原值。"""
+    bgs = [parse_hex(b) for b in bg_hexes]
+    cand = nudge_away_from_tailwind(fg_hex)
+    if not bgs or min(contrast_ratio(parse_hex(cand), bg) for bg in bgs) >= min_ratio:
+        return cand
+    L, C, h = hex_to_oklch(cand)
+    step = 0.03 if dark_bg else -0.03
+    for _ in range(34):
+        L = max(0.04, min(0.97, L + step))
+        trial = nudge_away_from_tailwind(oklch_to_hex(L, C, h))
+        if min(contrast_ratio(parse_hex(trial), bg) for bg in bgs) >= min_ratio:
+            return trial
+        if (dark_bg and L >= 0.96) or (not dark_bg and L <= 0.05):
+            C *= 0.6
+    return "#F6F4EF" if dark_bg else "#171614"
+
+
+def ensure_contrast(fg_hex: str, bg_hex: str, *, dark_bg: bool, min_ratio: float = 4.65) -> str:
+    """沿 OKLCH 亮度轴微调前景色，确保对目标背景满足 WCAG 对比度且零 Tailwind 原值。"""
+    return ensure_contrast_all(fg_hex, (bg_hex,), dark_bg=dark_bg, min_ratio=min_ratio)
+
+
+def build_mode_vars(mode_pal: dict[str, Any], *, is_dark: bool) -> dict[str, str]:
+    """生成浅色/深色双模式安全 CSS 变量全集，覆盖所有离线审查台/工作台/指南页面所需令牌。"""
+    surf1 = nudge_away_from_tailwind(mode_pal["surfaces"]["surface_1"])
+    surf2 = nudge_away_from_tailwind(mode_pal["surfaces"]["surface_2"])
+    surf3 = nudge_away_from_tailwind(mode_pal["surfaces"]["surface_3"])
+    sem = mode_pal["semantic"]
+    all_surfs = (surf1, surf2, surf3)
+
+    fg = ensure_contrast_all(sem["text_primary"], all_surfs, dark_bg=is_dark, min_ratio=7.0)
+    fg_sec = ensure_contrast_all(sem["text_secondary"], all_surfs, dark_bg=is_dark, min_ratio=4.85)
+    fg_muted = ensure_contrast_all(sem["text_muted"], all_surfs, dark_bg=is_dark, min_ratio=4.85)
+    accent_fg = ensure_contrast_all(sem["accent_fg"], all_surfs, dark_bg=is_dark, min_ratio=4.85)
+    accent_btn_bg = nudge_away_from_tailwind(
+        mode_pal["accent_scale"]["700"] if not is_dark else mode_pal["accent_scale"]["400"]
+    )
+    accent_btn_fg = ensure_contrast(
+        "#FAF8F5" if not is_dark else "#141210",
+        accent_btn_bg,
+        dark_bg=not is_dark,
+        min_ratio=4.85,
+    )
+    border_subtle = nudge_away_from_tailwind(sem["border_subtle"])
+    border_strong = nudge_away_from_tailwind(sem["border_strong"])
+    focus_ring = ensure_contrast(sem["focus_ring"], surf1, dark_bg=is_dark, min_ratio=3.5)
+
+    pass_bg = nudge_away_from_tailwind(oklch_to_hex(0.24 if is_dark else 0.94, 0.035, 152.0))
+    pass_fg = ensure_contrast(sem["success"], pass_bg, dark_bg=is_dark, min_ratio=4.85)
+    warn_bg = nudge_away_from_tailwind(oklch_to_hex(0.26 if is_dark else 0.94, 0.045, 76.0))
+    warn_fg = ensure_contrast(sem["warning"], warn_bg, dark_bg=is_dark, min_ratio=4.85)
+    fail_bg = nudge_away_from_tailwind(oklch_to_hex(0.25 if is_dark else 0.94, 0.045, 25.0))
+    fail_fg = ensure_contrast(sem["error"], fail_bg, dark_bg=is_dark, min_ratio=4.85)
+    info_bg = nudge_away_from_tailwind(oklch_to_hex(0.25 if is_dark else 0.94, 0.030, 232.0))
+    info_fg = ensure_contrast(sem["accent_fg"], info_bg, dark_bg=is_dark, min_ratio=4.85)
+
+    return {
+        "--bg": surf1,
+        "--surface": surf2,
+        "--surface-alt": surf3,
+        "--fg": fg,
+        "--fg-sec": fg_sec,
+        "--fg-muted": fg_muted,
+        "--accent": accent_fg,
+        "--accent-btn-bg": accent_btn_bg,
+        "--accent-btn-fg": accent_btn_fg,
+        "--border": border_subtle,
+        "--border-strong": border_strong,
+        "--dot-border": "rgba(255, 255, 255, 0.18)" if is_dark else border_strong,
+        "--canvas-border": "rgba(255, 255, 255, 0.18)" if is_dark else border_subtle,
+        "--focus-ring": focus_ring,
+        "--pass-bg": pass_bg,
+        "--pass-fg": pass_fg,
+        "--warn-bg": warn_bg,
+        "--warn-fg": warn_fg,
+        "--fail-bg": fail_bg,
+        "--fail-fg": fail_fg,
+        "--info-bg": info_bg,
+        "--info-fg": info_fg,
+        "--shadow": mode_pal["shadow_soft"],
+    }
 
 
 def main(argv: list[str] | None = None) -> int:

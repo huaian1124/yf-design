@@ -272,7 +272,8 @@ class V420FigureComposerTests(unittest.TestCase):
                 # 面板 a 位于左半幅下方区域，检查存在高亮度像素（白色比例尺/文字）
                 w_px, h_px = arr.size
                 roi = arr.crop((int(w_px * 0.20), int(h_px * 0.65), int(w_px * 0.50), int(h_px * 0.96)))
-                bright_pixels = sum(1 for r_v, g_v, b_v in roi.getdata() if r_v > 235 and g_v > 235 and b_v > 235)
+                pixels = getattr(roi, "get_flattened_data", roi.getdata)()
+                bright_pixels = sum(1 for r_v, g_v, b_v in pixels if r_v > 235 and g_v > 235 and b_v > 235)
                 self.assertGreater(bright_pixels, 30, "expected bright auto-inverted scale bar pixels on dark panel")
 
     def test_4_low_resolution_preflight_warning(self) -> None:

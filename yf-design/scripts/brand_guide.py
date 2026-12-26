@@ -3,8 +3,8 @@
 零新增第三方依赖：
 - 矢量徽标与色板：复用 `brand_kit.py` 五大几何原语与 `palette.py` OKLCH 对比度算法；
 - 矢量二维码：复用 `qr_svg.py` ISO/IEC 18004 纯标准库编码器；
-- 双模式安全令牌：复用 `thesis_audit._build_mode_vars` 保障浅/深双模式 WCAG ≥4.85:1；
-- 透明 PNG / Favicon / OG 卡片光栅化与分页 A4 PDF 导出：复用 `poster.open_browser()` Playwright Chromium + `PIL` + `pymupdf`。
+- 双模式安全令牌：复用 `palette.build_mode_vars` 保障浅/深双模式 WCAG ≥4.85:1；
+- 透明 PNG / Favicon / OG 卡片光栅化与分页 A4 PDF 导出：复用 `_common.open_browser()` Playwright Chromium + `PIL` + `_common.count_pdf_pages`。
 """
 from __future__ import annotations
 
@@ -22,27 +22,25 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+from _common import configure_utf8_stdio, count_pdf_pages, import_pymupdf, open_browser
 import brand_kit
 from palette import (
     ALL_PALETTES,
     _parse_hex,
+    build_mode_vars,
     build_poster_palette,
     build_semantic_tokens,
     check_wcag_contrast,
     contrast_ratio,
+    ensure_contrast,
+    ensure_contrast_all,
+    format_hex,
     hex_to_oklch,
     nudge_away_from_tailwind,
     oklch_to_hex,
     resolve_theme,
 )
-import poster as poster_mod
 import qr_svg
-import thesis_audit
-
-try:
-    import pymupdf
-except ImportError:  # pragma: no cover
-    import fitz as pymupdf  # type: ignore[no-redef]
 
 
 _FONT_STACK_SANS = "'Noto Sans SC','Source Han Sans SC','Microsoft YaHei','PingFang SC','Segoe UI',system-ui,sans-serif"
@@ -218,8 +216,8 @@ def _strip_xml_decl(svg_text: str) -> str:
 def _build_tokens_css(brand: str, palette_name: str, theme: dict[str, Any]) -> str:
     """生成完整 OKLCH 品牌 CSS 变量令牌文件（含浅色/深色双模式语义令牌）。"""
     tokens = build_semantic_tokens(theme["accent"])
-    light_vars = thesis_audit._build_mode_vars(tokens["light"], is_dark=False)
-    dark_vars = thesis_audit._build_mode_vars(tokens["dark"], is_dark=True)
+    light_vars = build_mode_vars(tokens["light"], is_dark=False)
+    dark_vars = build_mode_vars(tokens["dark"], is_dark=True)
 
     lines = [
         f"/* {brand} — OKLCH Brand Design Tokens (palette: {palette_name}) */",
@@ -430,7 +428,7 @@ def _build_og_card_html(
 ) -> str:
     """构造 1200×630 商业级 Open Graph 社交分享卡片 HTML（用于单次 Chromium 会话光栅化）。"""
     tokens = build_semantic_tokens(theme["accent"])
-    light_vars = thesis_audit._build_mode_vars(tokens["light"], is_dark=False)
+    light_vars = build_mode_vars(tokens["light"], is_dark=False)
     esc_brand = html.escape(brand)
     esc_sub = html.escape(subtitle or "Brand Visual Identity System")
     raw_tagline = tagline or f"{brand} · 视觉识别与品牌设计系统"
@@ -516,7 +514,7 @@ def generate_logo_suite(
     resolved_theme = theme or resolve_theme(palette_name=palette_name) or build_poster_palette()
     tokens = build_semantic_tokens(resolved_theme["accent"])
     light_pal = tokens["light"]
-    light_vars = thesis_audit._build_mode_vars(light_pal, is_dark=False)
+    light_vars = build_mode_vars(light_pal, is_dark=False)
 
     out_root = Path(out_dir).resolve()
     svg_dir = out_root / "svg"
@@ -696,7 +694,7 @@ def generate_logo_suite(
             ("og_card", png_dir / "og-card-1200x630.png", og_html, 1200, 630, 1, False),
         ]
 
-        with poster_mod.open_browser() as browser:
+        with open_browser() as browser:
             for key, dest, doc_html, vw, vh, scale, omit_bg in render_jobs:
                 ctx = browser.new_context(viewport={"width": vw, "height": vh}, device_scale_factor=scale)
                 page = ctx.new_page()
@@ -1138,8 +1136,8 @@ def build_brand_guidelines(
     tokens = build_semantic_tokens(resolved_theme["accent"])
     light_pal = tokens["light"]
     dark_pal = tokens["dark"]
-    light_vars = thesis_audit._build_mode_vars(light_pal, is_dark=False)
-    dark_vars = thesis_audit._build_mode_vars(dark_pal, is_dark=True)
+    light_vars = build_mode_vars(light_pal, is_dark=False)
+    dark_vars = build_mode_vars(dark_pal, is_dark=True)
 
     qr_path = out_root / "svg" / "brand-qr.svg"
     qr_res = qr_svg.generate_qr_svg(
@@ -2229,7 +2227,7 @@ body {{
     pdf_pages = 0
     if export_pdf:
         pdf_path = out_root / "brand-guidelines.pdf"
-        with poster_mod.open_browser() as browser:
+        with open_browser() as browser:
             page = browser.new_page(viewport={"width": 1240, "height": 1754}, offline=True, color_scheme="light")
             try:
                 page.goto(html_path.resolve().as_uri(), wait_until="load")
@@ -2243,11 +2241,7 @@ body {{
                 )
             finally:
                 page.close()
-        doc = pymupdf.open(str(pdf_path))
-        try:
-            pdf_pages = len(doc)
-        finally:
-            doc.close()
+        pdf_pages = count_pdf_pages(pdf_path)
         pdf_path_str = str(pdf_path)
 
     return {
@@ -2301,11 +2295,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    if hasattr(sys.stdout, "reconfigure"):
-        try:
-            sys.stdout.reconfigure(encoding="utf-8")
-        except Exception:
-            pass
+    configure_utf8_stdio()
 
     raw_args = list(sys.argv[1:] if argv is None else argv)
     # 省略子命令时默认路由至 guidelines（保留 -h/--help 顶层帮助）

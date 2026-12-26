@@ -19,13 +19,13 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+from _common import configure_utf8_stdio, count_pdf_pages, import_pymupdf, open_browser
 import aesthetic_audit
 import figure_chart
 import gbt7714
 import palette as palette_mod
 import paper_ingest
 import pdf_builder
-import poster as poster_mod
 import qr_svg
 
 # 6 套顶会精确物理毫米尺寸预设
@@ -1810,7 +1810,7 @@ def build_conference_poster(
     visual_audit: bool = False,
 ) -> dict[str, Any]:
     """构建顶会 A0/A1 学术会议展板，输出精确物理尺寸单页 PDF、高分辨率 PNG 与自包含 HTML。"""
-    import pymupdf
+    pymupdf = import_pymupdf()
 
     preset_key = (preset or spec.get("preset") or "neurips").strip().lower()
     if preset_key not in CONFERENCE_PRESETS:
@@ -1857,7 +1857,7 @@ def build_conference_poster(
             density_scale=1.0,
         )
 
-        with poster_mod.open_browser() as browser:
+        with open_browser() as browser:
             dpr = max(0.5, min(2.0, float(preview_width) / float(design_w)))
             context = browser.new_context(
                 viewport={"width": design_w, "height": design_h},
@@ -2435,7 +2435,6 @@ def build_graphical_abstract(
 ) -> dict[str, Any]:
     """构建顶刊图形摘要（Elsevier/Cell/Nature/ACS 精准像素 300 DPI PNG + 1 页矢量 PDF）。"""
     from PIL import Image
-    import pymupdf
 
     preset_key = (preset or spec.get("preset") or "elsevier").strip().lower()
     if preset_key not in GA_PRESETS:
@@ -2478,7 +2477,7 @@ def build_graphical_abstract(
             density_scale=1.0,
         )
 
-        with poster_mod.open_browser() as browser:
+        with open_browser() as browser:
             context = browser.new_context(
                 viewport={"width": width_px, "height": height_px},
                 device_scale_factor=1,
@@ -2552,11 +2551,7 @@ def build_graphical_abstract(
                     margin={"top": "0", "right": "0", "bottom": "0", "left": "0"},
                 )
                 outputs["pdf"] = str(pdf_path)
-                doc = pymupdf.open(str(pdf_path))
-                try:
-                    layout_audit["pdf_pages"] = len(doc)
-                finally:
-                    doc.close()
+                layout_audit["pdf_pages"] = count_pdf_pages(pdf_path)
 
             context.close()
 
@@ -2607,11 +2602,7 @@ def _parse_formats_arg(raw: str) -> tuple[str, ...]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    if hasattr(sys.stdout, "reconfigure"):
-        try:
-            sys.stdout.reconfigure(encoding="utf-8")
-        except Exception:
-            pass
+    configure_utf8_stdio()
 
     raw_args = list(sys.argv[1:] if argv is None else argv)
     if "--list-presets" in raw_args:

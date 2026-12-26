@@ -3,10 +3,10 @@ name: yf-design
 description: 统一视觉设计与学术文档出版技能（融合 yf-image v2.1.0、yf-aesthetic v1.4.0 与品牌设计体系）。支持声明式 yf-project.json/yaml 一键全栈交付编排（bundle）、网页与应用 UI 静态+浅/深色真浏览器渲染审美审查、海报 5 模板/参考图一键套色/离线调参器及 2K PNG/JPG/PDF/分层 PSD、顶会 A0/A1 学术会议展板与 Elsevier/Cell/Nature 精准尺寸 Graphical Abstract、位图抠图分层、品牌五变体矢量 Logo 套件/出版级 VI 规范书（PDF+双模式 HTML+6 商业样机）/ISO V1–V10 矢量 QR 码、单文件离线双模式审阅看板、存量 Word/PDF 反向导入与国内 6 校学位论文 + GB/T 7714-2015 DOCX/PDF（PyMuPDF 真罗马/正文页码重印）/LaTeX 11 模板真编译、形式审查与存量 Word 自动修复、XLSX 动态公式与三线表，以及 AI 生图、科研统计自动检验、顶刊 22 类全科配图（含生存曲线/聚类热图/PCA/Bland-Altman/桑基图）/Sugiyama 分层架构图与期刊复合图组图器。
 license: MIT
 metadata:
-  version: "4.8.0"
+  version: "5.0.0"
 ---
 
-# yf-design v4.8.0
+# yf-design v5.0.0
 
 > **统一总入口**：所有能力均可通过 `scripts/yf_design.py <子命令>` 统一调用（29 项：`paper`/`docx`/`pdf`/`latex`/`bib`/`paper-audit`/`paper-fix`/`conference-poster`/`graphical-abstract`/`table`/`figure`/`stats`/`compose`/`poster`/`factory`/`studio`/`cutout`/`brand`/`brand-guide`/`qr`/`image-gen`/`palette`/`extract-palette`/`audit-image`/`ui-audit`/`review`/`bundle`/`doctor`/`showcase`），亦 100% 兼容各子脚本直调。
 

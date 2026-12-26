@@ -16,6 +16,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+from _common import find_system_font, import_pymupdf, open_browser
 import aesthetic_audit
 import gbt7714
 from palette import ALL_PALETTES, _parse_hex, resolve_theme
@@ -1794,11 +1795,9 @@ def html_to_pdf(
     page_format: str = "A4",
     landscape: bool = False,
 ) -> Path:
-    """复用 poster.open_browser() 将出版级 HTML 无头渲染为带背景色与 @page 页码的 PDF。"""
-    import poster
-
+    """复用 _common.open_browser() 将出版级 HTML 无头渲染为带背景色与 @page 页码的 PDF。"""
     out_pdf.parent.mkdir(parents=True, exist_ok=True)
-    with poster.open_browser() as browser:
+    with open_browser() as browser:
         page = browser.new_page(offline=True)
         try:
             page.set_content(html_text, wait_until="load")
@@ -1817,7 +1816,7 @@ def html_to_pdf(
 
 def pdf_to_images(pdf_path: Path, out_dir: Path, *, dpi: int = 150) -> list[Path]:
     """用 PyMuPDF 将 PDF 每页栅格化为 PNG 以便目视审阅与灰度审计。"""
-    import pymupdf
+    pymupdf = import_pymupdf()
 
     out_dir.mkdir(parents=True, exist_ok=True)
     saved: list[Path] = []
@@ -1834,7 +1833,7 @@ def pdf_to_images(pdf_path: Path, out_dir: Path, *, dpi: int = 150) -> list[Path
 
 def inspect_pdf(pdf_path: Path) -> dict[str, Any]:
     """检查 PDF 页数、尺寸、字体嵌入、文本可提取性与空白页。"""
-    import pymupdf
+    pymupdf = import_pymupdf()
 
     issues: list[dict[str, Any]] = []
     pages_info: list[dict[str, Any]] = []
@@ -1866,7 +1865,7 @@ def inspect_pdf(pdf_path: Path) -> dict[str, Any]:
 
 def merge_pdfs(inputs: list[Path], out_pdf: Path) -> dict[str, Any]:
     """合并多个 PDF 并返回页数统计。"""
-    import pymupdf
+    pymupdf = import_pymupdf()
 
     out_pdf.parent.mkdir(parents=True, exist_ok=True)
     merged = pymupdf.open()
@@ -1883,7 +1882,7 @@ def merge_pdfs(inputs: list[Path], out_pdf: Path) -> dict[str, Any]:
 
 def split_pdf(src_pdf: Path, out_pdf: Path, *, start_page: int, end_page: int) -> dict[str, Any]:
     """按 1-based 闭区间 [start_page, end_page] 截取 PDF 子文档。"""
-    import pymupdf
+    pymupdf = import_pymupdf()
 
     out_pdf.parent.mkdir(parents=True, exist_ok=True)
     with pymupdf.open(src_pdf) as src:
@@ -1909,7 +1908,7 @@ def extract_pdf(
     end_page: int | None = None,
 ) -> dict[str, Any]:
     """抽取 PDF 的元信息（metadata）、页数、目录（toc）与指定页码区间的逐页纯文本数组。"""
-    import pymupdf
+    pymupdf = import_pymupdf()
 
     with pymupdf.open(pdf_path) as doc:
         total = len(doc)
@@ -1946,18 +1945,7 @@ def extract_pdf(
 
 def _find_system_cjk_font() -> Path | None:
     """探测本机可用的 CJK TrueType/OpenType 字体文件供 PyMuPDF 水印嵌入。"""
-    candidates = (
-        Path("C:/Windows/Fonts/simhei.ttf"),
-        Path("C:/Windows/Fonts/msyh.ttc"),
-        Path("C:/Windows/Fonts/simsun.ttc"),
-        Path("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"),
-        Path("/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc"),
-        Path("/System/Library/Fonts/PingFang.ttc"),
-    )
-    for cand in candidates:
-        if cand.is_file():
-            return cand
-    return None
+    return find_system_font(cjk=True)
 
 
 def stamp_pdf(
@@ -1970,7 +1958,7 @@ def stamp_pdf(
     color_hex: str = "#64748B",
 ) -> dict[str, Any]:
     """基于 PyMuPDF 为 PDF 逐页叠加对角/页眉/页脚水印（自动检测中文并选用 CJK 字体，绝不覆盖原文件）。"""
-    import pymupdf
+    pymupdf = import_pymupdf()
 
     if src_pdf.resolve() == out_pdf.resolve():
         raise ValueError("水印输出路径不能与原 PDF 相同，严禁覆盖原文件。")
@@ -2048,7 +2036,7 @@ def restamp_thesis_page_numbers(
     bottom_margin_mm: float = 25.0,
 ) -> dict[str, Any]:
     """用 PyMuPDF 彻底物理抹除页脚占位标记，精准重印前置真罗马页码（I/II/...）与正文真阿拉伯页码（1/2/...）。"""
-    import pymupdf
+    pymupdf = import_pymupdf()
 
     target = Path(pdf_path)
     r, g, b = _parse_hex(color_hex)

@@ -1,4 +1,4 @@
-"""yf-design v4.8.0 统一薄总入口（零重依赖、毫秒级启动、29 项子命令透明透传 + 一键全栈 bundle 与 showcase）。"""
+"""yf-design v5.0.0 统一薄总入口（零重依赖、毫秒级启动、29 项子命令透明透传 + 一键全栈 bundle 与 showcase）。"""
 from __future__ import annotations
 
 import argparse
@@ -8,8 +8,11 @@ import subprocess
 import sys
 from typing import Any
 
-VERSION = "4.8.0"
 SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+from _common import VERSION, configure_utf8_stdio, write_json
 
 COMMAND_GROUPS: tuple[tuple[str, tuple[tuple[str, str, str], ...]], ...] = (
     (
@@ -87,6 +90,8 @@ def format_help() -> str:
         "",
         "用法：",
         "  python yf_design.py <子命令> [子命令参数...]",
+        "  python yf_design.py -V | --version",
+        "  python yf_design.py bundle init|validate|run ...",
         "  python yf_design.py showcase <out_dir> [--palette academic-paper] [--skip-latex-compile] [--json]",
         "",
         "可用子命令目录：",
@@ -101,10 +106,7 @@ def format_help() -> str:
     return "\n".join(lines)
 
 
-def _write_json(path: Path, payload: Any) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-    return path
+_write_json = write_json
 
 
 def run_showcase(
@@ -508,11 +510,7 @@ def _run_showcase_cli(rest: list[str]) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    if hasattr(sys.stdout, "reconfigure"):
-        try:
-            sys.stdout.reconfigure(encoding="utf-8")
-        except Exception:
-            pass
+    configure_utf8_stdio()
 
     args = list(sys.argv[1:] if argv is None else argv)
     if not args or args[0] in ("-h", "--help"):
