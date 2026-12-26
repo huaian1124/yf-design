@@ -695,6 +695,27 @@ def _draw_panel(ax, panel: dict[str, Any], colors: list[str], theme: dict[str, A
             ax.legend(h1 + h2, l1 + l2, fontsize=8.6, frameon=False, loc=panel.get("legend_loc", "best"))
 
     elif kind == "bar":
+        def _resolve_bar_focus_indices(bar_labels: list[Any]) -> set[int]:
+            hl_labels_raw = panel.get("highlight_labels")
+            hl_ours = bool(panel.get("highlight_ours", False))
+            if not hl_labels_raw and not hl_ours:
+                return set()
+            hl_set = {str(x).strip() for x in (hl_labels_raw or []) if str(x).strip()}
+            ours_tokens = ("ours", "本文", "单源引擎")
+            matched: set[int] = set()
+            for lbl_i, lbl_v in enumerate(bar_labels):
+                lbl_s = str(lbl_v).strip()
+                if lbl_s in hl_set:
+                    matched.add(lbl_i)
+                    continue
+                if hl_ours and any(tok in lbl_s.lower() for tok in ours_tokens):
+                    matched.add(lbl_i)
+            return matched if (0 < len(matched) < len(bar_labels)) else set()
+
+        muted_bar_color = theme.get("neutral_scale", {}).get("300", "#B8C0CC")
+        focus_bar_color = colors[0]
+        focus_edge_color = theme.get("accent_scale", {}).get("800", theme["ink"])
+
         raw_groups = panel.get("raw_groups")
         if raw_groups:
             stat_groups_src = raw_groups
@@ -714,7 +735,13 @@ def _draw_panel(ax, panel: dict[str, Any], colors: list[str], theme: dict[str, A
                 raise ValueError(f"不支持的 error_bar 类型：{error_bar}（可选 sd / sem / ci95 / none）")
             idx = np.arange(len(summaries))
             show_pts = bool(panel.get("show_points", False))
-            bar_colors = [colors[i % len(colors)] for i in range(len(summaries))]
+            focus_indices = _resolve_bar_focus_indices(labels)
+            if focus_indices:
+                bar_colors = [focus_bar_color if i in focus_indices else muted_bar_color for i in range(len(summaries))]
+                bar_edges = [focus_edge_color if i in focus_indices else theme["ink"] for i in range(len(summaries))]
+            else:
+                bar_colors = [colors[i % len(colors)] for i in range(len(summaries))]
+                bar_edges = theme["ink"]
             bars = ax.bar(
                 idx,
                 means,
@@ -723,7 +750,7 @@ def _draw_panel(ax, panel: dict[str, Any], colors: list[str], theme: dict[str, A
                 alpha=0.78 if show_pts else 0.90,
                 yerr=errs,
                 capsize=3.8,
-                edgecolor=theme["ink"],
+                edgecolor=bar_edges,
                 linewidth=0.7,
                 error_kw={"ecolor": theme["ink"], "elinewidth": 1.05},
                 zorder=2,
@@ -768,7 +795,7 @@ def _draw_panel(ax, panel: dict[str, Any], colors: list[str], theme: dict[str, A
                         va="bottom",
                         fontsize=8.4,
                         fontweight="bold",
-                        color=theme["ink"],
+                        color=focus_bar_color if i in focus_indices else theme["ink"],
                         zorder=5,
                     )
                     y_tops[i] = float(txt_y + label_height_est)
@@ -786,14 +813,23 @@ def _draw_panel(ax, panel: dict[str, Any], colors: list[str], theme: dict[str, A
             bar_w = total_w / n_series
             bar_tops = {}
             bar_records: list[tuple[Any, int, float]] = []
+            focus_indices = _resolve_bar_focus_indices(categories) if n_series == 1 else set()
             for i, s in enumerate(series):
                 c = colors[i % len(colors)]
                 offset = (i - (n_series - 1) / 2.0) * bar_w
                 vals = s["values"]
                 yerr = s.get("yerr")
+                if n_series == 1 and focus_indices:
+                    bar_c: Any = [focus_bar_color if j in focus_indices else muted_bar_color for j in range(len(vals))]
+                    bar_ec: Any = [focus_edge_color if j in focus_indices else "none" for j in range(len(vals))]
+                    bar_lw: Any = [0.9 if j in focus_indices else 0.0 for j in range(len(vals))]
+                else:
+                    bar_c = c
+                    bar_ec = "none"
+                    bar_lw = 0.0
                 bars = ax.bar(
-                    idx + offset, vals, width=bar_w * 0.90, color=c, yerr=yerr,
-                    capsize=3, edgecolor="none", label=_series_label(s, f"Series {i + 1}"), zorder=2,
+                    idx + offset, vals, width=bar_w * 0.90, color=bar_c, yerr=yerr,
+                    capsize=3, edgecolor=bar_ec, linewidth=bar_lw, label=_series_label(s, f"Series {i + 1}"), zorder=2,
                 )
                 for j, (b, v) in enumerate(zip(bars, vals)):
                     panel_data_vals.append(float(v))
@@ -811,6 +847,7 @@ def _draw_panel(ax, panel: dict[str, Any], colors: list[str], theme: dict[str, A
                 for b, j, top_v in bar_records:
                     h = b.get_height()
                     txt_y = top_v + text_pad
+                    is_focus_bar = j in focus_indices
                     ax.text(
                         b.get_x() + b.get_width() / 2.0,
                         txt_y,
@@ -818,7 +855,8 @@ def _draw_panel(ax, panel: dict[str, Any], colors: list[str], theme: dict[str, A
                         ha="center",
                         va="bottom",
                         fontsize=8.4,
-                        color=theme["ink"],
+                        fontweight="bold" if is_focus_bar else "normal",
+                        color=focus_bar_color if is_focus_bar else theme["ink"],
                         zorder=5,
                     )
                     y_tops[j] = max(y_tops.get(j, float("-inf")), float(txt_y + label_height_est))

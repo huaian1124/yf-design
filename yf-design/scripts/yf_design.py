@@ -1,4 +1,4 @@
-"""yf-design v4.7.0 统一薄总入口（零重依赖、毫秒级启动、28 项子命令透明透传 + 全链路 showcase 演练）。"""
+"""yf-design v4.8.0 统一薄总入口（零重依赖、毫秒级启动、29 项子命令透明透传 + 一键全栈 bundle 与 showcase）。"""
 from __future__ import annotations
 
 import argparse
@@ -8,7 +8,7 @@ import subprocess
 import sys
 from typing import Any
 
-VERSION = "4.7.0"
+VERSION = "4.8.0"
 SCRIPT_DIR = Path(__file__).resolve().parent
 
 COMMAND_GROUPS: tuple[tuple[str, tuple[tuple[str, str, str], ...]], ...] = (
@@ -67,6 +67,7 @@ COMMAND_GROUPS: tuple[tuple[str, tuple[tuple[str, str, str], ...]], ...] = (
         "工具与演练",
         (
             ("doctor", "setup_runtime.py", "只读环境与能力就绪自检（无参数默认 --doctor）"),
+            ("bundle", "project_bundle.py", "声明式 yf-project.json/yaml 一键全栈交付编排器（论文/图表/审计/展板/GA/品牌/审阅看板）"),
             ("showcase", "__builtin__", "一键端到端串联全套核心子引擎并生成交付审阅看板"),
         ),
     ),

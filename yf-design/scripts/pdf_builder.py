@@ -6,6 +6,7 @@ import base64
 import html
 import json
 import mimetypes
+import os
 import re
 import sys
 from pathlib import Path
@@ -551,11 +552,30 @@ def _esc_css_string(text: Any) -> str:
     return s
 
 
+def _int_to_roman(n: int) -> str:
+    """将正整数转为标准大写罗马数字（1->I, 2->II, 4->IV, 9->IX, 10->X, ...）。"""
+    val = int(n)
+    if val <= 0:
+        return str(val)
+    numerals = (
+        (1000, "M"), (900, "CM"), (500, "D"), (400, "CD"),
+        (100, "C"), (90, "XC"), (50, "L"), (40, "XL"),
+        (10, "X"), (9, "IX"), (5, "V"), (4, "IV"), (1, "I"),
+    )
+    out: list[str] = []
+    for k, sym in numerals:
+        while val >= k:
+            out.append(sym)
+            val -= k
+    return "".join(out)
+
+
 def render_paper_html(
     spec: dict[str, Any],
     *,
     palette_name: str | None = None,
     base_dir: Path | None = None,
+    _page_number_markers: bool = False,
 ) -> str:
     """将结构化论文/报告 JSON 渲染为支持单/双栏、学术三线表、公式编号与 @page 页码的出版级 HTML。"""
     pal_name = palette_name or spec.get("palette") or "academic-paper"
@@ -1191,6 +1211,30 @@ def render_paper_html(
     )
     thesis_page_css = ""
     if formal_thesis:
+        if _page_number_markers:
+            front_bottom_css = """  @bottom-center {
+    content: "YF-PG-FRONT";
+    font-size: 4pt;
+    color: #ffffff;
+  }"""
+            body_bottom_css = """  @bottom-center {
+    content: "YF-PG-BODY";
+    font-size: 4pt;
+    color: #ffffff;
+  }"""
+        else:
+            front_bottom_css = f"""  @bottom-center {{
+    content: counter(page, upper-roman);
+    font-family: "Times New Roman", "SimSun", Georgia, serif;
+    font-size: 9.5pt;
+    color: {theme['semantic']['text_secondary']};
+  }}"""
+            body_bottom_css = f"""  @bottom-center {{
+    content: counter(page);
+    font-family: "Times New Roman", "SimSun", Georgia, serif;
+    font-size: 9.5pt;
+    color: {theme['semantic']['text_secondary']};
+  }}"""
         thesis_page_css = f"""
 @page thesis_cover {{
   size: {page_size};
@@ -1213,12 +1257,7 @@ def render_paper_html(
     margin-bottom: 6pt;
     width: 100%;
   }}
-  @bottom-center {{
-    content: counter(page, upper-roman);
-    font-family: "Times New Roman", "SimSun", Georgia, serif;
-    font-size: 9.5pt;
-    color: {theme['semantic']['text_secondary']};
-  }}
+{front_bottom_css}
 }}
 @page body_page {{
   size: {page_size};
@@ -1234,12 +1273,7 @@ def render_paper_html(
     margin-bottom: 6pt;
     width: 100%;
   }}
-  @bottom-center {{
-    content: counter(page);
-    font-family: "Times New Roman", "SimSun", Georgia, serif;
-    font-size: 9.5pt;
-    color: {theme['semantic']['text_secondary']};
-  }}
+{body_bottom_css}
 }}
 """
     return f"""<!doctype html>
@@ -1629,8 +1663,7 @@ header.thesis-cover {{
   font-variant-numeric: tabular-nums;
 }}
 .thesis-declaration {{
-  page: front_roman;
-  counter-reset: page 1;
+  page: thesis_cover;
   break-after: page;
   page-break-after: always;
 }}
@@ -2008,6 +2041,81 @@ def stamp_pdf(
     }
 
 
+def restamp_thesis_page_numbers(
+    pdf_path: Path,
+    *,
+    color_hex: str = "#475569",
+    bottom_margin_mm: float = 25.0,
+) -> dict[str, Any]:
+    """用 PyMuPDF 彻底物理抹除页脚占位标记，精准重印前置真罗马页码（I/II/...）与正文真阿拉伯页码（1/2/...）。"""
+    import pymupdf
+
+    target = Path(pdf_path)
+    r, g, b = _parse_hex(color_hex)
+    rgb = (r / 255.0, g / 255.0, b / 255.0)
+    front_counter = 0
+    body_counter = 0
+    restamped = False
+    page_map: list[dict[str, Any]] = []
+    tmp_pdf = target.with_name(f"{target.stem}.tmp.pdf")
+
+    with pymupdf.open(target) as doc:
+        for p_idx, page in enumerate(doc, start=1):
+            front_rects = page.search_for("YF-PG-FRONT")
+            body_rects = page.search_for("YF-PG-BODY")
+            if not front_rects and not body_rects:
+                page_map.append({"page": p_idx, "section": "cover", "label": ""})
+                continue
+
+            is_front = bool(front_rects)
+            hit_rects = list(front_rects) + list(body_rects)
+            ref_rect = front_rects[0] if is_front else body_rects[0]
+            for rc in hit_rects:
+                exp_rc = pymupdf.Rect(rc.x0 - 2.0, rc.y0 - 2.0, rc.x1 + 2.0, rc.y1 + 2.0)
+                page.add_redact_annot(exp_rc, fill=None)
+            page.apply_redactions(images=0, graphics=0)
+
+            if is_front:
+                front_counter += 1
+                label = _int_to_roman(front_counter)
+                section_name = "front"
+            else:
+                body_counter += 1
+                label = str(body_counter)
+                section_name = "body"
+
+            text_w = pymupdf.get_text_length(label, fontname="tiro", fontsize=9.5)
+            x = (page.rect.width - text_w) / 2.0
+            fallback_y = page.rect.height - max(24.0, min(46.0, bottom_margin_mm * 72.0 / 25.4 * 0.50))
+            marker_y = (ref_rect.y0 + ref_rect.y1) / 2.0 + 3.0
+            y = marker_y if (page.rect.height - 56.0 <= marker_y <= page.rect.height - 14.0) else fallback_y
+
+            page.insert_text(
+                pymupdf.Point(x, y),
+                label,
+                fontname="tiro",
+                fontsize=9.5,
+                color=rgb,
+                overlay=True,
+            )
+            page_map.append({"page": p_idx, "section": section_name, "label": label})
+            restamped = True
+
+        if restamped:
+            doc.save(str(tmp_pdf))
+
+    if restamped:
+        os.replace(tmp_pdf, target)
+
+    return {
+        "ok": True,
+        "restamped": restamped,
+        "front_pages": front_counter,
+        "body_pages": body_counter,
+        "page_map": page_map,
+    }
+
+
 def build_paper_pdf(
     spec: dict[str, Any],
     out_pdf: Path,
@@ -2017,11 +2125,41 @@ def build_paper_pdf(
     audit_visual: bool = False,
 ) -> dict[str, Any]:
     """一站式由论文 JSON 生成出版级 PDF、保存同源 HTML、执行结构审计并可选生成灰度对照图。"""
-    html_text = render_paper_html(spec, palette_name=palette_name, base_dir=base_dir)
+    html_text = render_paper_html(
+        spec,
+        palette_name=palette_name,
+        base_dir=base_dir,
+        _page_number_markers=False,
+    )
     html_path = out_pdf.with_suffix(".html")
     html_path.parent.mkdir(parents=True, exist_ok=True)
     html_path.write_text(html_text, encoding="utf-8")
-    html_to_pdf(html_text, out_pdf, page_format=str(spec.get("page_size", "A4")))
+
+    tpl_name = str(spec.get("template") or spec.get("latex_template") or "").strip().lower()
+    thesis_meta = resolve_thesis_meta(spec, template_name=tpl_name) if is_thesis_template(tpl_name) else None
+    formal_thesis = bool(thesis_meta["formal_thesis_mode"]) if thesis_meta else False
+
+    page_numbering: dict[str, Any] | None = None
+    if formal_thesis:
+        pdf_html = render_paper_html(
+            spec,
+            palette_name=palette_name,
+            base_dir=base_dir,
+            _page_number_markers=True,
+        )
+        html_to_pdf(pdf_html, out_pdf, page_format=str(spec.get("page_size", "A4")))
+        pal_name = palette_name or spec.get("palette") or "academic-paper"
+        theme = resolve_theme(palette_name=pal_name)
+        pg_color = theme["semantic"]["text_secondary"] if theme else "#475569"
+        bottom_mm = float(thesis_meta["margins_cm"]["bottom"]) * 10.0 if thesis_meta else 25.0
+        page_numbering = restamp_thesis_page_numbers(
+            out_pdf,
+            color_hex=pg_color,
+            bottom_margin_mm=bottom_mm,
+        )
+    else:
+        html_to_pdf(html_text, out_pdf, page_format=str(spec.get("page_size", "A4")))
+
     info = inspect_pdf(out_pdf)
     result: dict[str, Any] = {
         "ok": info["ok"],
@@ -2029,6 +2167,8 @@ def build_paper_pdf(
         "html": str(html_path),
         "inspect": info,
     }
+    if page_numbering is not None:
+        result["page_numbering"] = page_numbering
     if audit_visual:
         preview_dir = out_pdf.parent / f"{out_pdf.stem}_pages"
         pngs = pdf_to_images(out_pdf, preview_dir, dpi=140)

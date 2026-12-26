@@ -327,6 +327,17 @@ def _core_priority_key(item: dict[str, Any], cat: str) -> tuple[Any, ...]:
     return (depth, badge_rank, rel)
 
 
+def _thumb_checker_class(item: dict[str, Any]) -> str:
+    """为含透明通道的 Logo/图标/SVG 缩略图分配高对比度棋盘格衬底类，杜绝深色模式隐形。"""
+    ext = str(item.get("ext") or "").upper()
+    name_low = str(item.get("name") or "").lower()
+    if any(k in name_low for k in ("mono-light", "mono_light", "white", "inverse", "dark-bg")):
+        return " thumb-checker-dark"
+    if ext == "SVG" or any(k in name_low for k in ("logo", "icon", "favicon", "cutout", "badge", "mark")):
+        return " thumb-checker-light"
+    return ""
+
+
 def _render_visual_card(item: dict[str, Any], *, show_dir_tag: bool = False) -> str:
     esc_name = html.escape(item["name"])
     esc_rel = html.escape(item["rel_path"])
@@ -336,7 +347,7 @@ def _render_visual_card(item: dict[str, Any], *, show_dir_tag: bool = False) -> 
     dir_tag = _parent_dir_tag(item["rel_path"]) if show_dir_tag else ""
     dir_badge_html = f'<span class="dir-pill">{html.escape(dir_tag)}</span>' if dir_tag else ""
     if item.get("previewable"):
-        img_cls = "visual-thumb is-tall" if item.get("is_tall") else "visual-thumb"
+        img_cls = ("visual-thumb is-tall" if item.get("is_tall") else "visual-thumb") + _thumb_checker_class(item)
         preview = (
             f'<button type="button" class="visual-trigger" '
             f'data-src="{esc_href}" data-name="{esc_name}" data-rel="{esc_rel}" data-meta="{esc_meta}" '
@@ -817,6 +828,28 @@ h1 {{
   object-fit: cover;
   object-position: top center;
 }}
+.visual-thumb.thumb-checker-light {{
+  background-color: #ECEFF3;
+  background-image:
+    linear-gradient(45deg, #DFE4EA 25%, transparent 25%),
+    linear-gradient(-45deg, #DFE4EA 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #DFE4EA 75%),
+    linear-gradient(-45deg, transparent 75%, #DFE4EA 75%);
+  background-size: 14px 14px;
+  background-position: 0 0, 0 7px, 7px -7px, -7px 0;
+  padding: 6px;
+}}
+.visual-thumb.thumb-checker-dark {{
+  background-color: #1E232A;
+  background-image:
+    linear-gradient(45deg, #2B323C 25%, transparent 25%),
+    linear-gradient(-45deg, #2B323C 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #2B323C 75%),
+    linear-gradient(-45deg, transparent 75%, #2B323C 75%);
+  background-size: 14px 14px;
+  background-position: 0 0, 0 7px, 7px -7px, -7px 0;
+  padding: 6px;
+}}
 .is-grayscale .visual-thumb,
 .is-grayscale .lightbox-img {{
   filter: grayscale(1);
@@ -829,6 +862,10 @@ h1 {{
   border-radius: 8px;
   filter: brightness(0.94) contrast(0.98);
 }}
+:root[data-theme="dark"] .visual-thumb.thumb-checker-light,
+:root[data-theme="dark"] .visual-thumb.thumb-checker-dark {{
+  filter: none;
+}}
 :root[data-theme="dark"] .is-grayscale .visual-thumb {{
   filter: grayscale(1) brightness(0.94);
 }}
@@ -840,6 +877,10 @@ h1 {{
     border: 1px solid rgba(255, 255, 255, 0.14);
     border-radius: 8px;
     filter: brightness(0.94) contrast(0.98);
+  }}
+  :root:not([data-theme="light"]) .visual-thumb.thumb-checker-light,
+  :root:not([data-theme="light"]) .visual-thumb.thumb-checker-dark {{
+    filter: none;
   }}
   :root:not([data-theme="light"]) .is-grayscale .visual-thumb {{
     filter: grayscale(1) brightness(0.94);

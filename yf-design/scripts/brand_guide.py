@@ -2065,7 +2065,8 @@ body {{
     gap: 6px;
   }}
   .swatch-specs dd, .swatch-val {{
-    font-size: 0.72rem;
+    font-size: 0.69rem;
+    letter-spacing: -0.01em;
     white-space: nowrap;
   }}
   .vi-section.print-break {{

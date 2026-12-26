@@ -224,7 +224,7 @@ def _render_inline_chart(
 def _math_and_base_css() -> str:
     """返回与 pdf_builder 一致的离线公式排版与三线表基础样式。"""
     return """
-.math-inline { font-style: italic; font-family: 'Cambria Math', 'STIX Two Math', 'Times New Roman', serif; padding-right: 0.06em; }
+.math-inline { font-style: italic; font-family: 'Cambria Math', 'STIX Two Math', 'Times New Roman', serif; padding-right: 0.06em; white-space: nowrap; }
 .math-inline sub, .math-inline sup { line-height: 0; font-size: 0.72em; }
 .math-rm { font-style: normal; }
 .m-num { font-style: normal; }
@@ -267,19 +267,71 @@ def _strip_ref_number_prefix(ref_text: str) -> str:
 
 
 def _assign_columns_monotonic(cards: list[dict[str, Any]], ncols: int) -> list[list[dict[str, Any]]]:
-    """按列优先单调顺序将卡片均衡分配到各栏（如 2 栏 4 卡：[01,02]/[03,04]），绝不出现跨栏倒置。"""
-    cols: list[list[dict[str, Any]]] = [[] for _ in range(ncols)]
+    """按列优先单调顺序并依据视觉高度权重做动态规划均衡切分，绝不出现跨栏倒置。"""
+    cols: list[list[dict[str, Any]]] = [[] for _ in range(max(0, ncols))]
     n = len(cards)
     if n == 0 or ncols <= 0:
         return cols
-    base_q, rem = divmod(n, ncols)
-    idx = 0
-    for c_idx in range(ncols):
-        cnt = base_q + (1 if c_idx < rem else 0)
-        for _ in range(cnt):
-            if idx < n:
-                cols[c_idx].append(cards[idx])
-                idx += 1
+    if ncols == 1:
+        cols[0] = list(cards)
+        return cols
+    if n <= ncols:
+        for i, card in enumerate(cards):
+            cols[i].append(card)
+        return cols
+
+    weights = [_estimate_section_weight(c) for c in cards]
+    prefix = [0.0] * (n + 1)
+    for i, w in enumerate(weights):
+        prefix[i + 1] = prefix[i] + w
+
+    # dp[k][i] = (max_col_w, min_col_w, split_idx) 表示前 i 张卡片划分为 k 个非空连续栏的最优解
+    inf = float("inf")
+    dp: list[list[tuple[float, float, int]]] = [
+        [(inf, 0.0, 0) for _ in range(n + 1)]
+        for _ in range(ncols + 1)
+    ]
+    for i in range(1, n + 1):
+        w = prefix[i]
+        dp[1][i] = (w, w, 0)
+
+    for k in range(2, ncols + 1):
+        for i in range(k, n + 1):
+            best_score = (inf, inf)
+            best_state = (inf, 0.0, k - 1)
+            for j in range(k - 1, i):
+                prev_max, prev_min, _ = dp[k - 1][j]
+                seg_w = prefix[i] - prefix[j]
+                cand_max = max(prev_max, seg_w)
+                cand_min = min(prev_min, seg_w)
+                score = (cand_max, cand_max - cand_min)
+                if score < best_score:
+                    best_score = score
+                    best_state = (cand_max, cand_min, j)
+            dp[k][i] = best_state
+
+    dp_max, dp_min, _ = dp[ncols][n]
+    if dp_max / max(dp_min, 1.0) > 1.75:
+        # 遇到“短-巨长-短”等导致连续切分严重失衡（>1.75x）的版式时，退化为 Z 序最矮栏贪心均衡，消除半栏巨白
+        greedy_cols: list[list[dict[str, Any]]] = [[] for _ in range(ncols)]
+        greedy_w = [0.0] * ncols
+        for card, w in zip(cards, weights):
+            target_c = min(range(ncols), key=lambda idx: (greedy_w[idx], idx))
+            greedy_cols[target_c].append(card)
+            greedy_w[target_c] += w
+        if max(greedy_w) < dp_max - 1e-6:
+            return greedy_cols
+
+    bounds: list[tuple[int, int]] = []
+    cur_i = n
+    for k in range(ncols, 0, -1):
+        _, _, split_j = dp[k][cur_i]
+        bounds.append((split_j, cur_i))
+        cur_i = split_j
+    bounds.reverse()
+
+    for c_idx, (st, ed) in enumerate(bounds):
+        cols[c_idx] = list(cards[st:ed])
     return cols
 
 
@@ -289,8 +341,8 @@ def _estimate_section_weight(sec: dict[str, Any]) -> float:
     w += sum(max(1.0, len(str(p)) / 95.0) for p in sec.get("paragraphs", []))
     w += len(sec.get("bullets", [])) * 0.85
     w += len(sec.get("equations", [])) * 1.8
-    w += sum(2.4 + len(t.get("rows", [])) * 0.55 for t in sec.get("tables", []))
-    w += len(sec.get("figures", [])) * 4.5
+    w += sum(2.8 + len(t.get("rows", [])) * 0.65 for t in sec.get("tables", []))
+    w += len(sec.get("figures", [])) * 7.5
     w += sum(1.6 + min(8, len(str(cb.get("code") or "").splitlines())) * 0.35 for cb in sec.get("code_blocks", []) if isinstance(cb, dict))
     if sec.get("metrics"):
         w += 1.6
@@ -519,10 +571,21 @@ def spec_from_markdown(
         cards.append(abs_card)
         idx_counter += 1
 
+    poster_fig_counter = 0
+
+    def _format_fig_caption(cap_text: str, fig_no: int) -> str:
+        c = str(cap_text or "").strip()
+        if c and not re.match(r"^(?:图|Fig\.?)\s*\d", c, re.IGNORECASE):
+            has_cjk = any("\u4e00" <= ch <= "\u9fff" for ch in c)
+            return f"图 {fig_no}. {c}" if has_cjk else f"Fig. {fig_no}. {c}"
+        return c
+
     def _resolve_single_figure(fig_item: dict[str, Any], fallback_cap: str = "") -> dict[str, Any] | None:
+        nonlocal poster_fig_counter
         cap = _expand_md_text(fig_item.get("caption") or fallback_cap).strip()
         if isinstance(fig_item.get("chart_spec"), dict):
-            return {"chart_spec": dict(fig_item["chart_spec"]), "caption": cap}
+            poster_fig_counter += 1
+            return {"chart_spec": dict(fig_item["chart_spec"]), "caption": _format_fig_caption(cap, poster_fig_counter)}
         raw_p = str(fig_item.get("path") or "").strip()
         if not raw_p:
             return None
@@ -530,11 +593,12 @@ def spec_from_markdown(
         resolved = fp if fp.is_absolute() else (base_dir / fp).resolve()
         if not resolved.is_file():
             return None
+        poster_fig_counter += 1
         # 自动解析 .chart.json 为内联 chart_spec，现场 300 DPI 高清渲染嵌入
         if resolved.name.lower().endswith(".chart.json"):
             chart_spec = json.loads(resolved.read_text(encoding="utf-8-sig"))
-            return {"chart_spec": chart_spec, "caption": cap}
-        return {"path": str(resolved), "caption": cap}
+            return {"chart_spec": chart_spec, "caption": _format_fig_caption(cap, poster_fig_counter)}
+        return {"path": str(resolved), "caption": _format_fig_caption(cap, poster_fig_counter)}
 
     def _collect_figures(raw_figs: list[dict[str, Any]]) -> list[dict[str, Any]]:
         out_figs: list[dict[str, Any]] = []
@@ -600,23 +664,87 @@ def spec_from_markdown(
         if not isinstance(sec, dict):
             continue
         heading = re.sub(r"^\d+(?:\.\d+)*\s*", "", str(sec.get("heading") or "研究内容")).strip()
-        paras = [
-            _truncate_text(_expand_md_text(p), 240)
-            for p in sec.get("paragraphs", [])[:2]
-            if str(p).strip()
-        ]
-        bullets: list[str] = [
-            _truncate_text(_expand_md_text(b), 140)
-            for b in sec.get("bullets", [])[:4]
-            if str(b).strip()
-        ]
-        equations = _collect_equations(sec.get("equations", [])[:2])
-        code_blocks = _collect_code_blocks(sec.get("code_blocks", [])[:1])
+
+        paras: list[str] = []
+        para_idx_map: dict[int, int] = {}
+        for orig_i, p in enumerate(sec.get("paragraphs", [])[:2]):
+            if str(p).strip():
+                para_idx_map[orig_i] = len(paras)
+                paras.append(_truncate_text(_expand_md_text(p), 240))
+
+        bullets: list[str] = []
+        bullet_idx_map: dict[int, int] = {}
+        for orig_i, b in enumerate(sec.get("bullets", [])[:4]):
+            if str(b).strip():
+                bullet_idx_map[orig_i] = len(bullets)
+                bullets.append(_truncate_text(_expand_md_text(b), 140))
+
+        equations: list[dict[str, Any]] = []
+        eq_idx_map: dict[int, int] = {}
+        for orig_i, eq in enumerate(sec.get("equations", [])[:2]):
+            collected = _collect_equations([eq])
+            if collected:
+                eq_idx_map[orig_i] = len(equations)
+                equations.extend(collected)
+
+        code_blocks: list[dict[str, Any]] = []
+        code_idx_map: dict[int, int] = {}
+        for orig_i, cb in enumerate(sec.get("code_blocks", [])[:1]):
+            collected = _collect_code_blocks([cb])
+            if collected:
+                code_idx_map[orig_i] = len(code_blocks)
+                code_blocks.extend(collected)
+
         tables: list[dict[str, Any]] = []
-        for tbl in sec.get("tables", [])[:1]:
+        tbl_idx_map: dict[int, int] = {}
+        for orig_i, tbl in enumerate(sec.get("tables", [])[:1]):
             if isinstance(tbl, dict) and tbl.get("headers"):
+                tbl_idx_map[orig_i] = len(tables)
                 tables.append(_collect_table(tbl))
-        figures = _collect_figures(sec.get("figures", []))[:1]
+
+        figures: list[dict[str, Any]] = []
+        fig_idx_map: dict[int, int] = {}
+        for orig_i, fig in enumerate(sec.get("figures", [])):
+            if len(figures) >= 1:
+                break
+            collected = _collect_figures([fig])
+            if collected:
+                fig_idx_map[orig_i] = len(figures)
+                figures.append(collected[0])
+
+        content_blocks: list[dict[str, Any]] = []
+        raw_blocks = sec.get("blocks")
+        if isinstance(raw_blocks, list) and raw_blocks:
+            for blk in raw_blocks:
+                if not isinstance(blk, dict):
+                    continue
+                btype = str(blk.get("type") or "").strip().lower()
+                if btype == "paragraph":
+                    oi = blk.get("index")
+                    if oi in para_idx_map:
+                        content_blocks.append({"type": "paragraph", "index": para_idx_map[oi]})
+                elif btype == "bullets":
+                    st = int(blk.get("start", 0))
+                    ed = int(blk.get("end", 0))
+                    mapped = [bullet_idx_map[j] for j in range(st, ed) if j in bullet_idx_map]
+                    if mapped:
+                        content_blocks.append({"type": "bullets", "indices": mapped})
+                elif btype == "equation":
+                    oi = blk.get("index")
+                    if oi in eq_idx_map:
+                        content_blocks.append({"type": "equation", "index": eq_idx_map[oi]})
+                elif btype == "code":
+                    oi = blk.get("index")
+                    if oi in code_idx_map:
+                        content_blocks.append({"type": "code", "index": code_idx_map[oi]})
+                elif btype == "table":
+                    oi = blk.get("index")
+                    if oi in tbl_idx_map:
+                        content_blocks.append({"type": "table", "index": tbl_idx_map[oi]})
+                elif btype == "figure":
+                    oi = blk.get("index")
+                    if oi in fig_idx_map:
+                        content_blocks.append({"type": "figure", "index": fig_idx_map[oi]})
 
         # 吸收子节精华，避免信息丢失且控制密度
         for sub in sec.get("subsections", [])[:3]:
@@ -656,6 +784,8 @@ def spec_from_markdown(
             card["tables"] = tables
         if figures:
             card["figures"] = figures
+        if content_blocks:
+            card["content_blocks"] = content_blocks
         cards.append(card)
         idx_counter += 1
 
@@ -723,7 +853,23 @@ def _render_table_html(tbl: dict[str, Any], *, table_idx: int | None = None) -> 
     header_groups = tbl.get("header_groups") or []
     headers = tbl.get("headers") or []
     rows = tbl.get("rows") or []
+    highlight_rows_raw = tbl.get("highlight_rows")
     highlight_row = tbl.get("highlight_row")
+    hl_row_set: set[int] = set()
+    if highlight_rows_raw is not None:
+        hl_row_set = {int(x) for x in highlight_rows_raw}
+    elif highlight_row is not None:
+        hl_row_set = {int(highlight_row)}
+    else:
+        for r_idx, row in enumerate(rows):
+            if not row:
+                continue
+            first_raw = str(row[0]).strip()
+            is_wrapped_bold = bool(re.fullmatch(r"\*\*.+\*\*", first_raw))
+            first_clean = first_raw.replace("**", "").strip()
+            has_ours_kw = any(kw in first_clean for kw in ("Ours", "ours", "本文", "单源引擎"))
+            if is_wrapped_bold or has_ours_kw:
+                hl_row_set.add(r_idx)
     note = str(tbl.get("note") or "").strip()
 
     parts: list[str] = ['<div class="poster-table-wrap">']
@@ -747,8 +893,8 @@ def _render_table_html(tbl: dict[str, Any], *, table_idx: int | None = None) -> 
         parts.append("</tr>")
     parts.append("</thead><tbody>")
     for r_idx, row in enumerate(rows):
-        is_hl = (highlight_row is not None and r_idx == int(highlight_row))
-        tr_cls = ' class="hl-row"' if is_hl else ""
+        is_hl = r_idx in hl_row_set
+        tr_cls = ' class="hl-row row-highlight"' if is_hl else ""
         parts.append(f"<tr{tr_cls}>")
         for c_idx, cell in enumerate(row):
             align_cls = "num-col" if c_idx > 0 else "txt-col"
@@ -768,6 +914,7 @@ def _render_figure_html(
     tmp_dir: Path,
     counter: list[int],
     css_class: str = "poster-figure",
+    fig_idx: int | None = None,
 ) -> str:
     """渲染单张科研插图（支持外部图片路径 Base64 内嵌或内联 chart_spec 现场 300 DPI 出图）。"""
     data_uri = ""
@@ -781,6 +928,9 @@ def _render_figure_html(
     if not data_uri:
         return ""
     caption = str(fig.get("caption") or "").strip()
+    if caption and fig_idx is not None and not re.match(r"^(?:图|Fig\.?)\s*\d", caption, re.IGNORECASE):
+        has_cjk = any("\u4e00" <= ch <= "\u9fff" for ch in caption)
+        caption = f"图 {fig_idx}. {caption}" if has_cjk else f"Fig. {fig_idx}. {caption}"
     cap_html = f'<figcaption class="fig-cap">{_render_rich_text(caption)}</figcaption>' if caption else ""
     return f'<figure class="{css_class}"><img src="{data_uri}" alt="{html.escape(caption)}" />{cap_html}</figure>'
 
@@ -880,26 +1030,31 @@ def _build_poster_html(
                         )
                 inner.append("</div>")
 
-            # 段落
-            for p in sec.get("paragraphs") or []:
-                if str(p).strip():
-                    inner.append(f'<p class="card-p">{_render_rich_text(str(p))}</p>')
+            sec_paras = list(sec.get("paragraphs") or [])
+            sec_bullets = list(sec.get("bullets") or [])
+            sec_eqs = list(sec.get("equations") or [])
+            sec_codes = list(sec.get("code_blocks") or [])
+            sec_tbls = list(sec.get("tables") or [])
+            sec_figs = list(sec.get("figures") or [])
 
-            # 要点列表
-            bullets = [str(b) for b in (sec.get("bullets") or []) if str(b).strip()]
-            if bullets:
-                inner.append('<ul class="card-list">')
-                for b in bullets:
-                    inner.append(f"<li>{_render_rich_text(b)}</li>")
-                inner.append("</ul>")
+            def _emit_paragraph(p_val: Any) -> None:
+                if str(p_val).strip():
+                    inner.append(f'<p class="card-p">{_render_rich_text(str(p_val))}</p>')
 
-            # 离线 LaTeX 公式框
-            for eq in sec.get("equations") or []:
-                if isinstance(eq, dict):
-                    expr = str(eq.get("latex") or eq.get("expr") or "")
-                    eq_num = str(eq.get("number") or "")
+            def _emit_bullets(b_list: list[Any]) -> None:
+                clean_b = [str(b) for b in b_list if str(b).strip()]
+                if clean_b:
+                    inner.append('<ul class="card-list">')
+                    for b in clean_b:
+                        inner.append(f"<li>{_render_rich_text(b)}</li>")
+                    inner.append("</ul>")
+
+            def _emit_equation(eq_val: Any) -> None:
+                if isinstance(eq_val, dict):
+                    expr = str(eq_val.get("latex") or eq_val.get("expr") or "")
+                    eq_num = str(eq_val.get("number") or "")
                 else:
-                    expr = str(eq)
+                    expr = str(eq_val)
                     eq_num = ""
                 if expr.strip():
                     counts["equation_count"] += 1
@@ -908,13 +1063,12 @@ def _build_poster_html(
                         f'<div class="eq-box"><div class="eq-expr">{_render_display_math(expr)}</div>{num_span}</div>'
                     )
 
-            # 代码块（干净等宽框 + 语法标签 + 轻灰底纹）
-            for cb in sec.get("code_blocks") or []:
-                if isinstance(cb, dict):
-                    code_txt = str(cb.get("code") or cb.get("content") or "").strip("\n")
-                    lang_lbl = str(cb.get("lang") or cb.get("language") or "CODE").strip().upper()
+            def _emit_code(cb_val: Any) -> None:
+                if isinstance(cb_val, dict):
+                    code_txt = str(cb_val.get("code") or cb_val.get("content") or "").strip("\n")
+                    lang_lbl = str(cb_val.get("lang") or cb_val.get("language") or "CODE").strip().upper()
                 else:
-                    code_txt = str(cb or "").strip("\n")
+                    code_txt = str(cb_val or "").strip("\n")
                     lang_lbl = "CODE"
                 if code_txt.strip():
                     inner.append(
@@ -924,25 +1078,103 @@ def _build_poster_html(
                         f"</div>"
                     )
 
-            # 学术三线表
-            for tbl in sec.get("tables") or []:
-                if isinstance(tbl, dict) and (tbl.get("headers") or tbl.get("rows")):
+            def _emit_table(tbl_val: Any) -> None:
+                if isinstance(tbl_val, dict) and (tbl_val.get("headers") or tbl_val.get("rows")):
                     counts["table_count"] += 1
-                    inner.append(_render_table_html(tbl, table_idx=counts["table_count"]))
+                    inner.append(_render_table_html(tbl_val, table_idx=counts["table_count"]))
 
-            # 科研插图（外部图或内联 chart_spec）
-            for fig in sec.get("figures") or []:
-                if isinstance(fig, dict):
+            def _emit_figure(fig_val: Any) -> None:
+                if isinstance(fig_val, dict):
                     fig_html = _render_figure_html(
-                        fig,
+                        fig_val,
                         palette_name=palette_name,
                         tmp_dir=tmp_dir,
                         counter=chart_counter,
                         css_class="poster-figure",
+                        fig_idx=counts["figure_count"] + 1,
                     )
                     if fig_html:
                         counts["figure_count"] += 1
                         inner.append(fig_html)
+
+            c_blocks = sec.get("content_blocks")
+            if isinstance(c_blocks, list) and c_blocks:
+                used_p: set[int] = set()
+                used_b: set[int] = set()
+                used_eq: set[int] = set()
+                used_cb: set[int] = set()
+                used_tbl: set[int] = set()
+                used_fig: set[int] = set()
+
+                for blk in c_blocks:
+                    if not isinstance(blk, dict):
+                        continue
+                    btype = str(blk.get("type") or "").strip().lower()
+                    if btype == "paragraph":
+                        bi = blk.get("index")
+                        if isinstance(bi, int) and 0 <= bi < len(sec_paras) and bi not in used_p:
+                            used_p.add(bi)
+                            _emit_paragraph(sec_paras[bi])
+                    elif btype == "bullets":
+                        b_indices = [
+                            bi for bi in (blk.get("indices") or [])
+                            if isinstance(bi, int) and 0 <= bi < len(sec_bullets) and bi not in used_b
+                        ]
+                        if b_indices:
+                            used_b.update(b_indices)
+                            _emit_bullets([sec_bullets[bi] for bi in b_indices])
+                    elif btype == "equation":
+                        bi = blk.get("index")
+                        if isinstance(bi, int) and 0 <= bi < len(sec_eqs) and bi not in used_eq:
+                            used_eq.add(bi)
+                            _emit_equation(sec_eqs[bi])
+                    elif btype == "code":
+                        bi = blk.get("index")
+                        if isinstance(bi, int) and 0 <= bi < len(sec_codes) and bi not in used_cb:
+                            used_cb.add(bi)
+                            _emit_code(sec_codes[bi])
+                    elif btype == "table":
+                        bi = blk.get("index")
+                        if isinstance(bi, int) and 0 <= bi < len(sec_tbls) and bi not in used_tbl:
+                            used_tbl.add(bi)
+                            _emit_table(sec_tbls[bi])
+                    elif btype == "figure":
+                        bi = blk.get("index")
+                        if isinstance(bi, int) and 0 <= bi < len(sec_figs) and bi not in used_fig:
+                            used_fig.add(bi)
+                            _emit_figure(sec_figs[bi])
+
+                # 兜底输出未收录在 content_blocks 中的剩余元素（例如从子节吸收的要点/图表）
+                for idx_p, p in enumerate(sec_paras):
+                    if idx_p not in used_p:
+                        _emit_paragraph(p)
+                rem_bullets = [sec_bullets[idx_b] for idx_b in range(len(sec_bullets)) if idx_b not in used_b]
+                if rem_bullets:
+                    _emit_bullets(rem_bullets)
+                for idx_eq, eq in enumerate(sec_eqs):
+                    if idx_eq not in used_eq:
+                        _emit_equation(eq)
+                for idx_cb, cb in enumerate(sec_codes):
+                    if idx_cb not in used_cb:
+                        _emit_code(cb)
+                for idx_tbl, tbl in enumerate(sec_tbls):
+                    if idx_tbl not in used_tbl:
+                        _emit_table(tbl)
+                for idx_fig, fig in enumerate(sec_figs):
+                    if idx_fig not in used_fig:
+                        _emit_figure(fig)
+            else:
+                for p in sec_paras:
+                    _emit_paragraph(p)
+                _emit_bullets(sec_bullets)
+                for eq in sec_eqs:
+                    _emit_equation(eq)
+                for cb in sec_codes:
+                    _emit_code(cb)
+                for tbl in sec_tbls:
+                    _emit_table(tbl)
+                for fig in sec_figs:
+                    _emit_figure(fig)
 
             # 核心结论条
             takeaway = str(sec.get("takeaway") or "").strip()
@@ -1121,6 +1353,10 @@ def _build_poster_html(
 @page {{
   size: {width_mm:.2f}mm {height_mm:.2f}mm;
   margin: 0;
+}}
+:root {{
+  --accent: {accent};
+  --surface: {card_bg};
 }}
 * {{ box-sizing: border-box; }}
 html, body {{
@@ -1358,10 +1594,14 @@ html, body {{
 }}
 .poster-table .txt-col {{ text-align: left; }}
 .poster-table .num-col {{ text-align: right; font-family: {fonts['num']}; }}
-.poster-table tbody tr.hl-row {{
-  background: {accent_soft};
+.poster-table tbody tr.hl-row,
+.poster-table tbody tr.row-highlight {{
+  background: color-mix(in srgb, var(--accent) 9%, var(--surface));
   font-weight: 700;
   color: {accent_dark};
+}}
+.poster-table tbody tr.row-highlight td:first-child {{
+  border-left: 3.5px solid var(--accent);
 }}
 .poster-table-note {{
   font-size: {round(13.5 * s, 1)}px;
