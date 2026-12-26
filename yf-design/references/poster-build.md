@@ -1,13 +1,14 @@
-# 构建、参考图套色、离线调参、社媒多页卡片、学术展板与图形摘要导出（v5.2.0）
+# 构建、商品实拍直出、3mm 出血裁切、真分组 PSD、社媒卡片与学术展板导出（v5.6.0）
 
 ## 商业社媒多页视觉卡片与长信息图（`scripts/social_cards.py` / `yf_design.py cards`）
 
 - **4 画幅 × 4 艺术母版 × 5 页型**：支持 `xiaohongshu`（`1080×1440` 3:4）、`instagram`（`1080×1350` 4:5）、`square`（`1080×1080` 1:1）与 `long-infographic`（`1080×auto` 公众号/知乎垂直长图），覆盖 `editorial-magazine`、`swiss-grid`、`data-infographic`（内嵌矢量 SVG 趋势折线/对比条形图）与 `product-showcase` 4 套编辑级母版，混排 `cover`/`points`/`data`/`compare`/`cta`（含矢量 QR 码）。
-- **单次 Chromium 批量直出与溢出自愈**：自动监测每页 DOM 溢出并多档自适应收敛字号，一次性产出高清 PNG、合订多页 PDF、总览网格拼图 `overview-grid.png`、`cards_manifest.json` 及可选 `--psd` 分层 PSD；支持 `--reference-image` 参考图抽色套用。
+- **单次 Chromium 批量直出、商图直嵌与溢出自愈**：自动监测每页 DOM 溢出并多档自适应收敛字号；`data`/`chart` 页支持直接传入 `chart_spec`（`viz_editorial.py` 14 类矢量商图）或 `data_path`（`.csv`/`.xlsx` 自动推断），一次性产出高清 PNG、合订多页 PDF、总览拼图 `overview-grid.png`、`cards_manifest.json` 及可选 `--psd --psd-grouped` 真分组 PSD；支持 `--reference-image` 参考图抽色套用。
 
-## 5 模板工厂、参考图一键套色与离线调参闭环
+## 5 模板工厂、商品实拍直出闭环（`product-flow`）、印前出血与离线调参
 
-- **5 模板工厂（`scripts/poster_factory.py`）**：一键生成 `event-poster`、`academic-poster`、`product-launch`、`social-cover`、`recruit-poster`，内联 `brand_kit.py` 品牌 SVG 与 `qr_svg.py` 矢量二维码、挂载 `data-yf-layer`/`data-yf-edit`，支持 `--platforms wechat,xiaohongshu,github` 单次 Chromium 批量出图。
+- **5 模板工厂与商图直嵌（`scripts/poster_factory.py`）**：一键生成 `event-poster`、`academic-poster`、`product-launch`、`social-cover`、`recruit-poster`，内联 `brand_kit.py` 品牌 SVG、`qr_svg.py` 矢量二维码及可选 `viz_editorial` 14 类矢量商图（`chart_spec`/`data_path`），挂载 `data-yf-layer`/`data-yf-edit`，支持 `--platforms` 批量出图、`--psd-grouped` 真 Photoshop 图层组文件夹（`lsct`）与 `--bleed-mm 3 --crop-marks` 印前出血裁切 PDF/PNG（含四角裁切线、十字套准标与 OKLCH 色标条）。
+- **商品实拍一键直出闭环（`poster_factory.py product-flow`）**：传入商品实拍原图 → 离线 GrabCut + `PyMatting` 去色溢抠图 → 自动抽色 → 工作室双层物理阴影实景合成 → 一步交付 2K 新品海报 + 真分组 PSD + 3mm 出血印前 PDF + 配套小红书 3:4 轮播卡片套组。
 - **参考图一键套色与外部主题**：传 `--reference-image <参考图>` 自动调用 `extract_palette.py` 提取 OKLCH 主题并做 WCAG 对比度校正，落盘 `extracted_theme.json` 并透传全链路（HTML/PNG/JPG/PDF/PSD）；或直接传 `--theme <theme.json>` 套用外部主题。
 - **单文件离线调参工作台（`scripts/poster_studio.py`）**：`poster_factory.py studio` 或 `build --with-studio` 生成零外链 `poster_studio.html`，支持 5 模板与 6 画幅实时预览、浏览器端拖入参考图 Canvas OKLCH 即时抽色与 WCAG 读数、10 套策展色板、浅/深模式与灰度审阅，以及一键导出 `poster_spec.json` + `theme.json` 回灌 `poster_factory.py build`。
 - **手写源稿与样式持久化**：手写项目可从 [starter.html](../assets/starter.html) 起步，唯一根元素标 `data-yf-poster`，可改字字段标 `data-yf-edit="字段名"`；离线 `href`/`xlink:href` 仅允许页内片段，`theme.json` 含 `bg`/`ink`/`accent`（3/6 位 hex）与 `polarity`（`light`/`dark`）。浏览器点「保存改稿 HTML」可下载独立源稿并保留配色与字体；重建时 `--theme` / `--palette` / `--font-style` 按优先级覆盖保存设置。
@@ -20,9 +21,10 @@
 ## 命令示例
 
 ```powershell
-# 1. 海报工厂：参考图一键套色 + 同步产出离线调参器 + 多平台社媒封面
+# 1. 海报工厂：参考图套色 / 商品实拍一键直出 / 3mm 印前出血 / 真分组 PSD / 多平台社媒封面
 python -X utf8 "<技能目录>/scripts/poster_factory.py" list
-python -X utf8 "<技能目录>/scripts/poster_factory.py" build --template event-poster --title "秩序与留白" --reference-image ref.jpg --with-studio --out-dir dist --strict-aesthetic --audit-grayscale
+python -X utf8 "<技能目录>/scripts/poster_factory.py" build --template event-poster --title "秩序与留白" --reference-image ref.jpg --psd-grouped --bleed-mm 3 --crop-marks --with-studio --out-dir dist --strict-aesthetic
+python -X utf8 "<技能目录>/scripts/poster_factory.py" product-flow product.jpg --out-dir dist/launch --brand "松烟造物" --title "松烟青釉香薰" --bleed-mm 3 --scale 2 --json
 python -X utf8 "<技能目录>/scripts/poster_factory.py" build --template social-cover --spec poster_spec.json --theme theme.json --platforms wechat,xiaohongshu,github --out-dir dist-social --strict-aesthetic
 python -X utf8 "<技能目录>/scripts/poster_studio.py" --out dist/poster_studio.html --template event-poster --palette warm-editorial
 

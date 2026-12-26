@@ -13,7 +13,7 @@ import sys
 from typing import Any
 
 import numpy as np
-from PIL import Image, ImageChops, ImageCms, ImageOps
+from PIL import Image, ImageChops, ImageCms, ImageDraw, ImageOps
 from psd_tools import PSDImage
 from psd_tools.api.layers import PixelLayer
 
@@ -206,10 +206,10 @@ def grabcut_subject_mask(
         raise ValueError("离线 GrabCut 需要至少 4×4 像素的源图。")
 
     bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
-    lab = cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB).astype(np.float32)
+    lab = cv2.cvtColor(rgb, cv2.COLOR_RGB2LAB).astype(np.float32)
 
-    by = min(max(2, int(round(h * 0.05))), max(1, h // 4))
-    bx = min(max(2, int(round(w * 0.05))), max(1, w // 4))
+    by = min(max(2, int(round(h * 0.06))), max(1, h // 4))
+    bx = min(max(2, int(round(w * 0.06))), max(1, w // 4))
     border_parts = [
         lab[:by, :].reshape(-1, 3),
         lab[h - by :, :].reshape(-1, 3),
@@ -217,10 +217,16 @@ def grabcut_subject_mask(
         lab[by : h - by, w - bx :].reshape(-1, 3),
     ]
     border_pixels = np.concatenate([p for p in border_parts if p.size > 0], axis=0)
-    bg_median = np.median(border_pixels, axis=0)
-    dist = np.linalg.norm(lab - bg_median[None, None, :], axis=-1)
-    border_dists = np.linalg.norm(border_pixels - bg_median[None, :], axis=-1)
+    border_lab = np.median(border_pixels, axis=0)
+    delta_e = np.linalg.norm(lab - border_lab[None, None, :], axis=-1)
+    border_dists = np.linalg.norm(border_pixels - border_lab[None, :], axis=-1)
+    border_std = float(np.std(border_dists))
     noise_floor = max(8.0, float(np.percentile(border_dists, 95)) * 1.35)
+
+    gray_u8 = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+    canny_edges = cv2.Canny(gray_u8, 60, 150)
+    close_k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+    edge_closed = cv2.morphologyEx(canny_edges, cv2.MORPH_CLOSE, close_k, iterations=1)
 
     gc_mask = np.full((h, w), cv2.GC_PR_BGD, dtype=np.uint8)
     bgd_model = np.zeros((1, 65), np.float64)
@@ -243,6 +249,11 @@ def grabcut_subject_mask(
         )
         return rect_mask
 
+    ob_y = min(max(3, int(round(h * 0.04))), max(1, h // 6))
+    ob_x = min(max(3, int(round(w * 0.04))), max(1, w // 6))
+    interior = np.zeros((h, w), dtype=bool)
+    interior[ob_y : h - ob_y, ob_x : w - ob_x] = True
+
     if fg_rect is not None:
         rx, ry, rw, rh = (int(v) for v in fg_rect)
         if rw <= 0 or rh <= 0:
@@ -252,7 +263,7 @@ def grabcut_subject_mask(
         x1 = max(x0 + 1, min(w, rx + rw))
         y1 = max(y0 + 1, min(h, ry + rh))
         gc_mask[:, :] = cv2.GC_BGD
-        roi_dist = dist[y0:y1, x0:x1]
+        roi_dist = delta_e[y0:y1, x0:x1]
         roi_pr_thr = max(noise_floor, float(np.percentile(roi_dist, 45)))
         roi_fg_thr = max(noise_floor + 10.0, float(np.percentile(roi_dist, 78)))
         roi_mask = np.full((y1 - y0, x1 - x0), cv2.GC_PR_BGD, dtype=np.uint8)
@@ -270,23 +281,34 @@ def grabcut_subject_mask(
         else:
             cv2.grabCut(bgr, gc_mask, (x0, y0, x1 - x0, y1 - y0), bgd_model, fgd_model, 5, cv2.GC_INIT_WITH_RECT)
     else:
-        ob_y = min(max(3, int(round(h * 0.03))), max(1, h // 6))
-        ob_x = min(max(3, int(round(w * 0.03))), max(1, w // 6))
         gc_mask[:ob_y, :] = cv2.GC_BGD
         gc_mask[h - ob_y :, :] = cv2.GC_BGD
         gc_mask[:, :ob_x] = cv2.GC_BGD
         gc_mask[:, w - ob_x :] = cv2.GC_BGD
 
-        interior = np.zeros((h, w), dtype=bool)
-        interior[ob_y : h - ob_y, ob_x : w - ob_x] = True
-        inner_dist = dist[interior]
+        core_y = min(max(ob_y + 2, int(round(h * 0.06))), max(1, h // 4))
+        core_x = min(max(ob_x + 2, int(round(w * 0.06))), max(1, w // 4))
+        core_region = np.zeros((h, w), dtype=bool)
+        core_region[core_y : h - core_y, core_x : w - core_x] = True
+
+        pr_fg_thr = max(18.0, 3.2 * border_std)
+        fg_thr = max(30.0, 4.2 * border_std)
+        inner_dist = delta_e[interior]
         salient = inner_dist[inner_dist > noise_floor]
-        if salient.size >= 4:
+
+        high_salient = interior & (delta_e >= pr_fg_thr)
+        if int(high_salient.sum()) < 4 and salient.size >= 4:
             pr_fg_thr = max(noise_floor + 2.0, float(np.percentile(salient, 20)))
             fg_thr = max(noise_floor + 10.0, float(np.percentile(salient, 62)))
-            pr_fg_mask = interior & (dist >= pr_fg_thr)
-            gc_mask[pr_fg_mask] = cv2.GC_PR_FGD
-            sure_fg = (interior & (dist >= fg_thr)).astype(np.uint8)
+            high_salient = interior & (delta_e >= pr_fg_thr)
+
+        if int(high_salient.sum()) >= 4:
+            edge_salient = interior & (edge_closed > 0) & (delta_e >= max(12.0, 2.2 * border_std))
+            gc_mask[high_salient | edge_salient] = cv2.GC_PR_FGD
+            sure_fg = (core_region & (delta_e >= fg_thr)).astype(np.uint8)
+            if sure_fg.sum() < 9 and salient.size >= 9:
+                fallback_fg_thr = max(noise_floor + 10.0, float(np.percentile(salient, 62)))
+                sure_fg = (core_region & (delta_e >= fallback_fg_thr)).astype(np.uint8)
             if sure_fg.sum() >= 9:
                 eroded_fg = cv2.erode(sure_fg, np.ones((3, 3), np.uint8), iterations=1)
                 if eroded_fg.any():
@@ -305,20 +327,67 @@ def grabcut_subject_mask(
         gc_mask = _run_rect_fallback()
         fg_bin = np.where((gc_mask == cv2.GC_FGD) | (gc_mask == cv2.GC_PR_FGD), 255, 0).astype(np.uint8)
 
-    # 轻度开闭形态学清理细碎噪点，并移除占总前景面积 < 1.5% 的孤立碎块
+    # 轻度开闭形态学清理细碎噪点
     small_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
     fg_bin = cv2.morphologyEx(fg_bin, cv2.MORPH_OPEN, small_kernel, iterations=1)
     fg_bin = cv2.morphologyEx(fg_bin, cv2.MORPH_CLOSE, small_kernel, iterations=1)
     total_fg = int((fg_bin > 0).sum())
     if total_fg > 0:
         num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(fg_bin, connectivity=8)
-        min_area = max(1.0, total_fg * 0.015)
-        cleaned = np.zeros_like(fg_bin)
-        for label_id in range(1, num_labels):
-            if stats[label_id, cv2.CC_STAT_AREA] >= min_area:
-                cleaned[labels == label_id] = 255
-        if cleaned.max() > 0:
-            fg_bin = cleaned
+        if num_labels > 1:
+            areas = stats[1:, cv2.CC_STAT_AREA]
+            main_id = int(np.argmax(areas)) + 1
+            mx0 = int(stats[main_id, cv2.CC_STAT_LEFT])
+            my0 = int(stats[main_id, cv2.CC_STAT_TOP])
+            mx1 = mx0 + int(stats[main_id, cv2.CC_STAT_WIDTH])
+            my1 = my0 + int(stats[main_id, cv2.CC_STAT_HEIGHT])
+
+            main_mask = np.where(labels == main_id, 255, 0).astype(np.uint8)
+            near_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (17, 17))
+            near_main = cv2.dilate(main_mask, near_kernel, iterations=1) > 0
+
+            min_area = max(1.0, total_fg * 0.015)
+            cleaned = main_mask.copy()
+            for label_id in range(1, num_labels):
+                if label_id == main_id:
+                    continue
+                comp = labels == label_id
+                area = int(stats[label_id, cv2.CC_STAT_AREA])
+                cy1 = int(stats[label_id, cv2.CC_STAT_TOP]) + int(stats[label_id, cv2.CC_STAT_HEIGHT])
+                is_adj_salient = (
+                    bool(np.any(comp & near_main))
+                    and cy1 <= my1
+                    and float(delta_e[comp].mean()) >= 22.0
+                )
+                if area >= min_area or is_adj_salient:
+                    cleaned[comp] = 255
+
+            # 兜底召回被 GrabCut 误切但紧邻主体上方/内部（≤8px）且高显著（ΔE >= 22.0）的组件（如暖金色黄铜瓶盖）
+            if fg_rect is None:
+                extra_salient = ((cleaned == 0) & interior & (delta_e >= 22.0)).astype(np.uint8) * 255
+                if extra_salient.max() > 0:
+                    e_num, e_labels, e_stats, _ = cv2.connectedComponentsWithStats(extra_salient, connectivity=8)
+                    near_cleaned = cv2.dilate(cleaned, near_kernel, iterations=1) > 0
+                    for eid in range(1, e_num):
+                        e_area = int(e_stats[eid, cv2.CC_STAT_AREA])
+                        if e_area < 16:
+                            continue
+                        ex0 = int(e_stats[eid, cv2.CC_STAT_LEFT])
+                        ey0 = int(e_stats[eid, cv2.CC_STAT_TOP])
+                        ex1 = ex0 + int(e_stats[eid, cv2.CC_STAT_WIDTH])
+                        ey1 = ey0 + int(e_stats[eid, cv2.CC_STAT_HEIGHT])
+                        e_comp = e_labels == eid
+                        if (
+                            ey1 <= my1
+                            and ex0 >= mx0 - 16
+                            and ex1 <= mx1 + 16
+                            and bool(np.any(e_comp & near_cleaned))
+                            and float(delta_e[e_comp].mean()) >= 22.0
+                        ):
+                            cleaned[e_comp] = 255
+
+            if cleaned.max() > 0:
+                fg_bin = cleaned
 
     # 外边界泛洪填充求反（Border Flood-Fill Hole Closing）：
     # 凡未与画布外边界连通的封闭内部空洞（如瓶身浅色纸标、按钮或高光区）全部填实为前景
@@ -335,15 +404,22 @@ def grabcut_subject_mask(
     eroded = cv2.erode(fg_bin, band_kernel, iterations=1)
     edge_band = (dilated > 0) & (eroded == 0)
 
-    guide_gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY).astype(np.float32) / 255.0
+    guide_gray = gray_u8.astype(np.float32) / 255.0
     src_mask = fg_bin.astype(np.float32) / 255.0
     guided = _guided_filter_gray(guide_gray, src_mask, radius=max(2, fr), eps=1e-3)
 
-    alpha = np.zeros((h, w), dtype=np.uint8)
-    alpha[eroded > 0] = 255
-    alpha[edge_band] = np.clip(np.rint(guided[edge_band] * 255.0), 0, 255).astype(np.uint8)
+    alpha_f = np.zeros((h, w), dtype=np.float32)
+    alpha_f[eroded > 0] = 1.0
+    alpha_f[edge_band] = np.clip(guided[edge_band], 0.0, 1.0)
+    # 微弱内缩 0.5px 并压低外缘半透明残渣，消除瓶颈顶边 1–2px 浅灰白边
+    shrink_k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+    alpha_eroded_1px = cv2.erode(alpha_f, shrink_k, iterations=1)
+    alpha_shrunk = np.where(alpha_f < 0.99, 0.5 * alpha_f + 0.5 * alpha_eroded_1px, alpha_f)
+    alpha_shrunk = np.where((fg_bin == 0) & (alpha_shrunk < 0.35), alpha_shrunk * 0.35, alpha_shrunk)
+
+    alpha = np.clip(np.rint(alpha_shrunk * 255.0), 0, 255).astype(np.uint8)
     # 裁剪极微弱外围 Alpha 残留噪声，同时钳位近不透明边缘
-    alpha[alpha <= 3] = 0
+    alpha[alpha <= 4] = 0
     alpha[alpha >= 252] = 255
 
     mask = Image.fromarray(alpha, mode="L")
@@ -393,6 +469,280 @@ def subject_mask(
     if mask.size != image.size or low >= 235 or high < 32:
         raise ValueError("未得到明确主体边界，请用经过核验的 --mask 或 --plan 分层。")
     return mask
+
+
+def decontaminate_foreground(
+    image: Image.Image,
+    alpha: Image.Image,
+    *,
+    fine_radius: int = 5,
+    coarse_radius: int = 17,
+) -> Image.Image:
+    """基于 PyMatting 抠图方程 I = αF + (1-α)B 的纯 NumPy/OpenCV 多尺度前景去色溢。"""
+    import cv2
+
+    orig_rgb_u8 = np.asarray(image.convert("RGB"), dtype=np.uint8)
+    alpha_l = alpha.convert("L")
+    if alpha_l.size != image.size:
+        raise ValueError(f"alpha 尺寸 {alpha_l.size} 与图像尺寸 {image.size} 不一致。")
+    alpha_u8 = np.asarray(alpha_l, dtype=np.uint8)
+
+    rgb = orig_rgb_u8.astype(np.float32) / 255.0
+    a = alpha_u8.astype(np.float32) / 255.0
+
+    fg_mask = (a >= 0.92).astype(np.float32)
+    bg_mask = (a <= 0.08).astype(np.float32)
+
+    fg_global = (
+        rgb[fg_mask > 0.5].mean(axis=0, dtype=np.float32)
+        if np.any(fg_mask > 0.5)
+        else rgb.mean(axis=(0, 1), dtype=np.float32)
+    )
+    bg_global = (
+        rgb[bg_mask > 0.5].mean(axis=0, dtype=np.float32)
+        if np.any(bg_mask > 0.5)
+        else rgb.mean(axis=(0, 1), dtype=np.float32)
+    )
+
+    k_fine = 2 * max(1, int(fine_radius)) + 1
+    k_coarse = 2 * max(1, int(coarse_radius)) + 1
+
+    def _extrapolate(mask_f: np.ndarray, fallback: np.ndarray) -> np.ndarray:
+        weighted = rgb * mask_f[..., None]
+        num_f = cv2.GaussianBlur(weighted, (k_fine, k_fine), 0, borderType=cv2.BORDER_REFLECT)
+        den_f = cv2.GaussianBlur(mask_f, (k_fine, k_fine), 0, borderType=cv2.BORDER_REFLECT)
+        est_f = num_f / (den_f[..., None] + 1e-6)
+
+        num_c = cv2.GaussianBlur(weighted, (k_coarse, k_coarse), 0, borderType=cv2.BORDER_REFLECT)
+        den_c = cv2.GaussianBlur(mask_f, (k_coarse, k_coarse), 0, borderType=cv2.BORDER_REFLECT)
+        est_c = num_c / (den_c[..., None] + 1e-6)
+
+        est = np.where(
+            den_f[..., None] >= 1e-3,
+            est_f,
+            np.where(den_c[..., None] >= 1e-3, est_c, fallback[None, None, :]),
+        )
+        return np.clip(est, 0.0, 1.0)
+
+    fg_est = _extrapolate(fg_mask, fg_global)
+    bg_est = _extrapolate(bg_mask, bg_global)
+
+    band = (a > 0.01) & (a < 0.98)
+    out_u8 = orig_rgb_u8.copy()
+    if np.any(band):
+        a3 = a[..., None]
+        denom = a3 * a3 + (1.0 - a3) * (1.0 - a3) + 1e-4
+        residual = rgb - (a3 * fg_est + (1.0 - a3) * bg_est)
+        fg_clean = np.clip(fg_est + a3 * residual / denom, 0.0, 1.0)
+        out_u8[band] = np.clip(np.rint(fg_clean[band] * 255.0), 0, 255).astype(np.uint8)
+
+    rgba = Image.fromarray(out_u8, mode="RGB").convert("RGBA")
+    rgba.putalpha(alpha_l)
+    return rgba
+
+
+def extract_subject_rgba(
+    image: Image.Image,
+    *,
+    mask: Image.Image | None = None,
+    engine: str = "auto",
+    fg_rect: tuple[int, int, int, int] | None = None,
+    decontaminate: bool = True,
+) -> Image.Image:
+    """提取主体透明 RGBA，默认启用多尺度去色溢。"""
+    if mask is None:
+        if image.mode == "RGBA" and image.getchannel("A").getextrema()[0] < 255:
+            alpha = image.getchannel("A")
+        else:
+            alpha = subject_mask(image, engine=engine, fg_rect=fg_rect)
+    else:
+        alpha = mask.convert("L")
+    if decontaminate:
+        return decontaminate_foreground(image, alpha)
+    out = image.convert("RGBA")
+    out.putalpha(alpha)
+    return out
+
+
+def composite_subject_on_scene(
+    subject_rgba: Image.Image,
+    scene_bg: Image.Image | str,
+    *,
+    box: tuple[int, int, int, int] | None = None,
+    contact_shadow: bool = True,
+    ambient_shadow: bool = True,
+    light_wrap: float = 0.16,
+    shadow_opacity: float = 0.36,
+) -> Image.Image:
+    """将抠出主体合成至目标场景：近地接触阴影 + 柔和环境投影 + 边缘光回渗。"""
+    import cv2
+
+    subj = subject_rgba.convert("RGBA")
+    bbox = subj.getchannel("A").getbbox()
+    trimmed = subj.crop(bbox) if bbox is not None else subj
+
+    if isinstance(scene_bg, str):
+        raw_bg = scene_bg.strip()
+        if raw_bg.startswith("#"):
+            bg_color = read_color(raw_bg)
+            assert bg_color is not None
+            if box is not None:
+                cw = max(box[2] + 64, subj.width)
+                ch = max(box[3] + 64, subj.height)
+            else:
+                cw = max(subj.width, int(round(trimmed.width / 0.58)))
+                ch = max(subj.height, int(round(trimmed.height / 0.66)))
+            bg = Image.new("RGBA", (cw, ch), (*bg_color, 255))
+        else:
+            bg_path = Path(raw_bg)
+            if not bg_path.is_file():
+                raise ValueError(f"未找到合成背景文件：{scene_bg}")
+            bg = load_image(bg_path).convert("RGBA")
+    else:
+        bg = scene_bg.convert("RGBA")
+
+    if bbox is None:
+        return bg.copy()
+
+    bg_w, bg_h = bg.size
+    if box is None:
+        bw = max(1, int(round(bg_w * 0.58)))
+        bh = max(1, int(round(bg_h * 0.66)))
+        bx0 = (bg_w - bw) // 2
+        by1 = int(round(bg_h * 0.84))
+        by0 = max(0, by1 - bh)
+        target_box = (bx0, by0, bx0 + bw, by1)
+    else:
+        target_box = tuple(int(v) for v in box)
+
+    box_w = max(1, target_box[2] - target_box[0])
+    box_h = max(1, target_box[3] - target_box[1])
+    scale = min(box_w / max(1, trimmed.width), box_h / max(1, trimmed.height))
+    new_w = max(1, int(round(trimmed.width * scale)))
+    new_h = max(1, int(round(trimmed.height * scale)))
+    resized = trimmed.resize((new_w, new_h), Image.Resampling.LANCZOS)
+
+    paste_x = target_box[0] + (box_w - new_w) // 2
+    paste_y = target_box[3] - new_h
+
+    # 采样场景底部环境色并压暗作为阴影色，绝不使用死黑 #000000
+    bg_rgb = np.asarray(bg.convert("RGB"), dtype=np.float32)
+    sample_y0 = max(0, int(round(bg_h * 0.72)))
+    bottom_median = np.median(bg_rgb[sample_y0:, :, :].reshape(-1, 3), axis=0)
+    shadow_rgb = tuple(int(v) for v in np.clip(bottom_median * 0.24, 14.0, 72.0))
+
+    canvas = bg.copy()
+    subj_alpha = np.asarray(resized.getchannel("A"), dtype=np.uint8)
+    s_op = float(np.clip(shadow_opacity, 0.0, 1.0))
+
+    # 检测主体底部接地基线 y_base 与底缘有效支撑宽度 base_w（底部 6% 高度范围内不透明像素水平跨度）
+    ys, xs = np.nonzero(subj_alpha >= 128)
+    if ys.size > 0:
+        local_bottom = int(ys.max())
+        foot_band = ys >= max(0, local_bottom - max(2, int(round(new_h * 0.06))))
+        foot_xs = xs[foot_band]
+        foot_x0 = paste_x + int(foot_xs.min())
+        foot_x1 = paste_x + int(foot_xs.max())
+        y_base = float(paste_y + local_bottom)
+    else:
+        foot_x0 = paste_x + int(round(new_w * 0.15))
+        foot_x1 = paste_x + int(round(new_w * 0.85))
+        y_base = float(paste_y + new_h - 1)
+
+    base_w = float(max(12, foot_x1 - foot_x0))
+    cx = (foot_x0 + foot_x1) / 2.0
+    op_scale = float(np.clip(s_op / 0.36, 0.0, 1.5))
+
+    def _draw_elliptical_shadow(
+        center_x: float,
+        center_y: float,
+        width: float,
+        height: float,
+        blur_px: float,
+        opacity: float,
+    ) -> Image.Image:
+        mask_img = Image.new("L", (bg_w, bg_h), 0)
+        draw = ImageDraw.Draw(mask_img)
+        rx = max(3.0, width * 0.5)
+        ry = max(2.0, height * 0.5)
+        draw.ellipse((center_x - rx, center_y - ry, center_x + rx, center_y + ry), fill=255)
+        arr = np.asarray(mask_img, dtype=np.float32) / 255.0
+        rad = max(1, int(round(blur_px)))
+        k = 2 * rad + 1
+        blurred = cv2.GaussianBlur(arr, (k, k), 0)
+        alpha_u8 = np.clip(np.rint(blurred * min(0.92, opacity * op_scale) * 255.0), 0, 255).astype(np.uint8)
+        layer = Image.new("RGBA", (bg_w, bg_h), (*shadow_rgb, 0))
+        layer.putalpha(Image.fromarray(alpha_u8, mode="L"))
+        return layer
+
+    # 三层真实商业棚拍台面椭圆物理阴影（近实远虚、严格水平贴地、纵向总延伸 <= 0.16 * base_w）
+    # 1. 外围环境漫射底影（Ambient Floor Falloff）
+    if ambient_shadow and s_op > 0.0:
+        amb_layer = _draw_elliptical_shadow(
+            center_x=cx + 0.06 * base_w,
+            center_y=y_base + 0.025 * base_w,
+            width=1.36 * base_w,
+            height=max(18.0, 0.115 * base_w),
+            blur_px=0.11 * base_w,
+            opacity=0.10,
+        )
+        canvas = Image.alpha_composite(canvas, amb_layer)
+
+        # 2. 中层柔化台面影（Soft Ground Shadow）
+        soft_layer = _draw_elliptical_shadow(
+            center_x=cx + 0.03 * base_w,
+            center_y=y_base + 0.015 * base_w,
+            width=1.14 * base_w,
+            height=max(12.0, 0.075 * base_w),
+            blur_px=0.065 * base_w,
+            opacity=0.20,
+        )
+        canvas = Image.alpha_composite(canvas, soft_layer)
+
+    # 3. 核心接触影（Contact AO，紧贴瓶底消除漂浮感）
+    if contact_shadow and s_op > 0.0:
+        contact_layer = _draw_elliptical_shadow(
+            center_x=cx,
+            center_y=y_base,
+            width=0.94 * base_w,
+            height=max(6.0, 0.035 * base_w),
+            blur_px=0.022 * base_w,
+            opacity=0.42,
+        )
+        canvas = Image.alpha_composite(canvas, contact_layer)
+
+    # 3. Edge Light-Wrap（边缘环境光回渗）
+    placed = resized
+    lw = float(max(0.0, light_wrap))
+    if lw > 0.0:
+        x0 = max(0, paste_x)
+        y0 = max(0, paste_y)
+        x1 = min(bg_w, paste_x + new_w)
+        y1 = min(bg_h, paste_y + new_h)
+        if x1 > x0 and y1 > y0:
+            sx0, sy0 = x0 - paste_x, y0 - paste_y
+            sx1, sy1 = sx0 + (x1 - x0), sy0 + (y1 - y0)
+            bg_patch = np.asarray(canvas.crop((x0, y0, x1, y1)).convert("RGB"), dtype=np.float32)
+            r_glow = max(3, int(round(min(new_w, new_h) * 0.04)))
+            k_glow = 2 * r_glow + 1
+            bg_glow = cv2.GaussianBlur(bg_patch, (k_glow, k_glow), 0, borderType=cv2.BORDER_REFLECT)
+
+            subj_arr = np.asarray(resized, dtype=np.float32).copy()
+            sub_a = subj_arr[sy0:sy1, sx0:sx1, 3]
+            fg_bin = (sub_a >= 128.0).astype(np.uint8) * 255
+            k_erode = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
+            eroded = cv2.erode(fg_bin, k_erode, iterations=1)
+            ring = ((fg_bin > 0) & (eroded == 0)).astype(np.float32)
+            ring_soft = cv2.GaussianBlur(ring, (5, 5), 0)
+            w_wrap = np.clip(ring_soft * lw, 0.0, 0.5)[..., None]
+            subj_arr[sy0:sy1, sx0:sx1, :3] = (
+                subj_arr[sy0:sy1, sx0:sx1, :3] * (1.0 - w_wrap) + bg_glow * w_wrap
+            )
+            placed = Image.fromarray(np.clip(np.rint(subj_arr), 0, 255).astype(np.uint8), mode="RGBA")
+
+    fg_layer = Image.new("RGBA", (bg_w, bg_h), (0, 0, 0, 0))
+    fg_layer.paste(placed, (paste_x, paste_y))
+    return Image.alpha_composite(canvas, fg_layer)
 
 
 def split_alpha(patch: Image.Image, mask: Image.Image) -> tuple[Image.Image, Image.Image]:
@@ -662,14 +1012,22 @@ def main() -> None:
                         help="主体抠图引擎：auto（优先 rembg，缺失时降级 grabcut）、rembg 或 grabcut")
     parser.add_argument("--fg-rect", type=parse_fg_rect, default=None,
                         help="可选：GrabCut 前景框选区域 x,y,w,h")
+    parser.add_argument("--decontaminate", action="store_true",
+                        help="对提取主体执行 PyMatting 多尺度前景去色溢")
+    parser.add_argument("--composite-bg", type=str, default=None,
+                        help="实景合成背景图片路径或 #RRGGBB 色值")
+    parser.add_argument("--out-composite", type=Path, default=None,
+                        help="带物理接触阴影的实景合成 PNG 输出路径")
     parser.add_argument("--json", dest="as_json", action="store_true",
                         help="以 JSON 输出导出路径、实际引擎、图层列表、画布尺寸与核验图路径")
     args = parser.parse_args()
     if args.as_json:
         configure_utf8_stdio()
     batch = len(args.sources) > 1
-    if batch and (args.out or args.plan or args.mask):
-        parser.error("--out、--plan 和 --mask 适用于单个源文件。")
+    if batch and (args.out or args.plan or args.mask or args.out_composite):
+        parser.error("--out、--plan、--mask 和 --out-composite 适用于单个源文件。")
+    if bool(args.composite_bg) != bool(args.out_composite):
+        parser.error("--composite-bg 与 --out-composite 须同时指定。")
     jobs = [(source, args.out or (args.out_dir or source.parent / "dist") / f"{source.stem}.psd")
             for source in args.sources]
     source_paths = {path.resolve() for path in [*args.sources, args.mask, args.plan] if path}
@@ -700,6 +1058,25 @@ def main() -> None:
         output.parent.mkdir(parents=True, exist_ok=True)
         write_artifact(output, data)
         meta["psd"] = str(output.resolve())
+        if args.decontaminate:
+            meta["decontaminated"] = True
+        if args.composite_bg and args.out_composite:
+            src_img = load_image(source)
+            comp_mask = read_mask(args.mask, src_img.size, (0, 0, src_img.width, src_img.height)) if args.mask else None
+            subj_rgba = extract_subject_rgba(
+                src_img,
+                mask=comp_mask,
+                engine=meta.get("engine", args.engine) if meta.get("engine") in VALID_ENGINES else args.engine,
+                fg_rect=args.fg_rect,
+                decontaminate=True,
+            )
+            composed = composite_subject_on_scene(subj_rgba, args.composite_bg)
+            comp_buf = BytesIO()
+            composed.save(comp_buf, format="PNG")
+            args.out_composite.parent.mkdir(parents=True, exist_ok=True)
+            write_artifact(args.out_composite, comp_buf.getvalue())
+            meta["composite_out"] = str(args.out_composite.resolve())
+            meta["decontaminated"] = True
         records.append(meta)
         if not args.as_json:
             print(output.resolve())

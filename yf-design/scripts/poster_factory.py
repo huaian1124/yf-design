@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import argparse
+import base64
 from contextlib import nullcontext
 import html
 import json
+import mimetypes
 from pathlib import Path
 import re
 import sys
@@ -273,6 +275,140 @@ def _esc(value: Any) -> str:
     return html.escape(str(value or "").strip(), quote=True)
 
 
+def _image_to_data_uri(image_path: Path | str) -> str:
+    p = Path(image_path)
+    mime, _ = mimetypes.guess_type(str(p))
+    if not mime or not mime.startswith("image/"):
+        mime = "image/png"
+    b64 = base64.b64encode(p.read_bytes()).decode("ascii")
+    return f"data:{mime};base64,{b64}"
+
+
+def _namespace_chart_svg(svg_text: str, prefix: str) -> str:
+    clean = _strip_xml_decl(svg_text)
+    ids = sorted(set(re.findall(r'\bid="([^"]+)"', clean)), key=len, reverse=True)
+    for old_id in ids:
+        new_id = f"{prefix}_{old_id}"
+        clean = clean.replace(f'id="{old_id}"', f'id="{new_id}"')
+        clean = clean.replace(f"url(#{old_id})", f"url(#{new_id})")
+        clean = clean.replace(f'href="#{old_id}"', f'href="#{new_id}"')
+        clean = clean.replace(f'xlink:href="#{old_id}"', f'xlink:href="#{new_id}"')
+    style_val = "width:100%;height:auto;max-height:100%;display:block;border-radius:8px;"
+
+    def _inject_style(match: re.Match) -> str:
+        tag = match.group(0)
+        if re.search(r'\bstyle="', tag):
+            return re.sub(r'\bstyle="([^"]*)"', f'style="{style_val}"', tag, count=1)
+        return tag[:-1] + f' style="{style_val}">'
+
+    return re.sub(r"<svg\b[^>]*>", _inject_style, clean, count=1)
+
+
+def _render_embedded_editorial_chart(
+    spec: dict[str, Any],
+    *,
+    palette_name: str | None,
+    theme: dict[str, Any] | None,
+    width: int = 880,
+    height: int = 380,
+    ns: str = "yfposter",
+) -> str:
+    """支持在商业/学术海报中直接内嵌 viz_editorial 矢量商图（chart_spec 或 data_path）。"""
+    raw_spec = spec.get("chart_spec")
+    data_path = spec.get("data_path")
+    if isinstance(raw_spec, dict):
+        resolved_spec = dict(raw_spec)
+    elif data_path:
+        import data_to_chart
+
+        sheet = spec.get("sheet")
+        raw = data_to_chart._load_tabular_raw(data_path, sheet=sheet)
+        inspection = data_to_chart.inspect_tabular_data(data_path, sheet=sheet)
+        requested_type = str(spec.get("chart_type") or "auto").strip().lower()
+        engine, resolved_type, rec = data_to_chart._resolve_engine_and_type(
+            inspection,
+            mode="editorial",
+            chart_type=requested_type,
+        )
+        if engine != "editorial":
+            engine, resolved_type, rec = data_to_chart._resolve_engine_and_type(
+                inspection,
+                mode="editorial",
+                chart_type="auto",
+            )
+        col_by_name = {c["name"]: c for c in inspection["columns"]}
+        num_cols_all = [c["name"] for c in inspection["columns"] if c["role"] == "numeric"]
+        eff_x = spec.get("x_col") if spec.get("x_col") is not None else rec.get("x_col")
+        raw_y = spec.get("y_cols")
+        eff_y = list(raw_y) if raw_y else list(rec.get("y_cols") or num_cols_all[:1])
+        eff_extra = dict(rec.get("extra") or {})
+        eff_unit = str(spec.get("unit") or "")
+        if not eff_unit and eff_y:
+            eff_unit = str(col_by_name.get(eff_y[0], {}).get("detected_unit") or "")
+        resolved_spec = data_to_chart._build_editorial_spec(
+            resolved_type,
+            raw["headers"],
+            raw["rows"],
+            inspection,
+            x_col=eff_x,
+            y_cols=eff_y,
+            extra=eff_extra,
+            title=str(spec.get("chart_title") or ""),
+            subtitle=str(spec.get("chart_subtitle") or ""),
+            source=str(spec.get("source") or ""),
+            unit=eff_unit,
+        )
+    else:
+        return ""
+
+    import viz_editorial
+
+    chart_style = str(spec.get("chart_style") or "editorial").strip().lower()
+    theme_mode = str((theme or {}).get("polarity") or "light").strip().lower()
+    pal_arg = (
+        palette_name
+        if palette_name and palette_name in palette.ALL_PALETTES
+        else ("obsidian-brass" if theme_mode == "dark" else "warm-editorial")
+    )
+    rendered = viz_editorial.render_editorial_svg(
+        resolved_spec,
+        style=chart_style,
+        palette_name=pal_arg,
+        theme_mode=theme_mode,
+        width=width,
+        height=height,
+    )
+    svg_clean = _namespace_chart_svg(rendered["svg"], ns)
+    return f'    <section class="yf-chart-panel" data-yf-layer="数据图表">{svg_clean}</section>'
+
+
+def _collect_prepress_swatches(resolved_theme: dict[str, Any] | None) -> tuple[str, ...]:
+    """提取最多 5 枚主题主色用于印前色标条。"""
+    if not isinstance(resolved_theme, dict):
+        return ()
+    candidates: list[Any] = [
+        resolved_theme.get("accent"),
+        resolved_theme.get("ink"),
+        resolved_theme.get("bg"),
+        (resolved_theme.get("surfaces") or {}).get("surface_2"),
+        (resolved_theme.get("semantic") or {}).get("accent_fg"),
+        (resolved_theme.get("accent_scale") or {}).get("700"),
+        (resolved_theme.get("accent_scale") or {}).get("300"),
+        (resolved_theme.get("neutral_scale") or {}).get("500"),
+    ]
+    out: list[str] = []
+    seen: set[str] = set()
+    for c in candidates:
+        if isinstance(c, str) and re.fullmatch(r"#[0-9A-Fa-f]{6}", c.strip()):
+            hx = c.strip().upper()
+            if hx not in seen:
+                seen.add(hx)
+                out.append(hx)
+            if len(out) >= 5:
+                break
+    return tuple(out)
+
+
 def _normalize_meta(raw_meta: Any, defaults: list[dict[str, str]]) -> list[dict[str, str]]:
     if not raw_meta:
         return defaults
@@ -436,6 +572,15 @@ def _base_document(
     .brand-safe-box svg {{
       display: block;
     }}
+    .yf-chart-panel {{
+      background: var(--surface-2);
+      border: 1.5px solid var(--border-subtle);
+      border-radius: var(--r-inner);
+      padding: min(1.6cqw, 1.3cqh);
+      overflow: hidden;
+      flex-shrink: 1;
+      min-height: 0;
+    }}
 {extra_css}
   </style>
 </head>
@@ -455,7 +600,7 @@ def _render_event_poster(
     *,
     theme: dict[str, Any] | None = None,
 ) -> str:
-    eyebrow = str(spec.get("eyebrow") or "春季建筑与平面设计沙龙").strip()
+    eyebrow = str(spec.get("eyebrow") or spec.get("kicker") or spec.get("brand") or "").strip()
     title = str(spec.get("title") or "秩序与留白\n当代出版设计展").strip()
     subtitle = str(spec.get("subtitle") or "聚焦字体排印、纸张触感与信息层级重构，邀请六位一线装帧设计师现场对谈。").strip()
     cta = str(spec.get("cta") or "现场凭预约码入场 · 免费开放").strip()
@@ -498,7 +643,21 @@ def _render_event_poster(
         for i, m in enumerate(meta, start=1)
     )
 
+    chart_html = _render_embedded_editorial_chart(
+        spec,
+        palette_name=palette_name,
+        theme=theme,
+        width=880,
+        height=380,
+        ns="yfev",
+    )
+    has_chart = bool(chart_html)
     title_html = "<br>".join(_esc(line) for line in title.splitlines() if line.strip())
+    chart_css = """
+    .ev-hero.ev-has-chart { padding: min(1.0cqw, 0.8cqh) 0; gap: min(1.5cqw, 1.2cqh); }
+    .ev-hero.ev-has-chart .ev-title { font-size: min(7.0cqw, 5.4cqh); }
+    .ev-hero.ev-has-chart .ev-sub { font-size: min(2.3cqw, 1.85cqh); }
+    """ if has_chart else ""
     css = """
     [data-yf-poster] {
       display: flex;
@@ -614,16 +773,20 @@ def _render_event_poster(
       .ev-title { font-size: min(7.2cqw, 9.5cqh); }
       .ev-sub { font-size: min(2.2cqw, 3cqh); }
     }
-    """
-    body = f"""    <header class="ev-top" data-yf-layer="顶部标识">
-      <span class="eyebrow-pill" data-yf-edit="眉标">{_esc(eyebrow)}</span>
-      {brand_html}
-    </header>
-    <section class="ev-hero" data-yf-layer="主视觉标题">
+    """ + chart_css
+    hero_cls = "ev-hero ev-has-chart" if has_chart else "ev-hero"
+    chart_block = f"\n{chart_html}" if chart_html else ""
+    eyebrow_html = f'<span class="eyebrow-pill" data-yf-edit="眉标">{_esc(eyebrow)}</span>' if eyebrow else ""
+    top_html = (
+        f'    <header class="ev-top" data-yf-layer="顶部标识">\n      {eyebrow_html}\n      {brand_html}\n    </header>\n'
+        if (eyebrow_html or brand_html)
+        else ""
+    )
+    body = f"""{top_html}    <section class="{hero_cls}" data-yf-layer="主视觉标题">
       <h1 class="ev-title" data-yf-edit="主标题">{title_html}</h1>
       <div class="accent-bar"></div>
       <p class="ev-sub" data-yf-edit="副标题">{_esc(subtitle)}</p>
-    </section>
+    </section>{chart_block}
     <section class="ev-panel r-concentric-wrap" data-yf-layer="凭据信息卡">
 {cards_html}
     </section>
@@ -651,7 +814,7 @@ def _render_academic_poster(
     *,
     theme: dict[str, Any] | None = None,
 ) -> str:
-    conference = str(spec.get("eyebrow") or spec.get("conference") or "全国光电与传感系统学术年会 · 海报展示").strip()
+    conference = str(spec.get("eyebrow") or spec.get("kicker") or spec.get("conference") or spec.get("brand") or "").strip()
     title = str(spec.get("title") or "基于多尺度时频注意力网络的非平稳微弱信号重构方法").strip()
     authors = str(spec.get("authors") or "林清、周明远、沈知行").strip()
     affiliation = str(spec.get("affiliation") or "信息科学与工程学院 · 智能感知实验室").strip()
@@ -866,14 +1029,23 @@ def _render_academic_poster(
       .ac-card-wide { grid-column: auto; }
     }
     """
+    chart_html = _render_embedded_editorial_chart(
+        spec,
+        palette_name=palette_name,
+        theme=theme,
+        width=960,
+        height=340,
+        ns="yfac",
+    )
+    chart_block = f"\n{chart_html}" if chart_html else ""
+    conf_html = f'      <span class="ac-conf" data-yf-edit="会议名称">{_esc(conference)}</span>\n' if conference else ""
     body = f"""    <header class="ac-header" data-yf-layer="学术标题栏">
-      <span class="ac-conf" data-yf-edit="会议名称">{_esc(conference)}</span>
-      <h1 class="ac-title" data-yf-edit="论文标题">{_esc(title)}</h1>
+{conf_html}      <h1 class="ac-title" data-yf-edit="论文标题">{_esc(title)}</h1>
       <p class="ac-authors" data-yf-edit="作者与单位">{_esc(authors)} · {_esc(affiliation)}</p>
     </header>
     <section class="ac-metrics" data-yf-layer="核心指标条">
 {metrics_html}
-    </section>
+    </section>{chart_block}
     <section class="ac-grid" data-yf-layer="三栏学术正文">
 {chr(10).join(sec_blocks)}
     </section>
@@ -899,7 +1071,7 @@ def _render_product_launch(
     *,
     theme: dict[str, Any] | None = None,
 ) -> str:
-    eyebrow = str(spec.get("eyebrow") or "精密硬件年度发布").strip()
+    eyebrow = str(spec.get("eyebrow") or spec.get("kicker") or spec.get("brand") or "").strip()
     title = str(spec.get("title") or "声场校准仪 S4\n桌面级参考声学").strip()
     subtitle = str(spec.get("subtitle") or "全铝一体切削声腔与双核实时补偿芯片，让书房与录音棚拥有一致的平直频响。").strip()
     cta = str(spec.get("cta") or "首发预约开启 · 享三年原厂质保").strip()
@@ -907,13 +1079,20 @@ def _render_product_launch(
     brand_style = str(spec.get("brand_style") or "diamond").strip()
     qr_url = str(spec.get("qr_url") or "").strip()
     qr_label = str(spec.get("qr_label") or "扫码了解规格").strip()
+    price_tag = str(spec.get("price_tag") or "").strip()
+    hero_image_raw = spec.get("hero_image") or spec.get("product_image")
+    has_hero_image = bool(hero_image_raw and Path(str(hero_image_raw)).is_file())
 
     default_metrics = [
         {"value": "0.3 dB", "label": "全频段频响波动"},
         {"value": "124 dB", "label": "动态范围信噪比"},
         {"value": "1.2 ms", "label": "超低延迟总线"},
     ]
-    metrics = _normalize_metrics(spec.get("metrics"), default_metrics)
+    raw_metrics = spec.get("metrics")
+    if has_hero_image and not raw_metrics:
+        metrics: list[dict[str, str]] = []
+    else:
+        metrics = _normalize_metrics(raw_metrics, default_metrics)
     default_features = [
         "双麦克风近场自适应房间驻波消除",
         "支持 USB-C 与平衡卡农双链路直连",
@@ -924,13 +1103,13 @@ def _render_product_launch(
     brand_html = ""
     if brand_name:
         svg = _build_inline_brand_svg(brand_name, palette_name, style=brand_style, width=190, height=54, theme=theme)
-        brand_html = f'<div class="brand-safe-box">{svg}</div>'
+        brand_html = f'<div class="brand-safe-box" data-yf-layer="品牌徽标">{svg}</div>'
 
     qr_html = ""
     if qr_url:
         svg = _build_inline_qr_svg(qr_url, palette_name, px=104, theme=theme)
         qr_html = (
-            f'<div class="qr-safe-box">'
+            f'<div class="qr-safe-box" data-yf-layer="二维码">'
             f'<div class="qr-frame">{svg}</div>'
             f'<span class="qr-caption" data-yf-edit="扫码提示">{_esc(qr_label)}</span>'
             f"</div>"
@@ -943,10 +1122,37 @@ def _render_product_launch(
         f"</div>"
         for i, m in enumerate(metrics[:3], start=1)
     )
+    feat_items = [f if isinstance(f, str) else f.get("title", "") for f in features[:4]]
+    feat_cols = 3 if len(feat_items) == 3 else (2 if len(feat_items) in (2, 4) else 1)
     feats_html = "\n".join(
-        f'      <li class="pl-feat-item" data-yf-edit="卖点{i}">{_esc(f if isinstance(f, str) else f.get("title", ""))}</li>'
-        for i, f in enumerate(features[:4], start=1)
+        f'      <li class="pl-feat-card" data-yf-edit="卖点{i}">'
+        f'<span class="pl-feat-num num">{i:02d}</span>'
+        f'<span class="pl-feat-text">{_esc(ft)}</span>'
+        f"</li>"
+        for i, ft in enumerate(feat_items, start=1)
     )
+
+    chart_html = _render_embedded_editorial_chart(
+        spec,
+        palette_name=palette_name,
+        theme=theme,
+        width=880,
+        height=360,
+        ns="yfpl",
+    )
+    price_html = (
+        f'<div class="pl-price-badge num" data-yf-edit="价格锚点">{_esc(price_tag)}</div>'
+        if price_tag
+        else ""
+    )
+    hero_stage_html = ""
+    if has_hero_image:
+        hero_uri = _image_to_data_uri(str(hero_image_raw))
+        hero_stage_html = (
+            f'<div class="pl-hero-stage" data-yf-layer="主视觉商品">'
+            f'<img src="{hero_uri}" alt="{_esc(title.replace(chr(10), " "))}">'
+            f"</div>"
+        )
 
     title_html = "<br>".join(_esc(line) for line in title.splitlines() if line.strip())
     css = """
@@ -1023,18 +1229,39 @@ def _render_product_launch(
       font-weight: 600;
     }
     .pl-features {
-      background: var(--surface-2);
-      border: 1.5px solid var(--border-subtle);
-      border-left: 5px solid var(--accent);
-      border-radius: var(--r-inner);
-      padding: min(2.6cqw, 2.1cqh) min(3.2cqw, 2.6cqh);
+      background: transparent;
+      border: none;
+      padding: 0;
     }
-    .pl-feat-list {
+    .pl-feat-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: min(1.8cqw, 1.5cqh);
+      list-style: none;
+      margin: 0;
+      padding: 0;
+    }
+    .pl-feat-card {
+      background: var(--surface-2);
+      border: 1px solid var(--border-subtle);
+      border-top: 4px solid var(--accent);
+      border-radius: var(--r-inner);
+      padding: min(2.1cqw, 1.7cqh) min(2.0cqw, 1.6cqh);
       display: flex;
       flex-direction: column;
-      gap: 0.75em;
-      font-size: min(2.35cqw, 1.9cqh);
-      line-height: 1.48;
+      gap: 0.55em;
+    }
+    .pl-feat-num {
+      font-family: var(--font-display);
+      font-size: min(3.0cqw, 2.4cqh);
+      font-weight: 800;
+      color: var(--accent);
+      line-height: 1;
+    }
+    .pl-feat-text {
+      font-size: min(2.25cqw, 1.8cqh);
+      line-height: 1.46;
+      font-weight: 600;
       color: var(--ink);
     }
     .pl-footer {
@@ -1052,21 +1279,82 @@ def _render_product_launch(
       color: var(--ink);
       font-weight: 600;
     }
+    .pl-hero-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.02fr) minmax(0, 0.98fr);
+      gap: min(2.6cqw, 2.2cqh);
+      align-items: center;
+    }
+    .pl-hero-grid .pl-title {
+      font-size: min(6.8cqw, 5.4cqh);
+    }
+    .pl-hero-grid .pl-sub {
+      font-size: min(2.4cqw, 1.95cqh);
+      max-width: 100%;
+    }
+    .pl-price-badge {
+      display: inline-flex;
+      align-items: center;
+      align-self: flex-start;
+      background: var(--cta-bg);
+      color: var(--cta-fg);
+      border-radius: var(--r-inner);
+      padding: 0.45em 1.05em;
+      font-size: min(3.2cqw, 2.5cqh);
+      font-weight: 800;
+      letter-spacing: 0.03em;
+    }
+    .pl-hero-stage {
+      width: 100%;
+      aspect-ratio: 8 / 9;
+      max-height: 52cqh;
+      border-radius: var(--r-inner);
+      overflow: hidden;
+      border: none;
+      background: transparent;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .pl-hero-stage img {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      display: block;
+    }
     """
-    body = f"""    <header class="pl-top" data-yf-layer="发布眉标">
-      <span class="eyebrow-pill" data-yf-edit="眉标">{_esc(eyebrow)}</span>
-      {brand_html}
-    </header>
-    <section class="pl-hero" data-yf-layer="产品主标与卖点">
+    if has_hero_image:
+        hero_section = f"""    <section class="pl-hero-grid">
+      <div class="pl-hero" data-yf-layer="产品主标与卖点">
+        <h1 class="pl-title" data-yf-edit="主标题">{title_html}</h1>
+        <div class="accent-bar"></div>
+        <p class="pl-sub" data-yf-edit="副标题">{_esc(subtitle)}</p>
+        {price_html}
+      </div>
+      {hero_stage_html}
+    </section>"""
+    else:
+        hero_section = f"""    <section class="pl-hero" data-yf-layer="产品主标与卖点">
       <h1 class="pl-title" data-yf-edit="主标题">{title_html}</h1>
       <div class="accent-bar"></div>
       <p class="pl-sub" data-yf-edit="副标题">{_esc(subtitle)}</p>
-    </section>
-    <section class="pl-metrics r-concentric-wrap" data-yf-layer="核心性能指标">
-{metrics_html}
-    </section>
+      {price_html}
+    </section>"""
+    metrics_block = (
+        f"""\n    <section class="pl-metrics r-concentric-wrap" data-yf-layer="核心性能指标">\n{metrics_html}\n    </section>"""
+        if metrics
+        else ""
+    )
+    chart_block = f"\n{chart_html}" if chart_html else ""
+    eyebrow_html = f'<span class="eyebrow-pill" data-yf-edit="眉标">{_esc(eyebrow)}</span>' if eyebrow else ""
+    top_html = (
+        f'    <header class="pl-top" data-yf-layer="发布眉标">\n      {eyebrow_html}\n      {brand_html}\n    </header>\n'
+        if (eyebrow_html or brand_html)
+        else ""
+    )
+    body = f"""{top_html}{hero_section}{metrics_block}{chart_block}
     <section class="pl-features" data-yf-layer="特性要点">
-      <ul class="pl-feat-list opt-list">
+      <ul class="pl-feat-grid" style="grid-template-columns: repeat({feat_cols}, minmax(0, 1fr));">
 {feats_html}
       </ul>
     </section>
@@ -1092,7 +1380,7 @@ def _render_social_cover(
     *,
     theme: dict[str, Any] | None = None,
 ) -> str:
-    eyebrow = str(spec.get("eyebrow") or "深度设计专栏").strip()
+    eyebrow = str(spec.get("eyebrow") or spec.get("kicker") or spec.get("brand") or "").strip()
     title = str(spec.get("title") or "用感知色板与容器查询\n重塑多端封面体系").strip()
     subtitle = str(spec.get("subtitle") or "一套源稿自适应公众号横幅、小红书竖图与开源项目卡片。").strip()
     cta = str(spec.get("cta") or "阅读完整指南").strip()
@@ -1374,11 +1662,13 @@ def _render_social_cover(
       .sc-qr .qr-caption { font-size: min(1.15cqw, 3.0cqh); line-height: 1.15; white-space: nowrap; }
     }
     """
-    body = f"""    <header class="sc-top" data-yf-layer="封面眉标">
-      <span class="eyebrow-pill" data-yf-edit="眉标">{_esc(eyebrow)}</span>
-      {brand_html}
-    </header>
-    <section class="sc-main" data-yf-layer="封面主标">
+    eyebrow_html = f'<span class="eyebrow-pill" data-yf-edit="眉标">{_esc(eyebrow)}</span>' if eyebrow else ""
+    top_html = (
+        f'    <header class="sc-top" data-yf-layer="封面眉标">\n      {eyebrow_html}\n      {brand_html}\n    </header>\n'
+        if (eyebrow_html or brand_html)
+        else ""
+    )
+    body = f"""{top_html}    <section class="sc-main" data-yf-layer="封面主标">
       <h1 class="sc-title" data-yf-edit="主标题">{title_html}</h1>
       <div class="accent-bar"></div>
       <p class="sc-sub" data-yf-edit="副标题">{_esc(subtitle)}</p>
@@ -1414,7 +1704,7 @@ def _render_recruit_poster(
     *,
     theme: dict[str, Any] | None = None,
 ) -> str:
-    eyebrow = str(spec.get("eyebrow") or "2026 秋季核心成员招募").strip()
+    eyebrow = str(spec.get("eyebrow") or spec.get("kicker") or spec.get("brand") or "").strip()
     title = str(spec.get("title") or "与我们共建\n开放视觉工具链").strip()
     subtitle = str(spec.get("subtitle") or "寻找兼具工程落地能力与版式审美判断的同伴，一起打磨真正好用的开源创作工具。").strip()
     deadline = str(spec.get("deadline") or "投递截止：2026.10.31").strip()
@@ -1582,9 +1872,9 @@ def _render_recruit_poster(
       font-weight: 600;
     }
     """
+    eyebrow_html = f'      <span class="eyebrow-pill" data-yf-edit="眉标">{_esc(eyebrow)}</span>\n' if eyebrow else ""
     body = f"""    <header class="rc-hero" data-yf-layer="招募主标">
-      <span class="eyebrow-pill" data-yf-edit="眉标">{_esc(eyebrow)}</span>
-      <h1 class="rc-title" data-yf-edit="主标题">{title_html}</h1>
+{eyebrow_html}      <h1 class="rc-title" data-yf-edit="主标题">{title_html}</h1>
       <div class="accent-bar"></div>
       <p class="rc-sub" data-yf-edit="副标题">{_esc(subtitle)}</p>
     </header>
@@ -1745,6 +2035,9 @@ def build_poster_package(
     theme_path: Path | None = None,
     reference_image: Path | None = None,
     with_studio: bool = False,
+    psd_grouped: bool = False,
+    bleed_mm: float = 0.0,
+    crop_marks: bool = False,
 ) -> dict[str, Any]:
     """生成海报源稿并在单次 Chromium 实例内批量渲染多尺寸/多平台交付物与审美/灰度门禁。"""
     out_root = Path(out_dir).resolve()
@@ -1810,10 +2103,17 @@ def build_poster_package(
         theme_path=resolved_theme_path,
         font_style=font_style,
     )
-    need_browser = (fmt_tuple != ("html",)) or strict_aesthetic or audit_grayscale
+    need_browser = (
+        (fmt_tuple != ("html",))
+        or strict_aesthetic
+        or audit_grayscale
+        or (float(bleed_mm) > 0.0)
+        or bool(crop_marks)
+    )
     render_formats = fmt_tuple
     if audit_grayscale and "png" not in render_formats and "jpg" not in render_formats:
         render_formats = (*render_formats, "png")
+    prepress_swatches = _collect_prepress_swatches(resolved_theme)
 
     outputs_all: list[str] = []
     renders: list[dict[str, Any]] = []
@@ -1838,10 +2138,19 @@ def build_poster_package(
                         audit_aesthetic=True,
                         strict_aesthetic=strict_aesthetic,
                         academic=academic,
+                        psd_grouped=psd_grouped,
+                        bleed_mm=float(bleed_mm),
+                        crop_marks=bool(crop_marks),
+                        prepress_swatches=prepress_swatches,
                     )
                 )
             for suffix, content in blobs.items():
-                artifact_path = out_root / f"{stem}.{suffix}"
+                if suffix == "prepress_png":
+                    artifact_path = out_root / f"{stem}-prepress.png"
+                elif suffix == "prepress_pdf":
+                    artifact_path = out_root / f"{stem}-prepress.pdf"
+                else:
+                    artifact_path = out_root / f"{stem}.{suffix}"
                 poster.write_artifact(artifact_path, content)
                 outputs_all.append(str(artifact_path))
                 receipt["outputs"].append(str(artifact_path))
@@ -1892,6 +2201,235 @@ def build_poster_package(
     if studio_html_path is not None:
         result["studio_html"] = studio_html_path
     return result
+
+
+def _build_studio_backdrop(theme: dict[str, Any], size: tuple[int, int] = (960, 1080)):
+    """严格继承主题画布底色并叠加克制径向补光与柔淡台面过渡，彻底消除贴图灰框感。"""
+    import numpy as np
+    from PIL import Image
+
+    w, h = size
+    bg_hex = str(
+        theme.get("surface")
+        or (theme.get("surfaces") or {}).get("surface_1")
+        or theme.get("bg")
+        or "#F5F0E6"
+    )
+    surf_hex = str((theme.get("surfaces") or {}).get("surface_2") or bg_hex)
+    accent_hex = str(theme.get("accent") or "#99582A")
+    is_dark = str(theme.get("polarity") or "light").strip().lower() == "dark"
+
+    bg_rgb = np.array(palette._parse_hex(bg_hex), dtype=np.float32)
+    surf_rgb = np.array(palette._parse_hex(surf_hex), dtype=np.float32)
+    acc_rgb = np.array(palette._parse_hex(accent_hex), dtype=np.float32)
+
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    nx = (xx / max(1.0, float(w - 1))) - 0.5
+    ny = (yy / max(1.0, float(h - 1))) - 0.42
+    dist2 = (nx * 1.35) ** 2 + (ny * 1.25) ** 2
+    spot = np.exp(-dist2 * 4.5)[..., None]
+
+    # 克制中心柔光，确保四边严格回归主题底色，与海报/卡片零色差融合
+    glow_target = (0.90 * bg_rgb + 0.10 * acc_rgb) if not is_dark else (0.84 * bg_rgb + 0.16 * acc_rgb)
+    lift = 6.0 if not is_dark else 10.0
+    canvas = bg_rgb[None, None, :] * (1.0 - 0.30 * spot) + (glow_target[None, None, :] + lift) * (0.30 * spot)
+
+    # 底部极淡台面氛围过渡，边缘自动衰减回归画布底色
+    horizon_y = h * 0.80
+    table_alpha = np.clip((yy - (horizon_y - 24.0)) / 48.0, 0.0, 1.0)
+    edge_fade = np.exp(-((nx * 1.65) ** 2))
+    floor_mix = (table_alpha * edge_fade * 0.45)[..., None]
+    table_tint = (0.70 * bg_rgb + 0.30 * surf_rgb) * (0.975 if not is_dark else 0.94)
+    canvas = canvas * (1.0 - floor_mix) + table_tint[None, None, :] * floor_mix
+
+    rgb_u8 = np.clip(np.rint(canvas), 0, 255).astype(np.uint8)
+    return Image.fromarray(rgb_u8, mode="RGB").convert("RGBA")
+
+
+def _split_highlight_item(text: str) -> dict[str, str]:
+    """智能拆分卖点标题与补充说明，避免生成任何重复占位套话。"""
+    cleaned = str(text or "").strip()
+    for sep in ("：", ":", "——", "—", "，", ","):
+        if sep in cleaned:
+            head, tail = cleaned.split(sep, 1)
+            head = head.strip()
+            tail = tail.strip()
+            if len(head) >= 4 and len(tail) >= 4:
+                return {"title": head, "desc": tail}
+    return {"title": cleaned}
+
+
+def run_product_flow(
+    product_image: Path | str,
+    out_dir: Path | str,
+    *,
+    brand: str,
+    title: str,
+    subtitle: str = "",
+    highlights: list[str] | None = None,
+    price_tag: str = "",
+    cta: str = "立即探索",
+    qr_url: str = "",
+    palette_name: str | None = None,
+    font_style: str = "poster-bold",
+    include_cards: bool = True,
+    card_format: str = "xiaohongshu",
+    include_prepress: bool = True,
+    bleed_mm: float = 3.0,
+    psd_grouped: bool = True,
+    scale: float = 2.0,
+    fg_rect: tuple[int, int, int, int] | None = None,
+) -> dict[str, Any]:
+    """商品实拍原图一键全套交付：离线去色溢抠图 -> 自动抽色 -> 物理双层阴影实景合成 -> 2K 新品海报+分组 PSD+3mm 印前 -> 3 页社媒卡片。"""
+    import image_to_psd
+
+    src_path = Path(product_image)
+    if not src_path.is_file():
+        raise FileNotFoundError(f"商品原图不存在：{src_path}")
+    out_root = Path(out_dir).resolve()
+    out_root.mkdir(parents=True, exist_ok=True)
+
+    # 1. 离线去色溢抠图
+    src_img = image_to_psd.load_image(src_path)
+    cutout_rgba = image_to_psd.extract_subject_rgba(
+        src_img,
+        engine="auto",
+        decontaminate=True,
+        fg_rect=fg_rect,
+    )
+    cutout_path = out_root / "product_cutout.png"
+    cutout_rgba.save(cutout_path, format="PNG")
+
+    # 2. 商品视觉 DNA 自动抽色（或使用显式策展色板）
+    extracted_theme_path: Path | None = None
+    if palette_name:
+        resolved_theme, _, _ = resolve_poster_theme(palette_name=palette_name, font_style=font_style)
+    else:
+        extracted_theme_path = out_root / "extracted_theme.json"
+        resolved_theme, _, _ = resolve_poster_theme(
+            font_style=font_style,
+            reference_image=src_path,
+            extracted_out=extracted_theme_path,
+        )
+
+    # 3. 工作室物理三层椭圆阴影实景合成（饱满主体占比）
+    studio_bg = _build_studio_backdrop(resolved_theme, size=(960, 1080))
+    hero_scene = image_to_psd.composite_subject_on_scene(
+        cutout_rgba,
+        studio_bg,
+        box=(106, 65, 854, 928),
+        contact_shadow=True,
+        ambient_shadow=True,
+        light_wrap=0.16,
+    )
+    hero_scene_path = out_root / "product_hero_scene.png"
+    hero_scene.save(hero_scene_path, format="PNG")
+
+    # 4. 2K 商业新品海报 + 分组 lsct PSD + 3mm 印前出血
+    clean_highlights = [str(h).strip() for h in (highlights or []) if str(h).strip()]
+    if not clean_highlights:
+        clean_highlights = [
+            f"{brand} 原创器物语言，兼顾日常触感与长期耐用度",
+            "高对比度光影与材质细节，自然融入现代桌面与生活空间",
+            "匠心品控与完整售后保障，开箱即享沉浸体验",
+        ]
+    eff_subtitle = subtitle.strip() or f"{brand} 年度新作，专为追求质感与实用平衡的日常场景打造。"
+
+    poster_spec: dict[str, Any] = {
+        "template": "product-launch",
+        "eyebrow": f"{brand} · 新品首发",
+        "brand": brand,
+        "title": title,
+        "subtitle": eff_subtitle,
+        "features": clean_highlights[:4],
+        "price_tag": price_tag,
+        "cta": cta,
+        "qr_url": qr_url,
+        "hero_image": str(hero_scene_path),
+        "font_style": font_style,
+    }
+    if palette_name:
+        poster_spec["palette"] = palette_name
+
+    poster_dir = out_root / "poster"
+    poster_res = build_poster_package(
+        poster_spec,
+        poster_dir,
+        formats=("html", "png", "pdf", "psd"),
+        scale=scale,
+        strict_aesthetic=True,
+        theme_path=extracted_theme_path,
+        psd_grouped=psd_grouped,
+        bleed_mm=bleed_mm if include_prepress else 0.0,
+        crop_marks=include_prepress,
+    )
+
+    # 5. 配套 3 页社媒轮播卡片套组
+    cards_res: dict[str, Any] | None = None
+    if include_cards:
+        import social_cards
+
+        cards_spec: dict[str, Any] = {
+            "title": f"{brand} · {title}",
+            "format": card_format,
+            "style": "product-showcase",
+            "brand_footer": f"{brand} · 新品发布",
+            "slides": [
+                {
+                    "type": "cover",
+                    "eyebrow": f"{brand} · 新品首发",
+                    "title": title,
+                    "subtitle": eff_subtitle,
+                    "highlights": clean_highlights[:3],
+                    "image": str(hero_scene_path),
+                    "price_tag": price_tag,
+                    "meta": f"{price_tag} · {cta}".strip(" ·") if price_tag else cta,
+                },
+                {
+                    "type": "points",
+                    "title": f"{title} 核心卖点拆解",
+                    "subtitle": eff_subtitle,
+                    "items": [_split_highlight_item(item) for item in clean_highlights[:3]],
+                    "takeaway": f"{brand} · {price_tag or cta}",
+                },
+                {
+                    "type": "cta",
+                    "title": f"即刻入手 {title}",
+                    "subtitle": eff_subtitle,
+                    "bullets": clean_highlights[:3],
+                    "action_heading": price_tag or f"{brand} 限时首发",
+                    "action_text": cta,
+                    "qr_url": qr_url,
+                    "qr_label": "扫码了解详情",
+                },
+            ],
+        }
+        if palette_name:
+            cards_spec["palette"] = palette_name
+        cards_res = social_cards.build_social_cards(
+            cards_spec,
+            out_root / "cards",
+            fmt=card_format,
+            style="product-showcase",
+            palette_name=palette_name,
+            theme_path=extracted_theme_path,
+            scale=1,
+            pdf=True,
+            psd=False,
+        )
+
+    return {
+        "ok": bool(poster_res.get("ok")) and (True if cards_res is None else bool(cards_res.get("ok"))),
+        "out_dir": str(out_root),
+        "brand": brand,
+        "title": title,
+        "palette": palette_name or "extracted",
+        "product_cutout": str(cutout_path),
+        "product_hero_scene": str(hero_scene_path),
+        "extracted_theme": str(extracted_theme_path) if extracted_theme_path else None,
+        "poster": poster_res,
+        "cards": cards_res,
+    }
 
 
 def _spec_from_args(args: argparse.Namespace) -> dict[str, Any]:
@@ -1947,11 +2485,34 @@ def main(argv: list[str] | None = None) -> int:
     p_bld.add_argument("--strict-aesthetic", action="store_true", help="开启反 AI 味与 WCAG 严格阻断门禁")
     p_bld.add_argument("--audit-grayscale", action="store_true", help="导出后执行灰度跨度审计并生成对照图")
     p_bld.add_argument("--with-studio", action="store_true", help="同步导出单文件离线可视化调参器 poster_studio.html")
+    p_bld.add_argument("--psd-grouped", action="store_true", help="导出真 Photoshop 图层组文件夹（lsct）分组 PSD")
+    p_bld.add_argument("--bleed-mm", type=float, default=0.0, help="印前出血毫米数（如 3 表示 3mm 出血）")
+    p_bld.add_argument("--crop-marks", action="store_true", help="印前裁切线、十字套准标与色标控制条")
 
     p_studio = sub.add_parser("studio", help="导出单文件离线交互式海报可视化调参工作台")
     _add_spec_arguments(p_studio)
     p_studio.add_argument("--out", type=Path, required=True, help="输出调参工作台 HTML 路径")
     p_studio.add_argument("--studio-title", default="yf-design 海报可视化调参工作台", help="工作台页面标题")
+
+    p_pf = sub.add_parser("product-flow", help="商品实拍原图一键全套交付（抠图+抽色+物理阴影+2K海报+分组PSD+3mm印前+社媒套卡）")
+    p_pf.add_argument("product_image", type=Path, help="商品实拍原图路径")
+    p_pf.add_argument("--out-dir", type=Path, required=True, help="全套交付输出目录")
+    p_pf.add_argument("--brand", required=True, help="品牌名称")
+    p_pf.add_argument("--title", required=True, help="商品海报主标题")
+    p_pf.add_argument("--subtitle", default="", help="副标题")
+    p_pf.add_argument("--highlights", default="", help="卖点列表，以 | 分隔（如 a|b|c）")
+    p_pf.add_argument("--price-tag", default="", help="价格锚点（如 ¥399 首发价）")
+    p_pf.add_argument("--cta", default="立即探索", help="行动召唤文案")
+    p_pf.add_argument("--qr-url", default="", help="可选内联矢量二维码链接")
+    p_pf.add_argument("--palette", choices=sorted(palette.ALL_PALETTES.keys()), default=None, help="可选指定策展色板（默认自动从商品图抽色）")
+    p_pf.add_argument("--font-style", choices=sorted(palette.FONT_PRESETS.keys()), default="poster-bold", help="三轨字体预设")
+    p_pf.add_argument("--card-format", default="xiaohongshu", help="社媒卡片画幅（默认 xiaohongshu）")
+    p_pf.add_argument("--no-cards", action="store_true", help="跳过配套 3 页社媒卡片生成")
+    p_pf.add_argument("--no-prepress", action="store_true", help="跳过 3mm 印前出血与裁切线导出")
+    p_pf.add_argument("--no-psd-grouped", action="store_true", help="禁用 PSD 图层分组，导出平铺 PSD")
+    p_pf.add_argument("--bleed-mm", type=float, default=3.0, help="印前出血毫米数（默认 3.0）")
+    p_pf.add_argument("--scale", type=poster.parse_scale, default=2.0, help="海报物理像素倍率（默认 2.0）")
+    p_pf.add_argument("--json", dest="as_json", action="store_true", help="以 JSON 格式输出交付摘要")
 
     args = parser.parse_args(argv)
     if args.cmd == "list":
@@ -1980,8 +2541,41 @@ def main(argv: list[str] | None = None) -> int:
             theme_path=args.theme,
             reference_image=args.reference_image,
             with_studio=bool(args.with_studio),
+            psd_grouped=bool(args.psd_grouped),
+            bleed_mm=float(args.bleed_mm),
+            crop_marks=bool(args.crop_marks),
         )
         print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0 if res["ok"] else 1
+    if args.cmd == "product-flow":
+        hl_list = [x.strip() for x in str(args.highlights or "").split("|") if x.strip()]
+        res = run_product_flow(
+            args.product_image,
+            args.out_dir,
+            brand=args.brand,
+            title=args.title,
+            subtitle=args.subtitle,
+            highlights=hl_list or None,
+            price_tag=args.price_tag,
+            cta=args.cta,
+            qr_url=args.qr_url,
+            palette_name=args.palette,
+            font_style=args.font_style,
+            include_cards=not args.no_cards,
+            card_format=args.card_format,
+            include_prepress=not args.no_prepress,
+            bleed_mm=float(args.bleed_mm),
+            psd_grouped=not args.no_psd_grouped,
+            scale=float(args.scale),
+        )
+        if args.as_json:
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+        else:
+            print(f"已完成商品全套交付：{res['out_dir']}")
+            print(f"  透明抠图：{res['product_cutout']}")
+            print(f"  实景主图：{res['product_hero_scene']}")
+            if res.get("extracted_theme"):
+                print(f"  自动配色：{res['extracted_theme']}")
         return 0 if res["ok"] else 1
     if args.cmd == "studio":
         import poster_studio

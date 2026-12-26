@@ -13,12 +13,13 @@ from html.parser import HTMLParser
 from io import BytesIO
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from typing import Any
 from urllib.parse import unquote, urlsplit
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
-from _common import configure_utf8_stdio, open_browser
+from _common import configure_utf8_stdio, find_system_font, has_cjk, import_pymupdf, open_browser
 from palette import (
     AI_PURPLE_BLUE_HEXES,
     CURATED_PALETTES,
@@ -466,6 +467,146 @@ def _audit_poster_aesthetics(
     }
 
 
+def apply_print_prepress(
+    artwork_png: bytes,
+    *,
+    bleed_mm: float = 3.0,
+    dpi: int = 300,
+    crop_marks: bool = True,
+    swatches: tuple[str, ...] = (),
+    label: str = "",
+) -> dict[str, Any]:
+    """印前处理：3mm 边缘延展出血 + 四角裁切线 + 十字套准标 + OKLCH 色标控制条 + 300DPI PNG/PDF。"""
+    import cv2
+    import numpy as np
+    from PIL import Image, ImageDraw, ImageFont
+
+    with Image.open(BytesIO(artwork_png)) as opened:
+        art = opened.convert("RGB")
+    w, h = art.size
+
+    dpi_val = max(72, int(dpi))
+    bleed_val = max(0.0, float(bleed_mm))
+    bleed_px = max(0, int(round(bleed_val / 25.4 * dpi_val)))
+    slug_px = max(36, int(round(10.0 / 25.4 * dpi_val))) if crop_marks else 0
+
+    total_w = w + 2 * (bleed_px + slug_px)
+    total_h = h + 2 * (bleed_px + slug_px)
+
+    rgb_arr = np.asarray(art, dtype=np.uint8)
+    if bleed_px > 0:
+        bled_arr = cv2.copyMakeBorder(
+            rgb_arr, bleed_px, bleed_px, bleed_px, bleed_px, cv2.BORDER_REPLICATE
+        )
+    else:
+        bled_arr = rgb_arr
+    bled_img = Image.fromarray(bled_arr, mode="RGB")
+
+    canvas = Image.new("RGB", (total_w, total_h), (255, 255, 255))
+    canvas.paste(bled_img, (slug_px, slug_px))
+
+    if crop_marks:
+        draw = ImageDraw.Draw(canvas)
+        reg_ink = (20, 20, 20)
+        tx0 = slug_px + bleed_px
+        ty0 = slug_px + bleed_px
+        tx1 = tx0 + w
+        ty1 = ty0 + h
+        offset = bleed_px + 6
+        mark_len = max(12, slug_px - 16)
+
+        # 四角外侧 8 条精准裁切线（严禁侵入出血区与成品区）
+        # 左上
+        draw.line((max(2, tx0 - offset - mark_len), ty0, tx0 - offset, ty0), fill=reg_ink, width=2)
+        draw.line((tx0, max(2, ty0 - offset - mark_len), tx0, ty0 - offset), fill=reg_ink, width=2)
+        # 右上
+        draw.line((tx1 + offset, ty0, min(total_w - 3, tx1 + offset + mark_len), ty0), fill=reg_ink, width=2)
+        draw.line((tx1, max(2, ty0 - offset - mark_len), tx1, ty0 - offset), fill=reg_ink, width=2)
+        # 左下
+        draw.line((max(2, tx0 - offset - mark_len), ty1, tx0 - offset, ty1), fill=reg_ink, width=2)
+        draw.line((tx0, ty1 + offset, tx0, min(total_h - 3, ty1 + offset + mark_len)), fill=reg_ink, width=2)
+        # 右下
+        draw.line((tx1 + offset, ty1, min(total_w - 3, tx1 + offset + mark_len), ty1), fill=reg_ink, width=2)
+        draw.line((tx1, ty1 + offset, tx1, min(total_h - 3, ty1 + offset + mark_len)), fill=reg_ink, width=2)
+
+        # 四边中点 4 个精细十字套准标（圆环 + 十字线）
+        r = max(6, min(14, slug_px // 8))
+        arm = int(round(r * 1.6))
+        centers = (
+            (total_w // 2, slug_px // 2),
+            (total_w // 2, total_h - slug_px // 2),
+            (slug_px // 2, total_h // 2),
+            (total_w - slug_px // 2, total_h // 2),
+        )
+        for cx, cy in centers:
+            draw.ellipse((cx - r, cy - r, cx + r, cy + r), outline=reg_ink, width=2)
+            draw.line((cx - arm, cy, cx + arm, cy), fill=reg_ink, width=1)
+            draw.line((cx, cy - arm, cx, cy + arm), fill=reg_ink, width=1)
+
+        # 底边左侧印前信息条
+        info_text = f"TRIM {w}x{h}px | BLEED {bleed_val:.1f}mm | {dpi_val} DPI"
+        if label:
+            info_text = f"{info_text} | {label}"
+        font_size = max(11, min(18, slug_px // 6))
+        font_path = find_system_font(cjk=has_cjk(info_text))
+        if font_path is not None:
+            try:
+                font = ImageFont.truetype(str(font_path), font_size)
+            except OSError:
+                font = ImageFont.load_default()
+        else:
+            font = ImageFont.load_default()
+        info_y = total_h - slug_px + max(10, slug_px // 3)
+        draw.text((tx0 + 24, info_y), info_text, fill=(51, 51, 51), font=font)
+
+        # 底边右侧 OKLCH 品牌色标控制条
+        valid_swatches = [
+            s.strip() for s in swatches
+            if isinstance(s, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", s.strip())
+        ]
+        if valid_swatches:
+            sw_w = max(18, min(32, slug_px // 3))
+            sw_h = max(14, min(24, slug_px // 4))
+            gap = 4
+            total_sw_w = len(valid_swatches) * sw_w + max(0, len(valid_swatches) - 1) * gap
+            start_x = max(tx0 + 24, tx1 - total_sw_w - 24)
+            sw_y = total_h - slug_px + max(10, slug_px // 3)
+            for idx, hex_color in enumerate(valid_swatches):
+                rgb = (
+                    int(hex_color[1:3], 16),
+                    int(hex_color[3:5], 16),
+                    int(hex_color[5:7], 16),
+                )
+                x0 = start_x + idx * (sw_w + gap)
+                draw.rectangle((x0, sw_y, x0 + sw_w, sw_y + sw_h), fill=rgb, outline=(136, 136, 136), width=1)
+
+    png_buf = BytesIO()
+    canvas.save(png_buf, format="PNG", dpi=(dpi_val, dpi_val))
+    png_bytes = png_buf.getvalue()
+
+    pymupdf = import_pymupdf()
+    page_w_pt = total_w * 72.0 / dpi_val
+    page_h_pt = total_h * 72.0 / dpi_val
+    doc = pymupdf.open()
+    try:
+        pdf_page = doc.new_page(width=page_w_pt, height=page_h_pt)
+        pdf_page.insert_image(pymupdf.Rect(0, 0, page_w_pt, page_h_pt), stream=png_bytes)
+        pdf_bytes = doc.tobytes(deflate=True)
+    finally:
+        doc.close()
+
+    return {
+        "png": png_bytes,
+        "pdf": pdf_bytes,
+        "trim_size": [w, h],
+        "bleed_px": bleed_px,
+        "slug_px": slug_px,
+        "total_size": [total_w, total_h],
+        "bleed_mm": bleed_val,
+        "dpi": dpi_val,
+    }
+
+
 def render(
     html: str,
     size: Size,
@@ -477,12 +618,18 @@ def render(
     audit_aesthetic: bool = False,
     strict_aesthetic: bool = False,
     academic: bool = False,
+    psd_grouped: bool = False,
+    bleed_mm: float = 0.0,
+    crop_marks: bool = False,
+    prepress_swatches: tuple[str, ...] = (),
 ) -> dict[str, bytes]:
     with open_browser() as browser:
         return render_in_browser(
             browser, html, size, formats,
             report=report, full_psd_capture=full_psd_capture, scale=scale,
             audit_aesthetic=audit_aesthetic, strict_aesthetic=strict_aesthetic, academic=academic,
+            psd_grouped=psd_grouped, bleed_mm=bleed_mm, crop_marks=crop_marks,
+            prepress_swatches=prepress_swatches,
         )
 
 
@@ -498,6 +645,10 @@ def render_in_browser(
     audit_aesthetic: bool = False,
     strict_aesthetic: bool = False,
     academic: bool = False,
+    psd_grouped: bool = False,
+    bleed_mm: float = 0.0,
+    crop_marks: bool = False,
+    prepress_swatches: tuple[str, ...] = (),
 ) -> dict[str, bytes]:
     dpr = max(1.0, float(scale))
     page = browser.new_page(viewport=size.viewport, offline=True, device_scale_factor=dpr)
@@ -568,7 +719,22 @@ def render_in_browser(
             from psd_export import export_layers
 
             outputs["psd"] = export_layers(page, poster, outputs.get("png"), report=report,
-                                           full_capture=full_psd_capture, scale=dpr)
+                                           full_capture=full_psd_capture, scale=dpr,
+                                           grouped=psd_grouped)
+        if bleed_mm > 0 or crop_marks:
+            base_png = outputs.get("png") or poster.screenshot(type="png", animations="disabled")
+            prepress = apply_print_prepress(
+                base_png,
+                bleed_mm=bleed_mm,
+                dpi=300,
+                crop_marks=crop_marks,
+                swatches=prepress_swatches,
+                label=size.label,
+            )
+            outputs["prepress_png"] = prepress["png"]
+            outputs["prepress_pdf"] = prepress["pdf"]
+            if report is not None:
+                report["prepress"] = {k: v for k, v in prepress.items() if k not in ("png", "pdf")}
         return outputs
 
     finally:
@@ -607,6 +773,9 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--json", action="store_true", help="输出简明的产物和检查结果")
     parser.add_argument("--report", type=Path, help="保存完整 JSON 验收报告")
     parser.add_argument("--full-psd-capture", action="store_true", help="以完整画布逐层截图，用于疑难 PSD 对照")
+    parser.add_argument("--psd-grouped", action="store_true", help="导出真 Photoshop 图层组文件夹（lsct）分组 PSD")
+    parser.add_argument("--bleed-mm", type=float, default=0.0, help="印前出血毫米数（如 3 表示 3mm 出血）")
+    parser.add_argument("--crop-marks", action="store_true", help="印前裁切线、十字套准标与色标控制条")
     parser.add_argument("--doctor", action="store_true", help="测试当前环境能否实际启动 Chromium")
     args = parser.parse_args(argv)
     if args.json:
@@ -633,11 +802,17 @@ def main(argv: list[str] | None = None) -> None:
         parser.error(str(error))
     if "psd" in args.formats and any(size.unit != "px" for size in sizes):
         parser.error("PSD 画布使用像素尺寸。毫米尺寸可用于单独导出 PDF。")
+    if args.bleed_mm < 0:
+        parser.error("--bleed-mm 不能为负数。")
 
     out = (args.out_dir or args.source.resolve().parent / "dist").resolve()
     data = {"ok": True, "outputs": [], "issues": [], "renders": []}
     inputs = {path.resolve() for path in (args.source, args.theme) if path}
     destinations = {(out / f"poster-{size.label}.{kind}").resolve() for size in sizes for kind in args.formats}
+    if args.bleed_mm > 0 or args.crop_marks:
+        for size in sizes:
+            destinations.add((out / f"poster-{size.label}-prepress.png").resolve())
+            destinations.add((out / f"poster-{size.label}-prepress.pdf").resolve())
     if inputs & destinations:
         parser.error("导出路径不能覆盖源稿或主题。")
     if args.report and (args.report.resolve() in inputs | destinations or args.report.suffix.lower() in MEDIA_TYPES):
@@ -648,7 +823,19 @@ def main(argv: list[str] | None = None) -> None:
             args.source, palette_name=args.palette, theme_path=args.theme, font_style=args.font_style,
             destinations=destinations,
         )
-        need_browser = (args.formats != ("html",)) or args.audit_aesthetic or args.strict_aesthetic
+        prepress_swatches: tuple[str, ...] = ()
+        if args.palette and args.palette in CURATED_PALETTES:
+            pal = CURATED_PALETTES[args.palette]
+            prepress_swatches = tuple(
+                v for k in ("bg", "ink", "accent") for v in (pal.get(k),) if isinstance(v, str)
+            )
+        need_browser = (
+            (args.formats != ("html",))
+            or args.audit_aesthetic
+            or args.strict_aesthetic
+            or (args.bleed_mm > 0)
+            or args.crop_marks
+        )
         with (nullcontext() if not need_browser else open_browser()) as browser:
             for size in sizes:
                 current_size = size.label
@@ -660,12 +847,19 @@ def main(argv: list[str] | None = None) -> None:
                         browser, html, size, args.formats, report=receipt,
                         full_psd_capture=args.full_psd_capture, scale=args.scale,
                         audit_aesthetic=args.audit_aesthetic, strict_aesthetic=args.strict_aesthetic,
-                        academic=args.academic,
+                        academic=args.academic, psd_grouped=args.psd_grouped,
+                        bleed_mm=args.bleed_mm, crop_marks=args.crop_marks,
+                        prepress_swatches=prepress_swatches,
                     ))
                 data["renders"].append(receipt)
                 out.mkdir(parents=True, exist_ok=True)
                 for suffix, content in outputs.items():
-                    path = out / f"poster-{size.label}.{suffix}"
+                    if suffix == "prepress_png":
+                        path = out / f"poster-{size.label}-prepress.png"
+                    elif suffix == "prepress_pdf":
+                        path = out / f"poster-{size.label}-prepress.pdf"
+                    else:
+                        path = out / f"poster-{size.label}.{suffix}"
                     write_artifact(path, content)
                     data["outputs"].append(str(path))
                     if not args.json:

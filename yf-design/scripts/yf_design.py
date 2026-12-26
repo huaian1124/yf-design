@@ -1,4 +1,4 @@
-"""yf-design v5.5.0 统一薄总入口（零重依赖、毫秒级启动、36 项子命令透明透传 + 一键全栈 bundle 与 showcase）。"""
+"""yf-design v5.6.0 统一薄总入口（零重依赖、毫秒级启动、36 项子命令透明透传 + 一键全栈 bundle 与 showcase）。"""
 from __future__ import annotations
 
 import argparse

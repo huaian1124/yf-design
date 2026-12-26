@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import argparse
+import base64
 from html import escape
 import json
 import math
+import mimetypes
 from pathlib import Path
 import re
 import sys
@@ -99,6 +101,7 @@ SLIDE_TYPE_LABELS: dict[str, str] = {
     "cover": "封面",
     "points": "要点拆解",
     "data": "数据洞察",
+    "chart": "数据图表",
     "compare": "双栏对比",
     "cta": "总结与行动",
 }
@@ -108,6 +111,7 @@ def _resolve_card_tokens(
     *,
     style: str,
     palette_name: str | None = None,
+    theme_path: Path | None = None,
     reference_image: Path | None = None,
 ) -> dict[str, Any]:
     """解析主题色板并构造零 Tailwind、高对比度 WCAG 安全的卡片色彩与字体令牌。"""
@@ -127,6 +131,12 @@ def _resolve_card_tokens(
         pal["fonts"] = FONT_PRESETS[font_style]
         pal["palette_name"] = f"reference:{Path(reference_image).name}"
         source_label = str(Path(reference_image).name)
+    elif theme_path is not None:
+        tp = Path(theme_path)
+        pal = resolve_theme(theme_path=tp, font_style=font_style)
+        assert pal is not None
+        pal["palette_name"] = f"theme:{tp.name}"
+        source_label = str(tp.name)
     else:
         chosen = (palette_name or style_meta["default_palette"]).strip().lower()
         pal = resolve_theme(palette_name=chosen, font_style=font_style)
@@ -194,6 +204,122 @@ def _format_num(val: float, unit: str = "") -> str:
     else:
         s = f"{val:.1f}"
     return f"{s}{unit}" if unit else s
+
+
+def _image_to_data_uri(image_path: Path | str) -> str:
+    p = Path(image_path)
+    mime, _ = mimetypes.guess_type(str(p))
+    if not mime or not mime.startswith("image/"):
+        mime = "image/png"
+    b64 = base64.b64encode(p.read_bytes()).decode("ascii")
+    return f"data:{mime};base64,{b64}"
+
+
+def _namespace_svg_ids(svg_text: str, prefix: str) -> str:
+    """为内嵌 SVG 的 id 与 url(#...) 注入唯一前缀，避免多图渐变/裁切 ID 冲突，并施加响应式样式。"""
+    clean = re.sub(r"^\s*<\?xml[^>]*\?>\s*", "", svg_text).strip()
+    ids = sorted(set(re.findall(r'\bid="([^"]+)"', clean)), key=len, reverse=True)
+    for old_id in ids:
+        new_id = f"{prefix}_{old_id}"
+        clean = clean.replace(f'id="{old_id}"', f'id="{new_id}"')
+        clean = clean.replace(f"url(#{old_id})", f"url(#{new_id})")
+        clean = clean.replace(f'href="#{old_id}"', f'href="#{new_id}"')
+        clean = clean.replace(f'xlink:href="#{old_id}"', f'xlink:href="#{new_id}"')
+
+    style_val = "width:100%;height:auto;display:block;border-radius:12px;"
+
+    def _inject_style(match: re.Match) -> str:
+        tag = match.group(0)
+        if re.search(r'\bstyle="', tag):
+            return re.sub(r'\bstyle="([^"]*)"', f'style="{style_val}"', tag, count=1)
+        return tag[:-1] + f' style="{style_val}">'
+
+    return re.sub(r"<svg\b[^>]*>", _inject_style, clean, count=1)
+
+
+def _resolve_editorial_spec_from_data(data_path: Path | str, *, slide: dict[str, Any]) -> dict[str, Any]:
+    """从 CSV/TSV/XLSX 自动推断并构造 viz_editorial 商业图表规范（强制 mode='editorial'）。"""
+    import data_to_chart
+
+    sheet = slide.get("sheet")
+    raw = data_to_chart._load_tabular_raw(data_path, sheet=sheet)
+    inspection = data_to_chart.inspect_tabular_data(data_path, sheet=sheet)
+    requested_type = str(slide.get("chart_type") or "auto").strip().lower()
+    engine, resolved_type, rec = data_to_chart._resolve_engine_and_type(
+        inspection,
+        mode="editorial",
+        chart_type=requested_type,
+    )
+    if engine != "editorial":
+        engine, resolved_type, rec = data_to_chart._resolve_engine_and_type(
+            inspection,
+            mode="editorial",
+            chart_type="auto",
+        )
+    col_by_name = {c["name"]: c for c in inspection["columns"]}
+    num_cols_all = [c["name"] for c in inspection["columns"] if c["role"] == "numeric"]
+    eff_x = slide.get("x_col") if slide.get("x_col") is not None else rec.get("x_col")
+    raw_y = slide.get("y_cols")
+    eff_y = list(raw_y) if raw_y else list(rec.get("y_cols") or num_cols_all[:1])
+    eff_extra = dict(rec.get("extra") or {})
+    eff_unit = str(slide.get("unit") or "")
+    if not eff_unit and eff_y:
+        eff_unit = str(col_by_name.get(eff_y[0], {}).get("detected_unit") or "")
+
+    return data_to_chart._build_editorial_spec(
+        resolved_type,
+        raw["headers"],
+        raw["rows"],
+        inspection,
+        x_col=eff_x,
+        y_cols=eff_y,
+        extra=eff_extra,
+        title=str(slide.get("chart_title") or ""),
+        subtitle=str(slide.get("chart_subtitle") or ""),
+        source=str(slide.get("source") or ""),
+        unit=eff_unit,
+    )
+
+
+def _render_editorial_card_chart(
+    slide: dict[str, Any],
+    tokens: dict[str, Any],
+    *,
+    idx: int,
+    fmt: str = "xiaohongshu",
+    has_kpis: bool = False,
+) -> str:
+    """调用 viz_editorial.render_editorial_svg 渲染出版级矢量 SVG 商图并注入命名空间。"""
+    import viz_editorial
+
+    raw_spec = slide.get("chart_spec")
+    data_path = slide.get("data_path")
+    if isinstance(raw_spec, dict):
+        resolved_spec = dict(raw_spec)
+    elif data_path:
+        resolved_spec = _resolve_editorial_spec_from_data(data_path, slide=slide)
+    else:
+        return ""
+
+    chart_style = str(slide.get("chart_style") or "editorial").strip().lower()
+    card_polarity = str(tokens.get("polarity") or "light").strip().lower()
+    raw_pal = str(tokens.get("palette_name") or "").strip().lower()
+    resolved_palette_name = (
+        raw_pal
+        if raw_pal in ALL_PALETTES
+        else ("obsidian-brass" if card_polarity == "dark" else "editorial-slate")
+    )
+    is_portrait = str(fmt or "").strip().lower() in ("xiaohongshu", "instagram")
+    chart_h = (620 if has_kpis else 720) if is_portrait else 560
+    rendered = viz_editorial.render_editorial_svg(
+        resolved_spec,
+        style=chart_style,
+        palette_name=resolved_palette_name,
+        theme_mode=card_polarity,
+        width=880,
+        height=chart_h,
+    )
+    return _namespace_svg_ids(rendered["svg"], f"yfcard{idx}")
 
 
 def _render_svg_chart(chart: dict[str, Any], tokens: dict[str, Any], *, compact: bool = False) -> str:
@@ -733,6 +859,20 @@ body {{
   color: var(--ink-sec);
   font-weight: 500;
 }}
+.cover-strip-badge {{
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.65rem;
+  padding: 0.45rem 1.05rem;
+  border-radius: var(--radius-pill);
+  background: var(--accent-soft);
+  color: var(--accent-soft-fg);
+  font-family: var(--font-num);
+  font-size: 1.08rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}}
 .cover-visual-stage {{
   flex: 1 1 0;
   min-height: 10rem;
@@ -744,6 +884,18 @@ body {{
   align-items: center;
   justify-content: center;
   overflow: hidden;
+}}
+.cover-visual-stage.has-product-img {{
+  background: transparent;
+  border: none;
+  padding: 0;
+  min-height: 18rem;
+}}
+.cover-visual-stage.has-product-img img {{
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
 }}
 .points-list {{
   display: flex;
@@ -1098,6 +1250,14 @@ body {{
   padding: 2.125rem 2.25rem;
   gap: 1.5rem;
 }}
+.is-fixed-canvas .point-card.point-card-compact {{
+  padding: 2.35rem 2.4rem;
+  gap: 1.75rem;
+}}
+.is-fixed-canvas .point-card.point-card-compact .point-title {{
+  font-size: 2.45rem;
+  line-height: 1.32;
+}}
 .is-fixed-canvas .point-idx {{
   width: 3.5rem;
   height: 3.5rem;
@@ -1143,6 +1303,24 @@ body {{
   flex-direction: column;
   justify-content: center;
   padding: 1.5rem 1.75rem;
+}}
+.is-fixed-canvas .chart-box.editorial-chart-box {{
+  flex: 0 0 auto;
+  padding: 16px;
+}}
+.is-fixed-canvas .editorial-chart-box svg {{
+  width: 100%;
+  height: auto;
+  display: block;
+}}
+.is-fixed-canvas.slide-type-data .card-main {{
+  justify-content: space-between;
+  gap: 1.5rem;
+}}
+.slide-head {{
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
 }}
 .is-fixed-canvas.slide-type-compare .card-main {{
   justify-content: flex-start;
@@ -1207,6 +1385,12 @@ body {{
   justify-content: space-between;
   gap: 1.25rem;
 }}
+.is-fixed-canvas .cta-bullets.cta-bullets-grid {{
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1.25rem;
+  align-items: stretch;
+}}
 .is-fixed-canvas .cta-bullets li {{
   flex: 1 1 auto;
   align-items: center;
@@ -1217,6 +1401,18 @@ body {{
   font-size: 1.72rem;
   line-height: 1.52;
   gap: 1.25rem;
+}}
+.is-fixed-canvas .cta-bullets.cta-bullets-grid li {{
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 2rem 1.35rem;
+  gap: 1.15rem;
+  font-size: 1.78rem;
+  font-weight: 700;
+  line-height: 1.42;
+  border-top: 4px solid var(--accent);
 }}
 .is-fixed-canvas .cta-bullet-num {{
   min-width: 3rem;
@@ -1268,6 +1464,7 @@ def _render_slide_inner(
     idx: int,
     compact_chart: bool = False,
     is_fixed: bool = True,
+    fmt: str = "xiaohongshu",
 ) -> str:
     stype = str(slide.get("type") or "points").strip().lower()
 
@@ -1278,19 +1475,29 @@ def _render_slide_inner(
         highlights = slide.get("highlights") or []
         meta = _esc(slide.get("meta") or "")
         chips = "".join(f'<span class="highlight-chip">{_esc(h)}</span>' for h in highlights[:4])
-        anchor_svg = _render_cover_anchor_svg(style, tokens)
-        visual_stage = (
-            f'<div class="cover-visual-stage">{_render_cover_visual_svg(style, tokens)}</div>'
-            if is_fixed
-            else ""
-        )
+        strip_raw = str(slide.get("price_tag") or slide.get("badge") or f"P{idx:02d}").strip()
+        strip_html = f'<div class="cover-strip-badge">{_esc(strip_raw)}</div>' if strip_raw else ""
+        cover_img = slide.get("image") or slide.get("hero_image")
+        if cover_img and Path(str(cover_img)).is_file():
+            img_uri = _image_to_data_uri(str(cover_img))
+            visual_stage = (
+                f'<div class="cover-visual-stage has-product-img" data-yf-layer="主视觉商品">'
+                f'<img src="{img_uri}" alt="{title}">'
+                f"</div>"
+            )
+        else:
+            visual_stage = (
+                f'<div class="cover-visual-stage">{_render_cover_visual_svg(style, tokens)}</div>'
+                if is_fixed
+                else ""
+            )
         return (
             f'<div class="eyebrow-tag">{eyebrow}</div>'
             f'<h1 class="display-title">{title}</h1>'
             + (f'<p class="subtitle">{subtitle}</p>' if subtitle else "")
             + (f'<div class="highlights-row">{chips}</div>' if chips else "")
             + visual_stage
-            + f'<div class="cover-hero-box"><div class="cover-meta">{meta}</div>{anchor_svg}</div>'
+            + f'<div class="cover-hero-box"><div class="cover-meta">{meta}</div>{strip_html}</div>'
         )
 
     if stype == "points":
@@ -1301,12 +1508,19 @@ def _render_slide_inner(
         rows: list[str] = []
         for i, item in enumerate(items, 1):
             it_title = _esc(item.get("title") if isinstance(item, dict) else item)
-            it_desc = _esc(item.get("desc") if isinstance(item, dict) else "")
-            it_tag = _esc(item.get("tag") if isinstance(item, dict) else "")
+            raw_desc = str(item.get("desc") or "").strip() if isinstance(item, dict) else ""
+            it_desc = _esc(raw_desc)
+            raw_tag = str(item.get("tag") or "").strip() if isinstance(item, dict) else ""
+            is_redundant_tag = bool(
+                raw_tag
+                and re.fullmatch(rf"(?:亮点|要点|卖点|特性|第)?\s*0?{i}(?:项|点)?", raw_tag)
+            )
+            it_tag = "" if is_redundant_tag else _esc(raw_tag)
             tag_html = f'<span class="point-tag">{it_tag}</span>' if it_tag else ""
             desc_html = f'<p class="point-desc">{it_desc}</p>' if it_desc else ""
+            card_cls = "point-card point-card-compact" if not it_desc else "point-card"
             rows.append(
-                f'<div class="point-card">'
+                f'<div class="{card_cls}">'
                 f'<div class="point-idx">{i:02d}</div>'
                 f'<div class="point-body"><div class="point-head"><div class="point-title">{it_title}</div>{tag_html}</div>{desc_html}</div>'
                 f'</div>'
@@ -1318,12 +1532,12 @@ def _render_slide_inner(
             + (f'<div class="takeaway-bar">{takeaway}</div>' if takeaway else "")
         )
 
-    if stype == "data":
+    if stype in ("data", "chart"):
         title = _esc(slide.get("title") or "")
         subtitle = _esc(slide.get("subtitle") or "")
         kpis = slide.get("kpis") or []
         chart = slide.get("chart")
-        insight = _esc(slide.get("insight") or "")
+        insight = _esc(slide.get("insight") or slide.get("highlight") or slide.get("takeaway") or "")
         kpi_cards: list[str] = []
         for k in kpis[:3]:
             val = _esc(k.get("value") or "")
@@ -1342,11 +1556,29 @@ def _render_slide_inner(
             if kpi_cards
             else ""
         )
-        chart_svg = _render_svg_chart(chart, tokens, compact=compact_chart) if isinstance(chart, dict) else ""
-        chart_html = f'<div class="chart-box">{chart_svg}</div>' if chart_svg else ""
-        return (
-            f'<h2 class="slide-title">{title}</h2>'
+        if isinstance(slide.get("chart_spec"), dict) or slide.get("data_path"):
+            chart_svg = _render_editorial_card_chart(
+                slide,
+                tokens,
+                idx=idx,
+                fmt=fmt,
+                has_kpis=bool(kpi_cards),
+            )
+            chart_html = (
+                f'<div class="chart-box editorial-chart-box" data-yf-layer="数据图表">{chart_svg}</div>'
+                if chart_svg
+                else ""
+            )
+        else:
+            chart_svg = _render_svg_chart(chart, tokens, compact=compact_chart) if isinstance(chart, dict) else ""
+            chart_html = f'<div class="chart-box" data-yf-layer="数据图表">{chart_svg}</div>' if chart_svg else ""
+        head_html = (
+            f'<div class="slide-head"><h2 class="slide-title">{title}</h2>'
             + (f'<p class="subtitle">{subtitle}</p>' if subtitle else "")
+            + "</div>"
+        )
+        return (
+            head_html
             + kpi_html
             + chart_html
             + (f'<div class="takeaway-bar">{insight}</div>' if insight else "")
@@ -1379,9 +1611,21 @@ def _render_slide_inner(
     # cta 封底页
     title = _esc(slide.get("title") or "")
     subtitle = _esc(slide.get("subtitle") or "")
+    raw_bullets = [str(b).strip() for b in (slide.get("bullets") or []) if str(b).strip()]
+    use_grid_bullets = bool(
+        is_fixed
+        and 2 <= len(raw_bullets) <= 3
+        and (sum(len(b) for b in raw_bullets) / len(raw_bullets)) <= 18.0
+    )
     bullets = "".join(
         f'<li><span class="cta-bullet-num">{i:02d}</span><span class="cta-bullet-text">{_esc(b)}</span></li>'
-        for i, b in enumerate(slide.get("bullets") or [], 1)
+        for i, b in enumerate(raw_bullets, 1)
+    )
+    bullets_cls = "cta-bullets cta-bullets-grid" if use_grid_bullets else "cta-bullets"
+    bullets_style = (
+        f' style="grid-template-columns:repeat({len(raw_bullets)},minmax(0,1fr));"'
+        if use_grid_bullets
+        else ""
     )
     action_text = _esc(slide.get("action_text") or "")
     qr_url = str(slide.get("qr_url") or "").strip()
@@ -1401,7 +1645,7 @@ def _render_slide_inner(
     return (
         f'<h2 class="slide-title">{title}</h2>'
         + (f'<p class="subtitle">{subtitle}</p>' if subtitle else "")
-        + (f'<div class="cta-bullets-box"><ul class="cta-bullets">{bullets}</ul></div>' if bullets else "")
+        + (f'<div class="cta-bullets-box"><ul class="{bullets_cls}"{bullets_style}>{bullets}</ul></div>' if bullets else "")
         + action_card
     )
 
@@ -1422,6 +1666,7 @@ def _render_card_html(
     w, h = int(fmt_cfg["width"]), int(fmt_cfg["height"])
     compact_chart = fmt == "square"
     stype = str(slide.get("type") or "points").strip().lower()
+    stype_cls = "data" if stype == "chart" else stype
     css = _build_base_css(tokens, style, w, h, auto_height=False)
     swiss_badge = f'<span class="swiss-block">{index:02d}</span>' if style == "swiss-grid" else ""
     body_inner = _render_slide_inner(
@@ -1432,6 +1677,7 @@ def _render_card_html(
         idx=index,
         compact_chart=compact_chart,
         is_fixed=True,
+        fmt=fmt,
     )
     footer_right = _esc(brand_footer)
     return (
@@ -1443,7 +1689,7 @@ def _render_card_html(
         f"<style>{css}</style>\n"
         "</head>\n"
         "<body>\n"
-        f'<main data-yf-poster class="style-{_esc(style)} is-fixed-canvas slide-type-{_esc(stype)}">\n'
+        f'<main data-yf-poster class="style-{_esc(style)} is-fixed-canvas slide-type-{_esc(stype_cls)}">\n'
         f'  <header class="card-header" data-yf-layer="页眉">\n'
         f'    <div class="header-left">{swiss_badge}<span class="series-kicker">{_esc(series_title)}</span></div>\n'
         f'    <div class="page-counter">{index:02d} / {total:02d}</div>\n'
@@ -1695,17 +1941,19 @@ def init_cards_spec(
 
 def render_cards_deck(
     spec: dict[str, Any],
-    out_dir: Path,
+    out_dir: Path | str,
     *,
     fmt: str | None = None,
     style: str | None = None,
     palette_name: str | None = None,
-    reference_image: Path | None = None,
+    theme_path: Path | str | None = None,
+    reference_image: Path | str | None = None,
     scale: int = 1,
     export_pdf: bool = True,
     export_psd: bool = False,
+    psd_grouped: bool = False,
 ) -> dict[str, Any]:
-    """单次 Chromium 会话渲染整套多页社媒卡片或垂直长信息图，支持 DOM 溢出自愈、PDF 合订、总览拼图与分层 PSD。"""
+    """单次 Chromium 会话渲染整套多页社媒卡片或垂直长信息图，支持 DOM 溢出自愈、PDF 合订、总览拼图与分层/分组 PSD。"""
     chosen_fmt = str(fmt or spec.get("format") or "xiaohongshu").strip().lower()
     if chosen_fmt not in CARD_FORMATS:
         raise ValueError(f"未知画幅 {chosen_fmt!r}，可选：{', '.join(CARD_FORMATS)}")
@@ -1724,10 +1972,15 @@ def render_cards_deck(
     out_root.mkdir(parents=True, exist_ok=True)
     html_dir.mkdir(parents=True, exist_ok=True)
 
+    eff_theme_path = Path(theme_path) if theme_path is not None else (
+        Path(str(spec["theme_path"])) if spec.get("theme_path") else None
+    )
+    eff_ref_image = Path(reference_image) if reference_image is not None else None
     tokens = _resolve_card_tokens(
         style=chosen_style,
         palette_name=palette_name or spec.get("palette"),
-        reference_image=reference_image,
+        theme_path=eff_theme_path,
+        reference_image=eff_ref_image,
     )
     series_title = str(spec.get("title") or "商业视觉卡片")
     brand_footer = str(spec.get("brand_footer") or "视觉编辑部")
@@ -1801,7 +2054,7 @@ def render_cards_deck(
                 }
                 if export_psd:
                     psd_dir.mkdir(parents=True, exist_ok=True)
-                    psd_bytes = export_layers(page, poster_loc, png_bytes, scale=float(dpr))
+                    psd_bytes = export_layers(page, poster_loc, png_bytes, scale=float(dpr), grouped=psd_grouped)
                     psd_path = psd_dir / "infographic-long.psd"
                     write_artifact(psd_path, psd_bytes)
                     psd_paths.append(psd_path)
@@ -1869,7 +2122,7 @@ def render_cards_deck(
                     }
                     if export_psd:
                         psd_dir.mkdir(parents=True, exist_ok=True)
-                        psd_bytes = export_layers(page, poster_loc, png_bytes, scale=float(dpr))
+                        psd_bytes = export_layers(page, poster_loc, png_bytes, scale=float(dpr), grouped=psd_grouped)
                         psd_path = psd_dir / f"card-{idx:02d}.psd"
                         write_artifact(psd_path, psd_bytes)
                         psd_paths.append(psd_path)
@@ -1916,6 +2169,38 @@ def render_cards_deck(
     return manifest
 
 
+def build_social_cards(
+    spec: dict[str, Any],
+    out_dir: Path | str,
+    *,
+    fmt: str | None = None,
+    style: str | None = None,
+    palette_name: str | None = None,
+    theme_path: Path | str | None = None,
+    reference_image: Path | str | None = None,
+    scale: int = 1,
+    pdf: bool = True,
+    psd: bool = False,
+    psd_grouped: bool = False,
+    export_pdf: bool | None = None,
+    export_psd: bool | None = None,
+) -> dict[str, Any]:
+    """构建商业社媒多页卡片套组（render_cards_deck 便捷入口，支持 psd_grouped 真分组 PSD 透传）。"""
+    return render_cards_deck(
+        spec,
+        out_dir,
+        fmt=fmt,
+        style=style,
+        palette_name=palette_name,
+        theme_path=theme_path,
+        reference_image=reference_image,
+        scale=scale,
+        export_pdf=pdf if export_pdf is None else export_pdf,
+        export_psd=psd if export_psd is None else export_psd,
+        psd_grouped=psd_grouped,
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     configure_utf8_stdio()
     parser = argparse.ArgumentParser(description="yf-design 商业社媒多页视觉卡片与长信息图引擎")
@@ -1938,10 +2223,12 @@ def main(argv: list[str] | None = None) -> int:
     p_build.add_argument("--format", dest="fmt", choices=sorted(CARD_FORMATS), default=None)
     p_build.add_argument("--style", choices=sorted(CARD_STYLES), default=None)
     p_build.add_argument("--palette", default=None, choices=sorted(ALL_PALETTES))
+    p_build.add_argument("--theme", type=Path, default=None, help="外部 theme.json 主题文件路径")
     p_build.add_argument("--reference-image", type=Path, default=None, help="从标杆参考图自动抽取 OKLCH 配色")
     p_build.add_argument("--scale", type=int, choices=(1, 2), default=1, help="渲染倍率（1 或 2）")
     p_build.add_argument("--no-pdf", action="store_true", help="跳过合订 PDF 生成")
     p_build.add_argument("--psd", action="store_true", help="同步导出每页可编辑分层 PSD")
+    p_build.add_argument("--psd-grouped", action="store_true", help="导出真 Photoshop 图层组文件夹（lsct）分组 PSD")
     p_build.add_argument("--json", dest="as_json", action="store_true")
 
     args = parser.parse_args(argv)
@@ -1981,10 +2268,12 @@ def main(argv: list[str] | None = None) -> int:
         fmt=args.fmt,
         style=args.style,
         palette_name=args.palette,
+        theme_path=args.theme,
         reference_image=args.reference_image,
         scale=args.scale,
         export_pdf=not args.no_pdf,
         export_psd=args.psd,
+        psd_grouped=args.psd_grouped,
     )
     if args.as_json:
         print(json.dumps(manifest, ensure_ascii=False, indent=2))

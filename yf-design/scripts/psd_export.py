@@ -1,9 +1,120 @@
 from io import BytesIO
+import re
 import sys
+from typing import Any
 
 from PIL import Image, ImageChops
 from psd_tools import PSDImage
 from psd_tools.constants import Tag
+
+GROUP_ORDER: tuple[str, ...] = (
+    "原图备份",
+    "背景与底纹",
+    "主体与视觉",
+    "品牌与二维码",
+    "文案与标题",
+)
+
+_GROUP_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("原图备份", re.compile(r"原图|(?<![a-z0-9])(?:backup|original)(?![a-z0-9])", re.I)),
+    (
+        "背景与底纹",
+        re.compile(
+            r"背景|底纹|阴影|(?<![a-z0-9])(?:background|bg|grid|texture|shadow)(?![a-z0-9])",
+            re.I,
+        ),
+    ),
+    (
+        "品牌与二维码",
+        re.compile(
+            r"品牌|二维码|徽标|印章|(?<![a-z0-9])(?:logo|qr|badge)(?![a-z0-9])",
+            re.I,
+        ),
+    ),
+    (
+        "文案与标题",
+        re.compile(
+            r"标题|副标|文案|正文|文字|页眉|页脚|眉标|特性|要点|行动|提示|内容|卖点|价格|"
+            r"(?<![a-z0-9])(?:title|subtitle|copy|text|kicker|eyebrow|cta|meta|heading|footer|header|callout|metric|price|feature)(?![a-z0-9])",
+            re.I,
+        ),
+    ),
+    (
+        "主体与视觉",
+        re.compile(
+            r"主体|主视觉|配图|图表|插画|商品|"
+            r"(?<![a-z0-9])(?:subject|hero|visual|chart|figure|card|product|image|photo)(?![a-z0-9])",
+            re.I,
+        ),
+    ),
+)
+
+
+def classify_layer_group(name: str) -> str:
+    """按中英文语义规则将图层归入 5 套专业 Photoshop 分组文件夹。"""
+    text = str(name or "").strip()
+    for group_name, pattern in _GROUP_RULES:
+        if pattern.search(text):
+            return group_name
+    return "主体与视觉"
+
+
+def build_grouped_psd(
+    canvas_size: tuple[int, int],
+    layer_entries: list[dict[str, Any]],
+    *,
+    transparent_preview: Image.Image | None = None,
+    merged_preview: Image.Image | None = None,
+) -> bytes:
+    """使用 psd-tools 原生 create_group() 构建真实 lsct 图层组文件夹 PSD。"""
+    mode = "RGBA" if transparent_preview is not None else "RGB"
+    psd = PSDImage.new(mode=mode, size=canvas_size)
+
+    buckets: dict[str, list[dict[str, Any]]] = {g: [] for g in GROUP_ORDER}
+    extra_order: list[str] = []
+    for entry in layer_entries:
+        name = str(entry.get("name", "Layer"))
+        gname = str(entry.get("group") or classify_layer_group(name))
+        if gname not in buckets:
+            buckets[gname] = []
+            extra_order.append(gname)
+        buckets[gname].append(entry)
+
+    group_idx = 0
+    for gname in (*GROUP_ORDER, *extra_order):
+        entries = buckets[gname]
+        if not entries:
+            continue
+        group_idx += 1
+        legacy_gname = gname if gname.isascii() and gname.isprintable() else f"Group {group_idx:02d}"
+        group = psd.create_group(name=legacy_gname, open_folder=True)
+        group.tagged_blocks.set_data(Tag.UNICODE_LAYER_NAME, gname[:255])
+        added = 0
+        for entry in entries:
+            pixels = entry.get("pixels") if entry.get("pixels") is not None else entry.get("image")
+            if pixels is None:
+                continue
+            origin = entry.get("origin")
+            if origin is None:
+                origin = (int(entry.get("left", 0)), int(entry.get("top", 0)))
+            else:
+                origin = (int(origin[0]), int(origin[1]))
+            visible = bool(entry.get("visible", True))
+            trim = bool(entry.get("trim", True))
+            layer = add_pixel_layer(
+                group,
+                pixels,
+                str(entry.get("name", "Layer")),
+                origin=origin,
+                visible=visible,
+                trim=trim,
+            )
+            if layer is not None:
+                added += 1
+        if added == 0:
+            psd.remove(group)
+
+    return encode_psd(psd, transparent_preview=transparent_preview, merged_preview=merged_preview)
 
 
 def read_rgba(data: bytes) -> Image.Image:
@@ -111,7 +222,7 @@ def clipped_inner_edge(pixels: Image.Image, origin: tuple[int, int], canvas: tup
 
 
 def export_layers(page, poster, flattened: bytes | None, *, report: dict | None = None,
-                  full_capture: bool = False, scale: float = 1.0) -> bytes:
+                  full_capture: bool = False, scale: float = 1.0, grouped: bool = False) -> bytes:
     layers = collect_layers(poster, full_capture=full_capture)
     if not layers:
         raise ValueError("分层 PSD 需要把主视觉、文字等元素放在画布的直接子层。")
@@ -143,6 +254,9 @@ def export_layers(page, poster, flattened: bytes | None, *, report: dict | None 
         nonlocal capture_pixels
         psd = PSDImage.new(mode="RGB", size=reference.size)
         add_pixel_layer(psd, background.convert("RGB"), "背景")
+        captured_entries: list[dict[str, Any]] = [
+            {"name": "背景", "pixels": background.convert("RGB"), "origin": (0, 0), "visible": True, "trim": False}
+        ]
         composite = background.copy()
         clipped, full = 0, 0
         for layer in layers:
@@ -168,27 +282,44 @@ def export_layers(page, poster, flattened: bytes | None, *, report: dict | None 
                 clipped += 1
             if add_pixel_layer(psd, pixels, layer["name"], origin=origin) is not None:
                 composite.alpha_composite(pixels, dest=origin)
+                captured_entries.append(
+                    {"name": layer["name"], "pixels": pixels, "origin": origin, "visible": True, "trim": True}
+                )
         diff = ImageChops.difference(reference.convert("RGB"), composite.convert("RGB"))
         red, green, blue = diff.split()
         extreme = ImageChops.lighter(red, ImageChops.lighter(green, blue))
-        return psd, composite, clipped, full, extreme.histogram()
+        return psd, composite, clipped, full, extreme.histogram(), captured_entries
 
-    psd, composite, clipped, full, histogram = capture(not full_capture)
+    psd, composite, clipped, full, histogram, captured_entries = capture(not full_capture)
     if clipped and (len(psd) < 2 or any(histogram[3:])):
         # 局部截图先过更严格的叠合复核，再使用旧的整画布流程兜底。
-        psd, composite, clipped, full, histogram = capture(False)
+        psd, composite, clipped, full, histogram, captured_entries = capture(False)
         fallback = True
     if len(psd) < 2:
         raise ValueError("未捕获可用内容图层，请检查画布子元素是否可见。")
     large_diff = sum(histogram[13:])
     if large_diff > canvas_pixels * 0.003:
         raise ValueError("PSD 图层叠合与预览偏差过大。请将有混合模式或跨层遮罩的内容归到同一层。")
+    if grouped:
+        data = build_grouped_psd(reference.size, captured_entries, merged_preview=composite)
+        reopened = PSDImage.open(BytesIO(data))
+        if reopened.size != psd.size or not any(layer.kind == "group" for layer in reopened):
+            raise ValueError("分组 PSD 回读时画布或图层组文件夹不一致。")
+        if report is not None:
+            report["psd"] = {
+                "layers": [layer.name for layer in psd], "clipped_layers": clipped, "full_layers": full,
+                "capture_pixels": capture_pixels, "full_canvas_baseline_pixels": canvas_pixels * len(layers),
+                "fallback": fallback, "pixels_over_tolerance": large_diff, "scale": dpr,
+                "pixel_size": list(reference.size), "grouped": True,
+                "groups": [layer.name for layer in reopened if layer.kind == "group"],
+            }
+        return data
     if report is not None:
         report["psd"] = {
             "layers": [layer.name for layer in psd], "clipped_layers": clipped, "full_layers": full,
             "capture_pixels": capture_pixels, "full_canvas_baseline_pixels": canvas_pixels * len(layers),
             "fallback": fallback, "pixels_over_tolerance": large_diff, "scale": dpr,
-            "pixel_size": list(reference.size),
+            "pixel_size": list(reference.size), "grouped": False,
         }
     data = encode_psd(psd, merged_preview=composite)
     reopened = PSDImage.open(BytesIO(data))
