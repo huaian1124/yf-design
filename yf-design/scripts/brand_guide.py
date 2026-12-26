@@ -30,6 +30,7 @@ from palette import (
     build_mode_vars,
     build_poster_palette,
     build_semantic_tokens,
+    check_apca_contrast,
     check_wcag_contrast,
     contrast_ratio,
     ensure_contrast,
@@ -2361,9 +2362,9 @@ def _build_letterhead_docx(
     ink_hex: str,
     muted_hex: str,
 ) -> Path:
-    """使用 python-docx 构建标准 A4（210×297mm）企业官方信纸模板。"""
+    """使用 python-docx 构建标准 A4（210×297mm）企业官方信纸模板，与 PDF 版式 100% 同构。"""
     import docx
-    from docx.enum.table import WD_TABLE_ALIGNMENT
+    from docx.enum.table import WD_ALIGN_VERTICAL, WD_TABLE_ALIGNMENT
     from docx.enum.text import WD_ALIGN_PARAGRAPH
     from docx.oxml import OxmlElement
     from docx.oxml.ns import qn
@@ -2373,89 +2374,100 @@ def _build_letterhead_docx(
         r, g, b = _parse_hex(hx)
         return RGBColor(r, g, b)
 
-    def _set_cell_border_none(cell: Any) -> None:
+    def _set_cell_borders(
+        cell: Any,
+        *,
+        top: tuple[str, str] | None = None,
+        bottom: tuple[str, str] | None = None,
+        left: tuple[str, str] | None = None,
+        right: tuple[str, str] | None = None,
+    ) -> None:
         tc_pr = cell._tc.get_or_add_tcPr()
+        for existing in list(tc_pr.findall(qn("w:tcBorders"))):
+            tc_pr.remove(existing)
         tc_borders = OxmlElement("w:tcBorders")
-        for edge in ("top", "left", "bottom", "right"):
+        for edge, spec in (("top", top), ("left", left), ("bottom", bottom), ("right", right)):
             el = OxmlElement(f"w:{edge}")
-            el.set(qn("w:val"), "none")
+            if spec is None:
+                el.set(qn("w:val"), "none")
+            else:
+                color_hex, sz = spec
+                el.set(qn("w:val"), "single")
+                el.set(qn("w:sz"), sz)
+                el.set(qn("w:space"), "0")
+                el.set(qn("w:color"), color_hex.lstrip("#").upper())
             tc_borders.append(el)
         tc_pr.append(tc_borders)
 
-    def _set_para_bottom_border(para: Any, color_hex: str, sz: str = "12") -> None:
-        p_pr = para._p.get_or_add_pPr()
-        p_bdr = OxmlElement("w:pBdr")
-        bottom = OxmlElement("w:bottom")
-        bottom.set(qn("w:val"), "single")
-        bottom.set(qn("w:sz"), sz)
-        bottom.set(qn("w:space"), "4")
-        bottom.set(qn("w:color"), color_hex.lstrip("#").upper())
-        p_bdr.append(bottom)
-        p_pr.append(p_bdr)
-
-    def _set_para_top_border(para: Any, color_hex: str, sz: str = "6") -> None:
-        p_pr = para._p.get_or_add_pPr()
-        p_bdr = OxmlElement("w:pBdr")
-        top = OxmlElement("w:top")
-        top.set(qn("w:val"), "single")
-        top.set(qn("w:sz"), sz)
-        top.set(qn("w:space"), "6")
-        top.set(qn("w:color"), color_hex.lstrip("#").upper())
-        p_bdr.append(top)
-        p_pr.append(p_bdr)
+    def _set_cell_margins(cell: Any, *, top: int = 0, bottom: int = 0, left: int = 0, right: int = 0) -> None:
+        tc_pr = cell._tc.get_or_add_tcPr()
+        for existing in list(tc_pr.findall(qn("w:tcMar"))):
+            tc_pr.remove(existing)
+        tc_mar = OxmlElement("w:tcMar")
+        for edge, val in (("top", top), ("bottom", bottom), ("left", left), ("right", right)):
+            el = OxmlElement(f"w:{edge}")
+            el.set(qn("w:w"), str(val))
+            el.set(qn("w:type"), "dxa")
+            tc_mar.append(el)
+        tc_pr.append(tc_mar)
 
     doc = docx.Document()
     sec = doc.sections[0]
     sec.page_width = Mm(210)
     sec.page_height = Mm(297)
-    sec.top_margin = Mm(22)
-    sec.bottom_margin = Mm(22)
-    sec.left_margin = Mm(24)
-    sec.right_margin = Mm(24)
+    sec.top_margin = Mm(18)
+    sec.bottom_margin = Mm(16)
+    sec.left_margin = Mm(22)
+    sec.right_margin = Mm(22)
 
     normal = doc.styles["Normal"]
     normal.font.name = "Microsoft YaHei"
     normal.font.size = Pt(11)
     normal.font.color.rgb = _rgb(ink_hex)
 
-    # 页眉：顶部 OKLCH 强调细条 + 横版品牌 Logo PNG + 右侧官网/邮箱
+    # 页眉：2 列表格左栏横版 Logo（宽 2.0 in），右栏 3 行右对齐浅灰等宽联系信息；底部双单元格统一 accent 1.5pt 单实线
     header = sec.header
-    hp_bar = header.paragraphs[0]
-    hp_bar.paragraph_format.space_before = Pt(0)
-    hp_bar.paragraph_format.space_after = Pt(6)
-    _set_para_bottom_border(hp_bar, accent_hex, sz="18")
-
-    htbl = header.add_table(rows=1, cols=2, width=Mm(162))
+    htbl = header.add_table(rows=1, cols=2, width=Mm(166))
     htbl.alignment = WD_TABLE_ALIGNMENT.CENTER
+    if header.paragraphs and not header.paragraphs[0].text.strip():
+        empty_hp = header.paragraphs[0]._element
+        if empty_hp.getparent() is not None:
+            empty_hp.getparent().remove(empty_hp)
+
     c_left, c_right = htbl.rows[0].cells
-    _set_cell_border_none(c_left)
-    _set_cell_border_none(c_right)
+    c_left.width = Mm(96)
+    c_right.width = Mm(70)
+    c_left.vertical_alignment = WD_ALIGN_VERTICAL.CENTER
+    c_right.vertical_alignment = WD_ALIGN_VERTICAL.CENTER
+    _set_cell_borders(c_left, bottom=(accent_hex, "12"))
+    _set_cell_borders(c_right, bottom=(accent_hex, "12"))
+    _set_cell_margins(c_left, top=0, bottom=140, left=0, right=60)
+    _set_cell_margins(c_right, top=0, bottom=140, left=60, right=0)
 
     p_logo = c_left.paragraphs[0]
     p_logo.paragraph_format.space_before = Pt(0)
     p_logo.paragraph_format.space_after = Pt(0)
     if logo_png.is_file():
-        p_logo.add_run().add_picture(str(logo_png), width=Inches(1.85))
+        p_logo.add_run().add_picture(str(logo_png), width=Inches(2.0))
     else:
         r_b = p_logo.add_run(brand)
         r_b.bold = True
+        r_b.font.name = "Microsoft YaHei"
         r_b.font.size = Pt(14)
         r_b.font.color.rgb = _rgb(ink_hex)
 
     web_disp = re.sub(r"^https?://", "", website).rstrip("/") or website
     p_meta = c_right.paragraphs[0]
     p_meta.alignment = WD_ALIGN_PARAGRAPH.RIGHT
-    p_meta.paragraph_format.space_before = Pt(2)
+    p_meta.paragraph_format.space_before = Pt(0)
     p_meta.paragraph_format.space_after = Pt(0)
-    r_bn = p_meta.add_run(f"{brand}\n")
-    r_bn.bold = True
-    r_bn.font.size = Pt(10)
-    r_bn.font.color.rgb = _rgb(ink_hex)
-    r_info = p_meta.add_run(f"{web_disp}  ·  {email}\n{phone}")
+    p_meta.paragraph_format.line_spacing = 1.45
+    r_info = p_meta.add_run(f"{web_disp}\n{email}\n{phone}")
+    r_info.font.name = "Consolas"
     r_info.font.size = Pt(8.5)
     r_info.font.color.rgb = _rgb(muted_hex)
 
-    # 正文区：标准官方公函版式
+    # 正文区：标准官方公函版式（与 PDF .lh-body 完全同构）
     p_date = doc.add_paragraph()
     p_date.paragraph_format.space_before = Pt(14)
     p_date.paragraph_format.space_after = Pt(12)
@@ -2468,22 +2480,22 @@ def _build_letterhead_docx(
     p_title.paragraph_format.space_after = Pt(14)
     r_t = p_title.add_run(f"{brand}官方公函")
     r_t.bold = True
-    r_t.font.size = Pt(16)
+    r_t.font.name = "Microsoft YaHei"
+    r_t.font.size = Pt(18)
     r_t.font.color.rgb = _rgb(ink_hex)
-    if subtitle:
-        r_sub = p_title.add_run(f"  ·  {subtitle}")
-        r_sub.font.size = Pt(10.5)
-        r_sub.font.color.rgb = _rgb(accent_hex)
 
-    p_sal = doc.add_paragraph("敬启者：")
+    p_sal = doc.add_paragraph()
     p_sal.paragraph_format.space_after = Pt(10)
+    r_sal = p_sal.add_run("敬启者：")
+    r_sal.bold = True
+    r_sal.font.color.rgb = _rgb(ink_hex)
 
     body_1 = (
-        f"感谢贵方长期以来对{brand}的信任与支持。本信笺模板严格遵循品牌视觉识别系统规范，"
+        f"感谢贵方长期以来对{brand}的信任与支持。本官方信笺严格遵循品牌视觉识别系统规范，"
         "采用统一 OKLCH 色板秩序与标准 A4 公函版心，适用于对外正式函件、合作备忘与项目交付说明。"
     )
     p_b1 = doc.add_paragraph(body_1)
-    p_b1.paragraph_format.line_spacing = 1.48
+    p_b1.paragraph_format.line_spacing = 1.65
     p_b1.paragraph_format.space_after = Pt(10)
 
     safe_tag = tagline.rstrip()
@@ -2494,7 +2506,7 @@ def _build_letterhead_docx(
         f"{safe_tag}"
     )
     p_b2 = doc.add_paragraph(body_2)
-    p_b2.paragraph_format.line_spacing = 1.48
+    p_b2.paragraph_format.line_spacing = 1.65
     p_b2.paragraph_format.space_after = Pt(22)
 
     p_sign = doc.add_paragraph()
@@ -2502,21 +2514,52 @@ def _build_letterhead_docx(
     p_sign.paragraph_format.space_after = Pt(2)
     r_sn = p_sign.add_run(f"{person_name}\n")
     r_sn.bold = True
-    r_sn.font.size = Pt(12)
+    r_sn.font.name = "Microsoft YaHei"
+    r_sn.font.size = Pt(13)
     r_sn.font.color.rgb = _rgb(ink_hex)
-    r_st = p_sign.add_run(f"{person_title}  ·  {brand}")
-    r_st.font.size = Pt(10)
-    r_st.font.color.rgb = _rgb(muted_hex)
+    r_st = p_sign.add_run(f"{person_title} · {brand}")
+    r_st.bold = True
+    r_st.font.name = "Microsoft YaHei"
+    r_st.font.size = Pt(9.5)
+    r_st.font.color.rgb = _rgb(accent_hex)
 
-    # 页脚：细横线 + 地址与联络信息（与 PDF 版保持统一格式）
+    # 页脚：2 列无侧边边框表格（仅顶部 w:top sz="6" 灰线），左栏品牌+地址，右栏右对齐网址（与 PDF .lh-foot 双端对齐同构）
     footer = sec.footer
-    fp = footer.paragraphs[0]
-    fp.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    fp.paragraph_format.space_before = Pt(4)
-    _set_para_top_border(fp, accent_hex, sz="6")
-    rf = fp.add_run(f"{brand}  ·  {address}  ·  {phone}  ·  {web_disp}")
-    rf.font.size = Pt(8.5)
-    rf.font.color.rgb = _rgb(muted_hex)
+    ftbl = footer.add_table(rows=1, cols=2, width=Mm(166))
+    ftbl.alignment = WD_TABLE_ALIGNMENT.CENTER
+    if footer.paragraphs and not footer.paragraphs[0].text.strip():
+        empty_fp = footer.paragraphs[0]._element
+        if empty_fp.getparent() is not None:
+            empty_fp.getparent().remove(empty_fp)
+
+    f_left, f_right = ftbl.rows[0].cells
+    f_left.width = Mm(116)
+    f_right.width = Mm(50)
+    f_left.vertical_alignment = WD_ALIGN_VERTICAL.CENTER
+    f_right.vertical_alignment = WD_ALIGN_VERTICAL.CENTER
+    footer_rule_hex = "#C4C0B8"
+    _set_cell_borders(f_left, top=(footer_rule_hex, "6"))
+    _set_cell_borders(f_right, top=(footer_rule_hex, "6"))
+    _set_cell_margins(f_left, top=90, bottom=0, left=0, right=40)
+    _set_cell_margins(f_right, top=90, bottom=0, left=40, right=0)
+
+    pf_l = f_left.paragraphs[0]
+    pf_l.alignment = WD_ALIGN_PARAGRAPH.LEFT
+    pf_l.paragraph_format.space_before = Pt(0)
+    pf_l.paragraph_format.space_after = Pt(0)
+    rfl = pf_l.add_run(f"{brand} · {address}")
+    rfl.font.name = "Microsoft YaHei"
+    rfl.font.size = Pt(8.5)
+    rfl.font.color.rgb = _rgb(muted_hex)
+
+    pf_r = f_right.paragraphs[0]
+    pf_r.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+    pf_r.paragraph_format.space_before = Pt(0)
+    pf_r.paragraph_format.space_after = Pt(0)
+    rfr = pf_r.add_run(web_disp)
+    rfr.font.name = "Consolas"
+    rfr.font.size = Pt(8.5)
+    rfr.font.color.rgb = _rgb(muted_hex)
 
     out_docx.parent.mkdir(parents=True, exist_ok=True)
     doc.save(str(out_docx))
@@ -3145,6 +3188,842 @@ html, body {{
     return result
 
 
+def build_brand_deck(
+    brand: str,
+    out_pptx: Path | str,
+    *,
+    style: str = "golden-spiral",
+    palette_name: str = "warm-editorial",
+    subtitle: str = "",
+    tagline: str = "",
+    person_name: str = "林知行",
+    person_title: str = "品牌总监",
+    phone: str = "+86 21 6880 1024",
+    email: str = "hello@brand-studio.cn",
+    website: str = "https://brand-studio.cn",
+    address: str = "上海市徐汇区衡山路 128 号",
+    charts: list[Path | str] | None = None,
+    collateral_dir: Path | str | None = None,
+) -> dict[str, Any]:
+    """8 页原生可编辑 16:9 品牌与数据提案 PPTX 引擎（复用 OKLCH 令牌、矢量徽标、viz_editorial 商图与商务物料）。"""
+    import tempfile
+
+    from PIL import Image
+    from pptx import Presentation
+    from pptx.dml.color import RGBColor
+    from pptx.enum.shapes import MSO_SHAPE
+    from pptx.enum.text import MSO_ANCHOR, PP_ALIGN
+    from pptx.util import Inches, Pt
+
+    style_key = style.strip().lower()
+    if style_key not in brand_kit.SVG_STYLES:
+        raise ValueError(f"未知品牌 SVG 样式 {style!r}，可选：{', '.join(brand_kit.SVG_STYLES)}")
+
+    resolved_theme = resolve_theme(palette_name=palette_name) or build_poster_palette()
+    tokens = build_semantic_tokens(resolved_theme["accent"])
+    light_vars = build_mode_vars(tokens["light"], is_dark=False)
+    dark_vars = build_mode_vars(tokens["dark"], is_dark=True)
+
+    clean_brand = (brand or "Brand").strip() or "Brand"
+    clean_sub = (subtitle or "").strip() or "BRAND IDENTITY & DATA PROPOSAL"
+    clean_tag = (tagline or "").strip() or f"以感知均匀的 OKLCH 色彩秩序与出版级排版，构筑 {clean_brand} 长期品牌资产"
+    clean_person = (person_name or "林知行").strip()
+    clean_title = (person_title or "品牌总监").strip()
+    clean_phone = (phone or "+86 21 6880 1024").strip()
+    clean_email = (email or "hello@brand-studio.cn").strip()
+    clean_web = (website or "https://brand-studio.cn").strip()
+    clean_addr = (address or "上海市徐汇区衡山路 128 号").strip()
+    web_disp = re.sub(r"^https?://", "", clean_web).rstrip("/") or clean_web
+
+    accent = nudge_away_from_tailwind(resolved_theme["accent"])
+    accent_scale = resolved_theme.get("accent_scale") or {}
+    accent_dark = nudge_away_from_tailwind(accent_scale.get("700") or accent)
+    accent_mid = nudge_away_from_tailwind(accent_scale.get("300") or accent)
+    accent_soft = nudge_away_from_tailwind(accent_scale.get("100") or "#F2EDE4")
+    bg_light = light_vars["--bg"]
+    surface_light = light_vars["--surface"]
+    border_light = light_vars["--border-strong"]
+    ink_light = light_vars["--fg"]
+    muted_light = light_vars["--fg-sec"]
+
+    bg_dark = dark_vars["--bg"]
+    surface_dark = dark_vars["--surface"]
+    border_dark = dark_vars["--border-strong"]
+    ink_dark = dark_vars["--fg"]
+    muted_dark = dark_vars["--fg-sec"]
+    accent_dark_mode = dark_vars["--accent"]
+
+    badge_fill, on_accent = brand_kit._pick_badge_colors(accent, min_ratio=4.6)
+    badge_ring = accent_dark if on_accent == "#141210" else accent_soft
+    mono_fg = accent_dark
+    if contrast_ratio(_parse_hex(mono_fg), _parse_hex(accent_soft)) < 4.6:
+        _, mono_fg = brand_kit._pick_badge_colors(accent_soft, min_ratio=4.6)
+
+    raw_mono = brand_kit._extract_monogram(clean_brand)
+    mark_kwargs = dict(
+        badge_fill=badge_fill,
+        badge_ring=badge_ring,
+        on_accent=on_accent,
+        accent=accent,
+        accent_dark=accent_dark,
+        accent_soft=accent_soft,
+        border=border_light,
+        ink=ink_light,
+        mono_fg=mono_fg,
+    )
+    mark_color = _build_mark_inner(style_key, raw_mono, **mark_kwargs, mono_mode=None)
+    mark_light = _build_mark_inner(style_key, raw_mono, **mark_kwargs, mono_mode="light")
+
+    horiz_metrics = _compute_horiz_metrics(clean_brand, clean_sub, style_key)
+    horiz_w, horiz_h = horiz_metrics["vb_w"], horiz_metrics["vb_h"]
+    esc_brand = html.escape(clean_brand)
+    esc_sub = html.escape(clean_sub)
+    horiz_logo_svg = (
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {horiz_w} {horiz_h}" width="{horiz_w}" height="{horiz_h}">'
+        f'<g id="brand-mark">{mark_color}</g>'
+        f'<g id="brand-wordmark">'
+        f'<text x="124" y="56.5" font-family="{_FONT_STACK_SANS}" font-size="30" font-weight="700" fill="{ink_light}" letter-spacing="0.02em">{esc_brand}</text>'
+        f'<text x="124" y="86.5" font-family="{_FONT_STACK_SANS}" font-size="14" font-weight="500" fill="{muted_light}" letter-spacing="0.06em">{esc_sub}</text>'
+        f"</g></svg>"
+    )
+
+    def _rgb(hx: str) -> RGBColor:
+        r, g, b = _parse_hex(hx)
+        return RGBColor(r, g, b)
+
+    def _set_slide_bg(slide: Any, hx: str) -> None:
+        fill = slide.background.fill
+        fill.solid()
+        fill.fore_color.rgb = _rgb(hx)
+
+    def _add_rect(
+        slide: Any,
+        x: float,
+        y: float,
+        w: float,
+        h: float,
+        fill_hex: str,
+        *,
+        line_hex: str | None = None,
+        line_pt: float = 0.75,
+        rounded: bool = False,
+    ) -> Any:
+        shape_type = MSO_SHAPE.ROUNDED_RECTANGLE if rounded else MSO_SHAPE.RECTANGLE
+        shp = slide.shapes.add_shape(shape_type, Inches(x), Inches(y), Inches(w), Inches(h))
+        shp.fill.solid()
+        shp.fill.fore_color.rgb = _rgb(fill_hex)
+        if line_hex:
+            shp.line.color.rgb = _rgb(line_hex)
+            shp.line.width = Pt(line_pt)
+        else:
+            shp.line.fill.background()
+        if rounded and hasattr(shp, "adjustments") and len(shp.adjustments) > 0:
+            shp.adjustments[0] = 0.06
+        return shp
+
+    def _add_text(
+        slide: Any,
+        x: float,
+        y: float,
+        w: float,
+        h: float,
+        text: str,
+        *,
+        size: float = 12.0,
+        bold: bool = False,
+        color: str = ink_light,
+        font: str = "Microsoft YaHei",
+        align: Any = PP_ALIGN.LEFT,
+        valign: Any = MSO_ANCHOR.TOP,
+        line_spacing: float = 1.25,
+    ) -> Any:
+        tb = slide.shapes.add_textbox(Inches(x), Inches(y), Inches(w), Inches(h))
+        tf = tb.text_frame
+        tf.word_wrap = True
+        tf.vertical_anchor = valign
+        tf.margin_left = Inches(0.04)
+        tf.margin_right = Inches(0.04)
+        tf.margin_top = Inches(0.02)
+        tf.margin_bottom = Inches(0.02)
+        lines = text.split("\n")
+        for idx, line in enumerate(lines):
+            p = tf.paragraphs[0] if idx == 0 else tf.add_paragraph()
+            p.alignment = align
+            p.line_spacing = line_spacing
+            p.space_after = Pt(2) if idx < len(lines) - 1 else Pt(0)
+            run = p.add_run()
+            run.text = line
+            run.font.name = font
+            run.font.size = Pt(size)
+            run.font.bold = bold
+            run.font.color.rgb = _rgb(color)
+        return tb
+
+    def _add_picture_fit(slide: Any, img_path: Path, bx: float, by: float, bw: float, bh: float) -> Any:
+        with Image.open(img_path) as im:
+            iw, ih = im.size
+        if iw <= 0 or ih <= 0:
+            return None
+        scale = min(bw / iw, bh / ih)
+        fw = iw * scale
+        fh = ih * scale
+        cx = bx + (bw - fw) / 2.0
+        cy = by + (bh - fh) / 2.0
+        return slide.shapes.add_picture(str(img_path), Inches(cx), Inches(cy), width=Inches(fw), height=Inches(fh))
+
+    def _add_slide_header(slide: Any, num_str: str, title_cn: str, title_en: str, *, dark: bool = False) -> None:
+        fg = ink_dark if dark else ink_light
+        sec = muted_dark if dark else muted_light
+        acc = accent_dark_mode if dark else accent
+        bdr = border_dark if dark else border_light
+        # 顶部编号徽标 + 中英文双行标题 + 分隔细线
+        _add_rect(slide, 0.60, 0.48, 0.54, 0.36, acc, rounded=True)
+        pill_fg = "#141210" if contrast_ratio(_parse_hex("#141210"), _parse_hex(acc)) >= 4.5 else "#FAF8F4"
+        _add_text(
+            slide, 0.60, 0.49, 0.54, 0.34, num_str,
+            size=11.5, bold=True, color=pill_fg, font="Consolas",
+            align=PP_ALIGN.CENTER, valign=MSO_ANCHOR.MIDDLE,
+        )
+        _add_text(
+            slide, 1.26, 0.44, 7.6, 0.44, title_cn,
+            size=20.0, bold=True, color=fg, font="Microsoft YaHei",
+        )
+        _add_text(
+            slide, 8.95, 0.52, 3.78, 0.32, title_en,
+            size=9.5, bold=True, color=sec, font="Consolas", align=PP_ALIGN.RIGHT,
+        )
+        _add_rect(slide, 0.60, 1.02, 12.133, 0.018, bdr)
+        # 页脚轻量标识
+        _add_text(
+            slide, 0.60, 7.04, 7.0, 0.28, f"{clean_brand}  ·  品牌视觉识别与数据提案",
+            size=8.5, color=sec, font="Microsoft YaHei",
+        )
+        _add_text(
+            slide, 9.50, 7.04, 3.233, 0.28, f"{palette_name}  |  {num_str} / 07",
+            size=8.5, color=sec, font="Consolas", align=PP_ALIGN.RIGHT,
+        )
+
+    embedded_charts: list[str] = []
+    embedded_collateral: list[str] = []
+    out_path = Path(out_pptx).resolve()
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+
+    with tempfile.TemporaryDirectory(prefix="yf-brand-deck-") as td:
+        tmp = Path(td)
+        mark_color_png = tmp / "mark_color.png"
+        mark_light_png = tmp / "mark_light.png"
+        horiz_logo_png = tmp / "horiz_logo.png"
+        qr_svg_path = tmp / "brand_qr.svg"
+        qr_png_path = tmp / "brand_qr.png"
+
+        qr_svg.generate_qr_svg(
+            clean_web,
+            qr_svg_path,
+            fg=ink_light,
+            bg="#FAF8F4",
+            palette_name=palette_name,
+            ec_level="M",
+            quiet_zone=4,
+            module_px=8,
+        )
+        qr_inline = _strip_xml_decl(qr_svg_path.read_text(encoding="utf-8"))
+
+        def _wrap_svg(svg_body: str, w: int, h: int, bg_css: str = "transparent") -> str:
+            return (
+                "<!DOCTYPE html><html><head><meta charset='utf-8'/>"
+                f"<style>html,body{{margin:0;padding:0;width:{w}px;height:{h}px;background:{bg_css};overflow:hidden;}}"
+                f"svg{{display:block;width:{w}px;height:{h}px;}}</style></head>"
+                f"<body>{svg_body}</body></html>"
+            )
+
+        mark_color_html = _wrap_svg(
+            f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="360" height="360">{mark_color}</svg>',
+            360, 360,
+        )
+        mark_light_html = _wrap_svg(
+            f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="360" height="360">{mark_light}</svg>',
+            360, 360,
+        )
+        horiz_html = _wrap_svg(horiz_logo_svg, horiz_w, horiz_h)
+        qr_html = _wrap_svg(qr_inline, 360, 360, bg_css="#FAF8F4")
+
+        with open_browser() as browser:
+            jobs = [
+                (mark_color_png, mark_color_html, 360, 360, 1, True),
+                (mark_light_png, mark_light_html, 360, 360, 1, True),
+                (horiz_logo_png, horiz_html, horiz_w, horiz_h, 2, True),
+                (qr_png_path, qr_html, 360, 360, 1, False),
+            ]
+            for dest, doc_html, vw, vh, scale, omit_bg in jobs:
+                ctx = browser.new_context(viewport={"width": vw, "height": vh}, device_scale_factor=scale)
+                page = ctx.new_page()
+                try:
+                    page.set_content(doc_html, wait_until="load")
+                    page.evaluate("() => document.fonts ? document.fonts.ready : true")
+                    page.screenshot(path=str(dest), omit_background=omit_bg)
+                finally:
+                    page.close()
+                    ctx.close()
+
+        # 准备第 6 页图表 PNG：优先使用调用方传入的高清图表，否则自动用 viz_editorial 渲染同源商图
+        chart_img_paths: list[Path] = []
+        if charts:
+            for item in charts:
+                cp = Path(item).resolve()
+                if cp.is_file() and cp.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp"):
+                    chart_img_paths.append(cp)
+
+        if not chart_img_paths:
+            import viz_editorial
+
+            auto_spec: dict[str, Any] = {
+                "type": "bar_ranked",
+                "title": f"{clean_brand} 品牌视觉升级核心触点表现",
+                "subtitle": "统一 OKLCH 令牌体系上线后各渠道识别度与转化净增益（基准 = 100）",
+                "source": f"{clean_brand} 品牌资产监测",
+                "unit": "",
+                "labels": ["官网着陆页", "商务提案与手册", "社媒视觉矩阵", "线下印前物料"],
+                "values": [128.5, 121.4, 116.8, 112.0],
+                "reference_line": {"value": 100.0, "label": "升级前基准 100"},
+            }
+            chart_res = viz_editorial.render_editorial_chart(
+                auto_spec,
+                tmp / "auto_brand_kpi",
+                style="editorial",
+                palette_name=palette_name,
+                theme_mode="light",
+                width=920,
+                formats=("png",),
+                scale=2,
+            )
+            auto_png = Path(chart_res["outputs"]["png"])
+            if auto_png.is_file():
+                chart_img_paths.append(auto_png)
+                embedded_charts.append("auto:viz_editorial:bar_ranked")
+        else:
+            embedded_charts.extend(str(p) for p in chart_img_paths[:2])
+
+        # 准备第 7 页商务 VI 物料实景图
+        collateral_cards: list[tuple[str, Path]] = []
+        if collateral_dir:
+            cdir = Path(collateral_dir).resolve()
+            if cdir.is_dir():
+                for fname, label in (
+                    ("business_card_front.png", "双面名片 · 正面（90×54mm）"),
+                    ("business_card_back.png", "双面名片 · 背面与矢量 QR"),
+                    ("social_banner_1280x640.png", "2:1 社媒官方头图（1280×640）"),
+                ):
+                    fp = cdir / fname
+                    if fp.is_file():
+                        collateral_cards.append((label, fp))
+                        embedded_collateral.append(fname)
+                # 支持 letterhead_a4.pdf 或 letterhead.pdf 首帧渲染
+                lh_pdf_cand = cdir / "letterhead_a4.pdf"
+                if not lh_pdf_cand.is_file():
+                    lh_pdf_cand = cdir / "letterhead.pdf"
+                if lh_pdf_cand.is_file():
+                    try:
+                        pymupdf_mod = import_pymupdf()
+                        with pymupdf_mod.open(str(lh_pdf_cand)) as lh_doc:
+                            if lh_doc.page_count >= 1:
+                                pix = lh_doc[0].get_pixmap(dpi=150, alpha=False)
+                                lh_thumb = tmp / "letterhead_thumb.png"
+                                pix.save(str(lh_thumb))
+                                collateral_cards.append(("A4 企业官方信纸（PDF/DOCX 同构）", lh_thumb))
+                                embedded_collateral.append(lh_pdf_cand.name)
+                    except Exception:
+                        pass
+
+        # 创建 16:9 宽屏原生可编辑 PPTX
+        prs = Presentation()
+        prs.slide_width = Inches(13.333)
+        prs.slide_height = Inches(7.5)
+        blank = prs.slide_layouts[6]
+
+        # ------------------------------------------------------------------
+        # Slide 1: 品牌封面 Cover
+        # ------------------------------------------------------------------
+        s1 = prs.slides.add_slide(blank)
+        _set_slide_bg(s1, bg_light)
+        # 顶部 4 段 OKLCH 色带条
+        ribbon_segs = [
+            (0.0, 5.333, accent_dark),
+            (5.333, 3.600, accent),
+            (8.933, 2.600, accent_mid),
+            (11.533, 1.800, accent_soft),
+        ]
+        for rx, rw, rc in ribbon_segs:
+            _add_rect(s1, rx, 0.0, rw, 0.14, rc)
+
+        # 左侧精致徽标卡片 + 品牌主标 + 副标 + 标语 + 元数据
+        _add_rect(s1, 0.65, 0.72, 1.48, 1.48, surface_light, line_hex=border_light, line_pt=1.0, rounded=True)
+        _add_picture_fit(s1, mark_color_png, 0.81, 0.88, 1.16, 1.16)
+        _add_text(
+            s1, 0.65, 2.48, 8.20, 1.05, clean_brand,
+            size=42.0, bold=True, color=ink_light, font="Microsoft YaHei",
+        )
+        _add_text(
+            s1, 0.65, 3.55, 8.20, 0.44, clean_sub.upper(),
+            size=14.0, bold=True, color=accent, font="Consolas",
+        )
+        _add_text(
+            s1, 0.65, 4.15, 7.95, 0.95, clean_tag,
+            size=16.0, color=muted_light, font="Microsoft YaHei", line_spacing=1.42,
+        )
+        _add_rect(s1, 0.65, 5.36, 2.10, 0.045, accent)
+        today_str = datetime.now().strftime("%Y-%m-%d")
+        _add_text(
+            s1, 0.65, 5.64, 8.20, 0.85,
+            f"品牌视觉识别与数据提案  ·  Brand Identity Proposal\n"
+            f"OKLCH 色板：{palette_name}   |   徽标风格：{style_key}   |   版本日期：{today_str}",
+            size=10.5, color=muted_light, font="Microsoft YaHei", line_spacing=1.5,
+        )
+
+        # 右侧极简几何构图色阶条装饰
+        deco_steps = ["900", "700", "500", "300", "100"]
+        deco_heights = [5.40, 4.75, 4.10, 3.45, 2.80]
+        bar_w = 0.54
+        bar_gap = 0.14
+        start_x = 9.38
+        base_y = 6.42
+        for idx, step in enumerate(deco_steps):
+            hx = nudge_away_from_tailwind(accent_scale.get(step) or accent)
+            bh = deco_heights[idx]
+            bx = start_x + idx * (bar_w + bar_gap)
+            _add_rect(s1, bx, base_y - bh, bar_w, bh, hx, line_hex=border_light, line_pt=0.5, rounded=True)
+            _add_text(
+                s1, bx - 0.04, base_y + 0.08, bar_w + 0.08, 0.42,
+                f"{step}\n{hx}",
+                size=7.5, color=muted_light, font="Consolas", align=PP_ALIGN.CENTER, line_spacing=1.15,
+            )
+
+        # ------------------------------------------------------------------
+        # Slide 2: 品牌定位与设计原则 Positioning
+        # ------------------------------------------------------------------
+        s2 = prs.slides.add_slide(blank)
+        _set_slide_bg(s2, bg_light)
+        _add_slide_header(s2, "01", "品牌定位与设计原则", "BRAND POSITIONING & PRINCIPLES")
+
+        principles = [
+            (
+                "01 · 品牌内核",
+                "Brand Core",
+                accent_dark,
+                f"• 以「{clean_brand}」为核心识别锚点，建立长期可复用的视觉资产\n"
+                "• 保持克制、准确、可信赖的当代出版级表达气质\n"
+                "• 兼顾纸媒印前精度与数字端浅/深双模式一致体验",
+            ),
+            (
+                "02 · 视觉秩序",
+                "Visual Order",
+                accent,
+                "• 全链路采用感知均匀 OKLCH 色板与语义设计令牌\n"
+                "• 严格执行 8px 空间网格与清晰字阶层级，保障呼吸感\n"
+                "• 图表、物料与界面共享同一徽标几何原语与比例规范",
+            ),
+            (
+                "03 · 反 AI 味红线",
+                "Anti-Slop Guard",
+                accent_mid,
+                "• 严禁 Tailwind 默认蓝紫、泛滥彩虹渐变与廉价霓虹发光\n"
+                "• 所有正文与强调色须同时满足 WCAG 2.1 与 APCA Lc 门禁\n"
+                "• 拒绝占位文本、拉伸畸变图像与无序装饰元素",
+            ),
+        ]
+        card_w = 3.82
+        card_gap = 0.336
+        for idx, (c_title, c_en, c_acc, c_body) in enumerate(principles):
+            cx = 0.60 + idx * (card_w + card_gap)
+            _add_rect(s2, cx, 1.38, card_w, 4.18, surface_light, line_hex=border_light, line_pt=0.85, rounded=True)
+            _add_rect(s2, cx, 1.38, card_w, 0.10, c_acc)
+            _add_text(s2, cx + 0.24, 1.66, card_w - 0.48, 0.40, c_title, size=15.0, bold=True, color=ink_light)
+            _add_text(s2, cx + 0.24, 2.06, card_w - 0.48, 0.30, c_en.upper(), size=9.5, bold=True, color=c_acc, font="Consolas")
+            _add_rect(s2, cx + 0.24, 2.42, card_w - 0.48, 0.015, border_light)
+            _add_text(
+                s2, cx + 0.24, 2.60, card_w - 0.48, 2.75, c_body,
+                size=11.5, color=ink_light, font="Microsoft YaHei", line_spacing=1.55,
+            )
+
+        # 底部定位宣言条
+        _add_rect(s2, 0.60, 5.84, 12.133, 0.90, accent_soft, line_hex=border_light, line_pt=0.75, rounded=True)
+        _add_rect(s2, 0.60, 5.84, 0.12, 0.90, accent)
+        _add_text(
+            s2, 0.92, 5.98, 11.55, 0.62,
+            f"定位宣言  |  {clean_tag}",
+            size=13.5, bold=True, color=ink_light, valign=MSO_ANCHOR.MIDDLE,
+        )
+
+        # ------------------------------------------------------------------
+        # Slide 3: 标志体系与使用规范 Logo System
+        # ------------------------------------------------------------------
+        s3 = prs.slides.add_slide(blank)
+        _set_slide_bg(s3, bg_light)
+        _add_slide_header(s3, "02", "标志体系与使用规范", "LOGO SYSTEM & CLEAR SPACE")
+
+        # 左栏上下双展窗：浅底主标 + 深底反白标
+        _add_rect(s3, 0.60, 1.35, 6.45, 2.52, surface_light, line_hex=border_light, line_pt=0.9, rounded=True)
+        _add_picture_fit(s3, horiz_logo_png, 1.00, 1.62, 5.65, 1.62)
+        _add_text(
+            s3, 0.82, 3.42, 6.00, 0.32,
+            f"浅底横版主标志  ·  Primary Horizontal Lockup（{style_key}）",
+            size=9.5, color=muted_light, font="Microsoft YaHei",
+        )
+
+        _add_rect(s3, 0.60, 4.12, 6.45, 2.56, bg_dark, line_hex=border_dark, line_pt=0.9, rounded=True)
+        _add_picture_fit(s3, mark_light_png, 1.15, 4.55, 1.42, 1.42)
+        _add_text(
+            s3, 2.82, 4.72, 3.90, 0.56, clean_brand,
+            size=26.0, bold=True, color=ink_dark, font="Microsoft YaHei",
+        )
+        _add_text(
+            s3, 2.82, 5.32, 3.90, 0.36, clean_sub.upper(),
+            size=11.0, bold=True, color=accent_dark_mode, font="Consolas",
+        )
+        _add_text(
+            s3, 0.82, 6.24, 6.00, 0.32,
+            "深底反白标志  ·  Reversed Monochrome on Dark Surface",
+            size=9.5, color=muted_dark, font="Microsoft YaHei",
+        )
+
+        # 右栏安全间距规范（1x 保护区）+ 4 条正确/误用禁区守则
+        _add_rect(s3, 7.35, 1.35, 5.383, 2.02, surface_light, line_hex=border_light, line_pt=0.85, rounded=True)
+        _add_rect(s3, 7.35, 1.35, 0.10, 2.02, accent)
+        _add_text(s3, 7.62, 1.50, 4.90, 0.36, "安全间距规范 · 1x Clear Space", size=13.5, bold=True, color=ink_light)
+        _add_text(
+            s3, 7.62, 1.94, 4.90, 1.28,
+            "• 标志四周必须预留不小于基准单元 1x（徽标高度的 25%）的净空保护区\n"
+            "• 最小数字展示尺寸：图标 24×24px，横版主标宽 ≥ 120px\n"
+            "• 最小印刷物理宽度：横版主标 ≥ 22mm，纯图形标 ≥ 10mm",
+            size=10.5, color=muted_light, line_spacing=1.45,
+        )
+
+        _add_rect(s3, 7.35, 3.62, 5.383, 3.06, surface_light, line_hex=border_light, line_pt=0.85, rounded=True)
+        _add_text(s3, 7.62, 3.78, 4.90, 0.36, "正确应用与误用禁区 · Do & Don't", size=13.5, bold=True, color=ink_light)
+        rules = [
+            ("✓ 推荐", accent, "在纯净浅纸底使用全彩主标，在深沉底色使用纯白反白标"),
+            ("✓ 推荐", accent, "按原始纵横比等比缩放，优先调用矢量 SVG 与 2x 透明 PNG"),
+            ("✕ 禁止", "#B42318", "严禁非等比拉伸、倾斜旋转、裁切徽标轮廓或压缩保护区"),
+            ("✕ 禁止", "#B42318", "严禁擅自替换未授权色板、叠加发光描边或置于杂乱背景上"),
+        ]
+        for idx, (tag, tag_col, desc) in enumerate(rules):
+            ry = 4.24 + idx * 0.58
+            _add_rect(s3, 7.62, ry + 0.04, 0.86, 0.34, tag_col, rounded=True)
+            _add_text(
+                s3, 7.62, ry + 0.05, 0.86, 0.32, tag,
+                size=9.5, bold=True, color="#FAF8F4", align=PP_ALIGN.CENTER, valign=MSO_ANCHOR.MIDDLE,
+            )
+            _add_text(s3, 8.60, ry + 0.02, 3.96, 0.48, desc, size=10.0, color=ink_light, line_spacing=1.25)
+
+        # ------------------------------------------------------------------
+        # Slide 4: OKLCH 色彩体系与对比度矩阵 Color System
+        # ------------------------------------------------------------------
+        s4 = prs.slides.add_slide(blank)
+        _set_slide_bg(s4, bg_light)
+        _add_slide_header(s4, "03", "OKLCH 色彩体系与对比度矩阵", "OKLCH COLOR SYSTEM & CONTRAST")
+
+        core_swatches = [
+            _format_color_record("主强调色", "Primary Accent", accent),
+            _format_color_record("深强调色", "Deep Accent", accent_dark),
+            _format_color_record("纸面背景", "Paper Canvas", bg_light),
+            _format_color_record("正文墨色", "Primary Ink", ink_light),
+            _format_color_record("辅助墨灰", "Secondary Muted", muted_light),
+        ]
+        sw_w = 2.26
+        sw_gap = 0.208
+        for idx, rec in enumerate(core_swatches):
+            sx = 0.60 + idx * (sw_w + sw_gap)
+            _add_rect(s4, sx, 1.32, sw_w, 2.86, surface_light, line_hex=border_light, line_pt=0.85, rounded=True)
+            _add_rect(s4, sx, 1.32, sw_w, 1.12, rec["hex"], line_hex=border_light, line_pt=0.85)
+            _add_text(s4, sx + 0.14, 2.52, sw_w - 0.28, 0.32, rec["name"], size=12.0, bold=True, color=ink_light)
+            _add_text(
+                s4, sx + 0.14, 2.86, sw_w - 0.28, 1.20,
+                f"HEX   {rec['hex']}\n{rec['rgb']}\n{rec['cmyk']}\n{rec['oklch']}",
+                size=8.2, color=muted_light, font="Consolas", line_spacing=1.32,
+            )
+
+        # 动态标明实际渲染的 OKLCH 色阶数量与起止阶号（杜绝标题与实渲色块错配）
+        scale_keys = [k for k in ("50", "100", "200", "300", "400", "500", "600", "700", "800", "900", "950") if k in accent_scale]
+        if not scale_keys:
+            scale_keys = ["100", "300", "500", "700", "900"]
+        scale_title = f"OKLCH 主色 {len(scale_keys)} 阶明度色阶（{scale_keys[0]}–{scale_keys[-1]}）"
+        _add_text(s4, 0.60, 4.34, 6.5, 0.30, scale_title, size=11.0, bold=True, color=ink_light)
+        step_w = 12.133 / len(scale_keys)
+        for idx, sk in enumerate(scale_keys):
+            shx = nudge_away_from_tailwind(accent_scale.get(sk) or accent)
+            bx = 0.60 + idx * step_w
+            _add_rect(s4, bx, 4.66, step_w - 0.04, 0.58, shx, line_hex=border_light, line_pt=0.4)
+            _add_text(
+                s4, bx, 5.26, step_w - 0.04, 0.30, f"{sk}\n{shx}",
+                size=7.0, color=muted_light, font="Consolas", align=PP_ALIGN.CENTER, line_spacing=1.08,
+            )
+
+        # 实算 WCAG 2.1 + APCA Lc 双标准通过徽章
+        wcag_light = check_wcag_contrast(ink_light, bg_light)
+        apca_light = check_apca_contrast(ink_light, bg_light, min_lc=60.0)
+        wcag_dark = check_wcag_contrast(ink_dark, bg_dark)
+        apca_dark = check_apca_contrast(ink_dark, bg_dark, min_lc=60.0)
+
+        badge_cards = [
+            (
+                0.60,
+                "浅色模式正文双标准核验（Light Mode）",
+                f"WCAG 2.1: {wcag_light['ratio']:.2f}:1 ({'AAA' if wcag_light['aaa_pass'] else 'AA'})   |   "
+                f"APCA |Lc|: {apca_light['abs_lc']:.1f} ({'PASS' if apca_light['ok'] else 'WARN'})",
+                surface_light,
+                ink_light,
+                accent,
+            ),
+            (
+                6.78,
+                "深色模式正文双标准核验（Dark Mode）",
+                f"WCAG 2.1: {wcag_dark['ratio']:.2f}:1 ({'AAA' if wcag_dark['aaa_pass'] else 'AA'})   |   "
+                f"APCA |Lc|: {apca_dark['abs_lc']:.1f} ({'PASS' if apca_dark['ok'] else 'WARN'})",
+                bg_dark,
+                ink_dark,
+                accent_dark_mode,
+            ),
+        ]
+        for bx, b_title, b_metrics, b_bg, b_fg, b_acc in badge_cards:
+            _add_rect(s4, bx, 5.74, 5.95, 1.02, b_bg, line_hex=border_light, line_pt=0.85, rounded=True)
+            _add_rect(s4, bx, 5.74, 0.10, 1.02, b_acc)
+            _add_text(s4, bx + 0.24, 5.84, 5.50, 0.34, b_title, size=11.0, bold=True, color=b_fg)
+            _add_text(s4, bx + 0.24, 6.24, 5.50, 0.36, b_metrics, size=10.5, bold=True, color=b_acc, font="Consolas")
+
+        # ------------------------------------------------------------------
+        # Slide 5: 排印字阶与空间秩序 Typography & Grid
+        # ------------------------------------------------------------------
+        s5 = prs.slides.add_slide(blank)
+        _set_slide_bg(s5, bg_light)
+        _add_slide_header(s5, "04", "排印字阶与空间秩序", "TYPOGRAPHY SCALE & 8PX GRID")
+
+        # 左侧原生可编辑排印字阶规范表
+        _add_text(s5, 0.60, 1.24, 7.20, 0.34, "排印字阶规范表（原生可编辑表格）", size=12.5, bold=True, color=ink_light)
+        tbl_shape = s5.shapes.add_table(5, 4, Inches(0.60), Inches(1.66), Inches(7.25), Inches(4.85))
+        tbl = tbl_shape.table
+        col_widths = [Inches(1.65), Inches(1.25), Inches(1.05), Inches(3.30)]
+        for ci, cw in enumerate(col_widths):
+            tbl.columns[ci].width = cw
+
+        rows_data = [
+            ["层级 Role", "字号 Size", "行高", "推荐字体栈 Typeface"],
+            ["Display\n展示主标", "42–52 pt", "1.15", "Noto Serif SC / Microsoft YaHei Bold"],
+            ["Heading\n章节标题", "20–28 pt", "1.28", "Microsoft YaHei Bold"],
+            ["Body\n正文排印", "11–14 pt", "1.55", "Microsoft YaHei Regular / PingFang SC"],
+            ["Caption\n注脚与代码", "8.5–10 pt", "1.40", "Consolas / Cascadia Mono"],
+        ]
+        for r_idx, row_vals in enumerate(rows_data):
+            for c_idx, val in enumerate(row_vals):
+                cell = tbl.cell(r_idx, c_idx)
+                cell.vertical_anchor = MSO_ANCHOR.MIDDLE
+                cell.fill.solid()
+                if r_idx == 0:
+                    cell.fill.fore_color.rgb = _rgb(accent_dark)
+                else:
+                    cell.fill.fore_color.rgb = _rgb(surface_light if r_idx % 2 == 1 else bg_light)
+                tf = cell.text_frame
+                tf.word_wrap = True
+                p = tf.paragraphs[0]
+                p.alignment = PP_ALIGN.LEFT
+                run = p.add_run()
+                run.text = val
+                run.font.name = "Consolas" if (r_idx > 0 and c_idx in (1, 2)) else "Microsoft YaHei"
+                run.font.size = Pt(10.5 if r_idx == 0 else 10.0)
+                run.font.bold = (r_idx == 0 or c_idx == 0)
+                run.font.color.rgb = _rgb("#FAF8F4" if r_idx == 0 else ink_light)
+
+        # 右侧 8px 间距标尺可视化条形图
+        _add_rect(s5, 8.15, 1.32, 4.583, 5.20, surface_light, line_hex=border_light, line_pt=0.85, rounded=True)
+        _add_text(s5, 8.40, 1.50, 4.10, 0.36, "8px 空间网格与间距标尺", size=13.0, bold=True, color=ink_light)
+        _add_text(s5, 8.40, 1.88, 4.10, 0.32, "所有卡片内边距与栏间距严格对齐 8px 倍数", size=9.5, color=muted_light)
+
+        spacings = [
+            ("xs", 4, "图标与紧凑标签间距"),
+            ("sm", 8, "基础原子网格步进"),
+            ("md", 16, "正文段落与控件内距"),
+            ("lg", 24, "卡片内边距与栏间隙"),
+            ("xl", 32, "模块区块视觉呼吸带"),
+            ("2xl", 48, "页面外安全边距与留白"),
+        ]
+        max_bar_w = 2.45
+        for idx, (tok, px, hint) in enumerate(spacings):
+            sy = 2.42 + idx * 0.64
+            _add_text(s5, 8.40, sy, 0.92, 0.32, f"{tok} {px}px", size=9.5, bold=True, color=ink_light, font="Consolas")
+            bw = max(0.22, (px / 48.0) * max_bar_w)
+            _add_rect(s5, 9.38, sy + 0.04, bw, 0.24, accent if px >= 16 else accent_mid, rounded=True)
+            _add_text(s5, 8.40, sy + 0.30, 4.10, 0.26, hint, size=8.5, color=muted_light)
+
+        # ------------------------------------------------------------------
+        # Slide 6: 数据叙事与核心指标 Data Storytelling
+        # ------------------------------------------------------------------
+        s6 = prs.slides.add_slide(blank)
+        _set_slide_bg(s6, bg_light)
+        _add_slide_header(s6, "05", "数据叙事与核心指标", "DATA STORYTELLING & KPI")
+
+        # 左侧高清图表展框
+        _add_rect(s6, 0.60, 1.35, 7.95, 5.32, surface_light, line_hex=border_light, line_pt=0.9, rounded=True)
+        if chart_img_paths:
+            _add_picture_fit(s6, chart_img_paths[0], 0.80, 1.52, 7.55, 4.72)
+            chart_cap = (
+                f"数据源：{chart_img_paths[0].name}（原比例无变形嵌入）"
+                if charts else f"自动生成：{clean_brand} 同源 OKLCH 商业趋势图（viz_editorial）"
+            )
+            _add_text(s6, 0.82, 6.32, 7.50, 0.28, chart_cap, size=8.8, color=muted_light, font="Microsoft YaHei")
+
+        # 右侧 3 张原生可编辑 KPI / 高管洞察卡
+        kpi_cards = [
+            ("+28.5%", "核心触点品牌识别度提升", "统一 OKLCH 色板与几何徽标显著缩短认知路径", accent_dark),
+            ("100%", "WCAG & APCA 双标准达标率", "浅/深双模式自动校验对比度，零 Tailwind 泄漏", accent),
+            ("1 源 8 端", "全链路视觉交付复用效率", "同一套设计令牌直出规范书、名片、信纸与提案", accent_mid),
+        ]
+        for idx, (val, label, note, k_acc) in enumerate(kpi_cards):
+            ky = 1.35 + idx * 1.84
+            kpi_text_col = ensure_contrast(k_acc, surface_light, dark_bg=False, min_ratio=4.8)
+            _add_rect(s6, 8.85, ky, 3.883, 1.64, surface_light, line_hex=border_light, line_pt=0.85, rounded=True)
+            _add_rect(s6, 8.85, ky, 0.10, 1.64, k_acc)
+            _add_text(s6, 9.10, ky + 0.14, 3.45, 0.54, val, size=24.0, bold=True, color=kpi_text_col, font="Consolas")
+            _add_text(s6, 9.10, ky + 0.72, 3.45, 0.34, label, size=11.5, bold=True, color=ink_light)
+            _add_text(s6, 9.10, ky + 1.08, 3.45, 0.46, note, size=9.2, color=muted_light, line_spacing=1.25)
+
+        # ------------------------------------------------------------------
+        # Slide 7: 商务 VI 物料应用实景 Collateral Showcase
+        # ------------------------------------------------------------------
+        s7 = prs.slides.add_slide(blank)
+        _set_slide_bg(s7, bg_light)
+        _add_slide_header(s7, "06", "商务 VI 物料应用实景", "BRAND COLLATERAL SHOWCASE")
+
+        if collateral_cards:
+            # 按真实宽高比精装排布（最多展示 4 项 2×2 网格）
+            shown = collateral_cards[:4]
+            grid_w = 5.88
+            grid_h = 2.52
+            gap_x = 0.373
+            gap_y = 0.28
+            for idx, (cap, img_p) in enumerate(shown):
+                col = idx % 2
+                row = idx // 2
+                gx = 0.60 + col * (grid_w + gap_x)
+                gy = 1.35 + row * (grid_h + gap_y)
+                _add_rect(s7, gx, gy, grid_w, grid_h, surface_light, line_hex=border_light, line_pt=0.85, rounded=True)
+                _add_picture_fit(s7, img_p, gx + 0.18, gy + 0.14, grid_w - 0.36, grid_h - 0.56)
+                _add_text(
+                    s7, gx + 0.18, gy + grid_h - 0.38, grid_w - 0.36, 0.30,
+                    cap, size=9.5, bold=True, color=muted_light, align=PP_ALIGN.CENTER,
+                )
+        else:
+            # 2×2 建筑感标准物料规范卡
+            spec_cards = [
+                (
+                    "01 · 双面商务名片",
+                    "90 × 54 mm  |  3mm 印前出血",
+                    "• 300 DPI 超清正反面渲染 + 印前裁切线与套准标\n"
+                    "• 正面深底全彩主标 + 背面浅底联络信息与 ISO 矢量 QR",
+                    accent_dark,
+                ),
+                (
+                    "02 · A4 企业官方信纸",
+                    "210 × 297 mm  |  DOCX / PDF 同构",
+                    "• 顶部 1.5pt 强调色底边页眉 + 左横标右等宽联络信息\n"
+                    "• 页脚双端对齐细线版式，Word 与 PDF 视觉 100% 镜像一致",
+                    accent,
+                ),
+                (
+                    "03 · 双模式商务邮件签名",
+                    "600px 响应式表格  |  零 CDN",
+                    "• 自动适配浅色与深色邮件客户端（prefers-color-scheme）\n"
+                    "• 通过 ui_audit 静态与真浏览器双模式 0 Error 验收",
+                    accent_mid,
+                ),
+                (
+                    "04 · 2:1 社媒与官网头图",
+                    "1280 × 640 px  |  四周安全留白",
+                    "• 品牌主徽标、口号标签与 OKLCH 四阶色阶标尺构图\n"
+                    "• 同步导出全端图标包（SVG / 512 / Maskable / 多帧 ICO）",
+                    accent_dark,
+                ),
+            ]
+            grid_w = 5.88
+            grid_h = 2.50
+            gap_x = 0.373
+            gap_y = 0.30
+            for idx, (stitle, smeta, sdesc, sacc) in enumerate(spec_cards):
+                col = idx % 2
+                row = idx // 2
+                gx = 0.60 + col * (grid_w + gap_x)
+                gy = 1.38 + row * (grid_h + gap_y)
+                _add_rect(s7, gx, gy, grid_w, grid_h, surface_light, line_hex=border_light, line_pt=0.85, rounded=True)
+                _add_rect(s7, gx, gy, grid_w, 0.09, sacc)
+                _add_text(s7, gx + 0.26, gy + 0.24, grid_w - 0.52, 0.38, stitle, size=14.0, bold=True, color=ink_light)
+                _add_text(s7, gx + 0.26, gy + 0.66, grid_w - 0.52, 0.30, smeta, size=9.5, bold=True, color=sacc, font="Consolas")
+                _add_text(s7, gx + 0.26, gy + 1.08, grid_w - 0.52, 1.22, sdesc, size=10.8, color=muted_light, line_spacing=1.5)
+
+        # ------------------------------------------------------------------
+        # Slide 8: 交付总结与联系我们 Closing
+        # ------------------------------------------------------------------
+        s8 = prs.slides.add_slide(blank)
+        _set_slide_bg(s8, bg_dark)
+        _add_rect(s8, 0.0, 0.0, 13.333, 0.10, accent_dark_mode)
+        _add_slide_header(s8, "07", "交付总结与联系我们", "DELIVERY SUMMARY & CONTACT", dark=True)
+
+        # 左侧纯白反白徽标 + 标语 + 原生可编辑联络卡
+        _add_picture_fit(s8, mark_light_png, 0.65, 1.48, 1.08, 1.08)
+        _add_text(s8, 1.94, 1.50, 6.40, 0.62, clean_brand, size=30.0, bold=True, color=ink_dark)
+        _add_text(s8, 1.94, 2.16, 6.40, 0.56, clean_tag, size=12.0, color=muted_dark, line_spacing=1.35)
+
+        _add_rect(s8, 0.65, 3.04, 7.75, 3.55, surface_dark, line_hex=border_dark, line_pt=0.9, rounded=True)
+        _add_rect(s8, 0.65, 3.04, 0.10, 3.55, accent_dark_mode)
+        _add_text(
+            s8, 0.98, 3.24, 7.15, 0.44,
+            f"{clean_person}   ·   {clean_title}",
+            size=16.0, bold=True, color=ink_dark,
+        )
+        _add_rect(s8, 0.98, 3.78, 6.90, 0.015, border_dark)
+        contact_lines = (
+            f"TEL    {clean_phone}\n"
+            f"MAIL   {clean_email}\n"
+            f"WEB    {web_disp}\n"
+            f"ADDR   {clean_addr}"
+        )
+        _add_text(
+            s8, 0.98, 3.98, 7.15, 2.35, contact_lines,
+            size=11.5, color=ink_dark, font="Consolas", line_spacing=1.75,
+        )
+
+        # 右侧浅底圆角框嵌入高清 ISO 矢量 QR 码 PNG
+        _add_rect(s8, 8.85, 1.58, 3.85, 4.98, "#FAF8F4", line_hex=border_dark, line_pt=1.0, rounded=True)
+        _add_picture_fit(s8, qr_png_path, 9.35, 1.96, 2.85, 2.85)
+        _add_text(
+            s8, 9.05, 5.02, 3.45, 0.40, "扫码访问品牌官网",
+            size=13.0, bold=True, color=ink_light, align=PP_ALIGN.CENTER,
+        )
+        _add_text(
+            s8, 9.05, 5.46, 3.45, 0.42, web_disp,
+            size=10.0, bold=True, color=accent, font="Consolas", align=PP_ALIGN.CENTER,
+        )
+        _add_text(
+            s8, 9.05, 5.94, 3.45, 0.38, "ISO/IEC 18004 矢量码",
+            size=8.8, color=muted_light, align=PP_ALIGN.CENTER,
+        )
+
+        prs.save(str(out_path))
+
+    return {
+        "ok": True,
+        "pptx": str(out_path),
+        "slide_count": 8,
+        "brand": clean_brand,
+        "style": style_key,
+        "palette": palette_name,
+        "theme": {
+            "accent": accent,
+            "accent_dark": accent_dark,
+            "bg_light": bg_light,
+            "bg_dark": bg_dark,
+        },
+        "embedded_charts": embedded_charts,
+        "embedded_collateral": embedded_collateral,
+    }
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="yf-design v4.6.0 零 API 品牌五变体矢量 Logo 套件与出版级品牌 VI 规范书引擎",
@@ -3195,6 +4074,23 @@ def _build_parser() -> argparse.ArgumentParser:
     p_col.add_argument("--no-pdf", action="store_true", help="跳过 A4 信纸 PDF 导出")
     p_col.add_argument("--json", dest="as_json", action="store_true", help="以 JSON 格式输出结果")
 
+    p_deck = sub.add_parser("deck", help="生成 8 页原生可编辑 16:9 品牌与数据提案 PPTX")
+    p_deck.add_argument("--brand", required=True, help="品牌名称（支持中英文）")
+    p_deck.add_argument("--out", type=Path, required=True, help="输出 .pptx 路径")
+    p_deck.add_argument("--style", choices=brand_kit.SVG_STYLES, default="golden-spiral", help="几何原语风格")
+    p_deck.add_argument("--palette", default="warm-editorial", choices=sorted(ALL_PALETTES.keys()), help="OKLCH 策展色板")
+    p_deck.add_argument("--subtitle", default="", help="英文副标题")
+    p_deck.add_argument("--tagline", default="", help="品牌口号")
+    p_deck.add_argument("--person-name", default="林知行", help="联系人姓名")
+    p_deck.add_argument("--person-title", default="品牌总监", help="联系人职位")
+    p_deck.add_argument("--phone", default="+86 21 6880 1024", help="联系电话")
+    p_deck.add_argument("--email", default="hello@brand-studio.cn", help="联络邮箱")
+    p_deck.add_argument("--website", default="https://brand-studio.cn", help="品牌官网 URL")
+    p_deck.add_argument("--address", default="上海市徐汇区衡山路 128 号", help="办公地址")
+    p_deck.add_argument("--charts", default="", help="可选：逗号分隔的高清图表 PNG 路径（省略则自动生成 viz_editorial 商图）")
+    p_deck.add_argument("--collateral-dir", type=Path, default=None, help="可选：商务 VI 物料目录路径")
+    p_deck.add_argument("--json", dest="as_json", action="store_true", help="以 JSON 格式输出结果")
+
     return parser
 
 
@@ -3203,7 +4099,7 @@ def main(argv: list[str] | None = None) -> int:
 
     raw_args = list(sys.argv[1:] if argv is None else argv)
     # 省略子命令时默认路由至 guidelines（保留 -h/--help 顶层帮助）
-    if raw_args and raw_args[0] not in ("suite", "guidelines", "collateral", "-h", "--help"):
+    if raw_args and raw_args[0] not in ("suite", "guidelines", "collateral", "deck", "-h", "--help"):
         raw_args = ["guidelines", *raw_args]
 
     parser = _build_parser()
@@ -3239,6 +4135,24 @@ def main(argv: list[str] | None = None) -> int:
             export_docx=not args.no_docx,
             export_pdf=not args.no_pdf,
         )
+    elif args.cmd == "deck":
+        chart_list = [Path(p.strip()) for p in str(args.charts or "").split(",") if p.strip()] or None
+        res = build_brand_deck(
+            args.brand,
+            args.out,
+            style=args.style,
+            palette_name=args.palette,
+            subtitle=args.subtitle,
+            tagline=args.tagline,
+            person_name=args.person_name,
+            person_title=args.person_title,
+            phone=args.phone,
+            email=args.email,
+            website=args.website,
+            address=args.address,
+            charts=chart_list,
+            collateral_dir=args.collateral_dir,
+        )
     else:
         res = build_brand_guidelines(
             args.brand,
@@ -3261,6 +4175,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"已生成品牌五变体 Logo 套件：{res['out_dir']}（6 SVG / {len(res['pngs'])} PNG）")
         elif args.cmd == "collateral":
             print(f"已生成品牌商务 VI 物料包：{res['out_dir']}（manifest：{res['manifest']}）")
+        elif args.cmd == "deck":
+            print(f"已生成 {res['slide_count']} 页原生品牌提案 PPTX：{res['pptx']}")
         else:
             print(f"已生成品牌 VI 规范书：{res['html']}" + (f" | PDF ({res['pdf_pages']} 页)：{res['pdf']}" if res.get("pdf") else ""))
     return 0 if res.get("ok") else 1

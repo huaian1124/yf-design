@@ -35,6 +35,7 @@ SKIP_DIRS: frozenset[str] = frozenset({
     "__pycache__",
     ".yf-design-runtime",
     "node_modules",
+    "_visual_diffs",
 })
 DOC_EXTS: frozenset[str] = frozenset({".docx", ".pdf", ".tex", ".xlsx"})
 VISUAL_EXTS: frozenset[str] = frozenset({".png", ".jpg", ".jpeg", ".webp", ".svg", ".psd"})
@@ -117,7 +118,7 @@ def _classify_asset_domain(rel_path: str, cat: str) -> str:
 
 def _should_skip_dir(dirname: str) -> bool:
     low = dirname.lower()
-    return dirname in SKIP_DIRS or low.endswith("_ui_audit") or low == "ui_audit"
+    return dirname in SKIP_DIRS or low == "_visual_diffs" or low.endswith("_ui_audit") or low == "ui_audit"
 
 
 def _is_aux_visual(rel_display: str, filename: str) -> bool:
@@ -357,7 +358,7 @@ def _render_visual_card(item: dict[str, Any], *, show_dir_tag: bool = False) -> 
         f'<article class="card visual-card" data-category="visuals" data-domain="{esc_domain}">'
         f"{preview}"
         '<div class="card-body">'
-        f'<div class="card-head"><h3 class="card-title">{display_name}</h3><span class="ext-pill">{esc_ext}</span></div>'
+        f'<div class="card-head"><h3 class="card-title" title="{esc_name}">{display_name}</h3><span class="ext-pill">{esc_ext}</span></div>'
         f"{dir_badge_html}"
         f'<p class="card-path">{esc_rel}</p>'
         f'<div class="card-foot"><span class="meta-text">{esc_meta}</span>'
@@ -367,6 +368,7 @@ def _render_visual_card(item: dict[str, Any], *, show_dir_tag: bool = False) -> 
 
 
 def _render_doc_card(item: dict[str, Any], *, show_dir_tag: bool = False) -> str:
+    esc_name = html.escape(item["name"])
     display_name = _format_display_name(item["name"])
     esc_rel = html.escape(item["rel_path"])
     esc_href = html.escape(item["href"], quote=True)
@@ -377,7 +379,7 @@ def _render_doc_card(item: dict[str, Any], *, show_dir_tag: bool = False) -> str
     esc_domain = html.escape(str(item.get("domain") or "docs"), quote=True)
     return (
         f'<article class="card item-card" data-category="documents" data-domain="{esc_domain}">'
-        f'<div class="card-head"><h3 class="card-title">{display_name}</h3><span class="ext-pill">{esc_ext}</span></div>'
+        f'<div class="card-head"><h3 class="card-title" title="{esc_name}">{display_name}</h3><span class="ext-pill">{esc_ext}</span></div>'
         f"{dir_badge_html}"
         f'<p class="card-path">{esc_rel}</p>'
         f'<div class="card-foot"><span class="meta-text">{esc_meta}</span>'
@@ -387,6 +389,7 @@ def _render_doc_card(item: dict[str, Any], *, show_dir_tag: bool = False) -> str
 
 
 def _render_page_card(item: dict[str, Any], *, show_dir_tag: bool = False) -> str:
+    esc_name = html.escape(item["name"])
     display_name = _format_display_name(item["name"])
     esc_rel = html.escape(item["rel_path"])
     esc_href = html.escape(item["href"], quote=True)
@@ -396,7 +399,7 @@ def _render_page_card(item: dict[str, Any], *, show_dir_tag: bool = False) -> st
     esc_domain = html.escape(str(item.get("domain") or "ui"), quote=True)
     return (
         f'<article class="card item-card" data-category="pages" data-domain="{esc_domain}">'
-        f'<div class="card-head"><h3 class="card-title">{display_name}</h3><span class="ext-pill">HTML</span></div>'
+        f'<div class="card-head"><h3 class="card-title" title="{esc_name}">{display_name}</h3><span class="ext-pill">HTML</span></div>'
         f"{dir_badge_html}"
         f'<p class="card-path">{esc_rel}</p>'
         f'<div class="card-foot"><span class="meta-text">{esc_meta}</span>'
@@ -406,6 +409,7 @@ def _render_page_card(item: dict[str, Any], *, show_dir_tag: bool = False) -> st
 
 
 def _render_report_card(item: dict[str, Any], *, show_dir_tag: bool = False) -> str:
+    esc_name = html.escape(item["name"])
     display_name = _format_display_name(item["name"])
     esc_rel = html.escape(item["rel_path"])
     esc_href = html.escape(item["href"], quote=True)
@@ -421,7 +425,7 @@ def _render_report_card(item: dict[str, Any], *, show_dir_tag: bool = False) -> 
     esc_domain = html.escape(str(item.get("domain") or "audits"), quote=True)
     return (
         f'<article class="card item-card" data-category="reports" data-domain="{esc_domain}">'
-        f'<div class="card-head"><h3 class="card-title">{display_name}</h3>{badge_html}</div>'
+        f'<div class="card-head"><h3 class="card-title" title="{esc_name}">{display_name}</h3>{badge_html}</div>'
         f"{dir_badge_html}"
         f'<p class="card-path">{esc_rel}</p>'
         f'<p class="report-summary">{esc_summary}</p>'
@@ -575,16 +579,16 @@ def _resolve_comparisons(
     comparisons: list[dict[str, Any]] | None,
     src_dir: Path,
     out_parent: Path,
-) -> list[dict[str, str]]:
-    """校验并规范化前后对比滑块条目，仅保留前后图均真实存在的条目。"""
+) -> list[dict[str, Any]]:
+    """校验并规范化前后对比条目，对真实位图自动调用 visual_diff 生成差异热力图与 SSIM/ΔE 指标。"""
     if not comparisons:
         return []
-    valid: list[dict[str, str]] = []
+    valid: list[dict[str, Any]] = []
     for idx, raw in enumerate(comparisons):
         if not isinstance(raw, dict):
             continue
-        b_raw = raw.get("before_img")
-        a_raw = raw.get("after_img")
+        b_raw = raw.get("before_img") or raw.get("before")
+        a_raw = raw.get("after_img") or raw.get("after")
         if not b_raw or not a_raw:
             continue
         b_path = Path(b_raw)
@@ -599,38 +603,180 @@ def _resolve_comparisons(
             a_path = a_path.resolve()
         if not (b_path.is_file() and a_path.is_file()):
             continue
-        valid.append({
+
+        entry: dict[str, Any] = {
             "title": str(raw.get("title") or f"改版对比 #{idx + 1}"),
             "before_label": str(raw.get("before_label") or "改版前"),
             "after_label": str(raw.get("after_label") or "改版后"),
             "caption": str(raw.get("caption") or ""),
             "before_href": _rel_href(b_path, out_parent),
             "after_href": _rel_href(a_path, out_parent),
-        })
+        }
+
+        # 兼容显式传入 diff_img；若未提供且前后图均为真实位图，自动调用 visual_diff 生成热力图与指标
+        explicit_diff_raw = raw.get("diff_img")
+        explicit_diff_path: Path | None = None
+        if explicit_diff_raw:
+            cand_diff = Path(explicit_diff_raw)
+            if not cand_diff.is_absolute():
+                cand_diff = (src_dir / cand_diff).resolve()
+            else:
+                cand_diff = cand_diff.resolve()
+            if cand_diff.is_file():
+                explicit_diff_path = cand_diff
+                entry["diff_href"] = _rel_href(cand_diff, out_parent)
+
+        both_raster = (
+            b_path.suffix.lower() in RASTER_IMG_EXTS
+            and a_path.suffix.lower() in RASTER_IMG_EXTS
+        )
+        if both_raster:
+            try:
+                import visual_diff
+
+                out_hm = (
+                    None
+                    if explicit_diff_path is not None
+                    else out_parent / "_visual_diffs" / f"compare_diff_{idx:02d}.png"
+                )
+                vd = visual_diff.compare_images(b_path, a_path, out_heatmap=out_hm)
+                if explicit_diff_path is None and vd.get("heatmap_path"):
+                    entry["diff_href"] = _rel_href(Path(vd["heatmap_path"]), out_parent)
+                entry["ssim"] = float(vd["ssim"])
+                entry["diff_pct"] = float(vd["diff_pct"])
+                entry["diff_pixels"] = int(vd["diff_pixels"])
+                entry["delta_e_p95"] = float(vd["delta_e_p95"])
+                entry["aa_pixels"] = int(vd["aa_pixels"])
+                entry["diff_ok"] = bool(vd["ok"])
+            except Exception:
+                # 若视觉比对异常则温和降级，保留滑块与并排视图
+                pass
+
+        valid.append(entry)
     return valid
 
 
-def _render_comparisons_html(valid_comparisons: list[dict[str, str]]) -> str:
-    """渲染交互式前后对比滑块分区（自然宽高比 + clip-path 实时裁切 + 无障碍 range 滑块）。"""
+def _format_cmp_diff_pct(diff_pixels: int, diff_pct: float) -> str:
+    """格式化看板内差异像素占比显示文本。"""
+    if diff_pixels > 0 and diff_pct < 0.01:
+        return "<0.01%"
+    return f"{diff_pct:.2f}%"
+
+
+def _render_comparisons_html(valid_comparisons: list[dict[str, Any]]) -> str:
+    """渲染交互式三视图对比分区（滑块对比 / 差异热力图 / 并排对照 + SSIM/ΔE 指标徽章）。"""
     if not valid_comparisons:
         return ""
     cards: list[str] = []
     for idx, comp in enumerate(valid_comparisons):
-        esc_title = html.escape(comp["title"])
-        esc_before = html.escape(comp["before_label"])
-        esc_after = html.escape(comp["after_label"])
-        esc_b_href = html.escape(comp["before_href"], quote=True)
-        esc_a_href = html.escape(comp["after_href"], quote=True)
-        esc_caption = html.escape(comp["caption"]) if comp["caption"] else ""
+        esc_title = html.escape(str(comp["title"]))
+        esc_before = html.escape(str(comp["before_label"]))
+        esc_after = html.escape(str(comp["after_label"]))
+        esc_b_href = html.escape(str(comp["before_href"]), quote=True)
+        esc_a_href = html.escape(str(comp["after_href"]), quote=True)
+        esc_caption = html.escape(str(comp["caption"])) if comp.get("caption") else ""
         caption_html = f'<p class="compare-caption">{esc_caption}</p>' if esc_caption else ""
+
+        has_diff = bool(comp.get("diff_href"))
+        has_metrics = "ssim" in comp and "delta_e_p95" in comp
+
+        # 顶部 SSIM 与 ΔE P95 指标徽章
+        metrics_html = ""
+        diff_summary_html = ""
+        if has_metrics:
+            ssim_val = float(comp["ssim"])
+            de_p95 = float(comp["delta_e_p95"])
+            diff_pct = float(comp.get("diff_pct", 0.0))
+            diff_px = int(comp.get("diff_pixels", 0))
+            aa_px = int(comp.get("aa_pixels", 0))
+            diff_ok = bool(comp.get("diff_ok", True))
+            pct_text = _format_cmp_diff_pct(diff_px, diff_pct)
+            status_cls = "status-pass" if diff_ok else "status-fail"
+            metrics_html = (
+                '<div class="compare-metrics" aria-label="视觉回归指标">'
+                f'<span class="metric-badge">SSIM {ssim_val:.4f}</span>'
+                f'<span class="metric-badge">ΔE P95 {de_p95:.1f}</span>'
+                f'<span class="metric-badge {status_cls}">差异 {pct_text}</span>'
+                "</div>"
+            )
+            diff_summary_html = (
+                '<div class="diff-summary-bar" aria-label="差异热力图实测摘要">'
+                f'<span class="diff-stat">SSIM <strong>{ssim_val:.4f}</strong></span>'
+                f'<span class="diff-stat">差异像素 <strong>{pct_text}</strong> ({diff_px:,} px)</span>'
+                f'<span class="diff-stat">ΔE P95 <strong>{de_p95:.1f}</strong></span>'
+                f'<span class="diff-stat">抗锯齿忽略 <strong>{aa_px:,}</strong> px</span>'
+                "</div>"
+            )
+
+        # WAI-ARIA role="tablist" 三视图模式切换器
+        tab_slider_id = f"cmp-{idx}-tab-slider"
+        tab_diff_id = f"cmp-{idx}-tab-diff"
+        tab_side_id = f"cmp-{idx}-tab-side"
+        panel_slider_id = f"cmp-{idx}-panel-slider"
+        panel_diff_id = f"cmp-{idx}-panel-diff"
+        panel_side_id = f"cmp-{idx}-panel-side"
+
+        diff_tab_btn = (
+            f'<button type="button" class="compare-tab" role="tab" id="{tab_diff_id}" '
+            f'aria-selected="false" aria-controls="{panel_diff_id}" data-view="diff" tabindex="-1">差异热力图</button>'
+            if has_diff
+            else ""
+        )
+        tablist_html = (
+            '<div class="compare-tablist" role="tablist" aria-label="对比视图模式">'
+            f'<button type="button" class="compare-tab" role="tab" id="{tab_slider_id}" '
+            f'aria-selected="true" aria-controls="{panel_slider_id}" data-view="slider" tabindex="0">滑块对比</button>'
+            f"{diff_tab_btn}"
+            f'<button type="button" class="compare-tab" role="tab" id="{tab_side_id}" '
+            f'aria-selected="false" aria-controls="{panel_side_id}" data-view="side" tabindex="-1">并排对照</button>'
+            "</div>"
+        )
+
+        # 视图 2：差异热力图面板
+        diff_panel_html = ""
+        if has_diff:
+            esc_d_href = html.escape(str(comp["diff_href"]), quote=True)
+            diff_panel_html = (
+                f'<div class="compare-panel" role="tabpanel" id="{panel_diff_id}" '
+                f'aria-labelledby="{tab_diff_id}" data-panel="diff" hidden>'
+                '<div class="diff-stage">'
+                f'<img class="diff-img" src="{esc_d_href}" alt="{esc_title} - 差异热力图">'
+                "</div>"
+                f"{diff_summary_html}"
+                "</div>"
+            )
+
+        # 视图 3：并排对照面板
+        side_panel_html = (
+            f'<div class="compare-panel" role="tabpanel" id="{panel_side_id}" '
+            f'aria-labelledby="{tab_side_id}" data-panel="side" hidden>'
+            '<div class="sbs-grid">'
+            '<figure class="sbs-figure">'
+            f'<figcaption class="sbs-caption">{esc_before}</figcaption>'
+            f'<img class="sbs-img" src="{esc_b_href}" alt="{esc_title} - {esc_before}">'
+            "</figure>"
+            '<figure class="sbs-figure">'
+            f'<figcaption class="sbs-caption">{esc_after}</figcaption>'
+            f'<img class="sbs-img" src="{esc_a_href}" alt="{esc_title} - {esc_after}">'
+            "</figure>"
+            "</div>"
+            "</div>"
+        )
+
         cards.append(
             f'<article class="compare-card" data-compare-index="{idx}">'
             '<div class="compare-head">'
+            '<div class="compare-title-row">'
             f'<h3 class="compare-title">{esc_title}</h3>'
+            f"{metrics_html}"
+            "</div>"
+            f"{tablist_html}"
+            "</div>"
+            f'<div class="compare-panel" role="tabpanel" id="{panel_slider_id}" '
+            f'aria-labelledby="{tab_slider_id}" data-panel="slider">'
             '<div class="compare-labels">'
             f'<span class="compare-pill">左：{esc_before}</span>'
             f'<span class="compare-pill">右：{esc_after}</span>'
-            "</div>"
             "</div>"
             '<div class="ba-stage" style="--pos: 50%;">'
             f'<img class="ba-img ba-after" src="{esc_a_href}" alt="{esc_title} - {esc_after}">'
@@ -654,6 +800,9 @@ def _render_comparisons_html(valid_comparisons: list[dict[str, str]]) -> str:
             '<button type="button" class="ba-preset-btn" data-pos="100">100%</button>'
             "</div>"
             "</div>"
+            "</div>"
+            f"{diff_panel_html}"
+            f"{side_panel_html}"
             f"{caption_html}"
             "</article>"
         )
@@ -820,7 +969,7 @@ h1 {{
   gap: 10px;
   align-items: center;
 }}
-.ctrl-btn, .tab-btn, .domain-pill, .ba-preset-btn, .action-link, .dialog-close {{
+.ctrl-btn, .tab-btn, .domain-pill, .compare-tab, .ba-preset-btn, .action-link, .dialog-close {{
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -841,11 +990,11 @@ h1 {{
   overflow-wrap: anywhere;
   transition: background-color 140ms ease, border-color 140ms ease, transform 140ms ease;
 }}
-.ctrl-btn:hover, .tab-btn:hover, .domain-pill:hover, .ba-preset-btn:hover, .action-link:hover, .dialog-close:hover {{
+.ctrl-btn:hover, .tab-btn:hover, .domain-pill:hover, .compare-tab:hover, .ba-preset-btn:hover, .action-link:hover, .dialog-close:hover {{
   background-color: var(--surface-alt);
   border-color: var(--accent);
 }}
-.ctrl-btn[aria-pressed="true"], .tab-btn[aria-pressed="true"], .domain-pill[aria-pressed="true"] {{
+.ctrl-btn[aria-pressed="true"], .tab-btn[aria-pressed="true"], .domain-pill[aria-pressed="true"], .compare-tab[aria-selected="true"] {{
   background-color: var(--accent-btn-bg);
   border-color: var(--accent-btn-bg);
   color: var(--accent-btn-fg);
@@ -919,6 +1068,11 @@ h1 {{
 }}
 .compare-head {{
   display: flex;
+  flex-direction: column;
+  gap: 10px;
+}}
+.compare-title-row {{
+  display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
@@ -929,7 +1083,141 @@ h1 {{
   font-size: 1rem;
   font-weight: 700;
   color: var(--fg);
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
+}}
+.compare-metrics {{
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}}
+.metric-badge {{
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background-color: var(--surface-alt);
+  border: 1px solid var(--border-strong);
+  color: var(--fg);
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.3;
+}}
+.metric-badge.status-pass {{
+  background-color: var(--pass-bg);
+  border-color: var(--pass-fg);
+  color: var(--pass-fg);
+}}
+.metric-badge.status-fail {{
+  background-color: var(--fail-bg);
+  border-color: var(--fail-fg);
+  color: var(--fail-fg);
+}}
+@media (prefers-color-scheme: dark) {{
+  :root:not([data-theme="light"]) .metric-badge.status-fail,
+  :root:not([data-theme="light"]) .status-fail {{
+    background-color: #3D1917;
+    border-color: #823B36;
+    color: #FFB8B3;
+  }}
+  :root:not([data-theme="light"]) .metric-badge.status-pass,
+  :root:not([data-theme="light"]) .status-pass {{
+    background-color: #122B1B;
+    border-color: #2E6440;
+    color: #93E4AC;
+  }}
+}}
+:root[data-theme="dark"] .metric-badge.status-fail,
+:root[data-theme="dark"] .status-fail {{
+  background-color: #3D1917;
+  border-color: #823B36;
+  color: #FFB8B3;
+}}
+:root[data-theme="dark"] .metric-badge.status-pass,
+:root[data-theme="dark"] .status-pass {{
+  background-color: #122B1B;
+  border-color: #2E6440;
+  color: #93E4AC;
+}}
+.compare-tablist {{
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}}
+.compare-tab {{
+  padding: 8px 14px;
+  font-size: 0.875rem;
+}}
+.compare-panel {{
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}}
+.compare-panel[hidden] {{
+  display: none;
+}}
+.diff-stage {{
+  width: 100%;
+  max-width: 100%;
+  overflow: hidden;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background-color: var(--surface-alt);
+}}
+.diff-img {{
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  height: auto;
+}}
+.diff-summary-bar {{
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background-color: var(--surface-alt);
+  font-size: 0.875rem;
+  color: var(--fg-sec);
+  font-variant-numeric: tabular-nums;
+}}
+.diff-stat strong {{
+  color: var(--fg);
+  font-family: var(--font-mono);
+}}
+.sbs-grid {{
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}}
+.sbs-figure {{
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  padding: 8px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background-color: var(--surface-alt);
+}}
+.sbs-caption {{
+  font-size: 0.8125rem;
+  font-weight: 700;
+  color: var(--fg);
+  overflow-wrap: break-word;
+}}
+.sbs-img {{
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  height: auto;
+  border-radius: 6px;
+  transition: filter 160ms ease;
 }}
 .compare-labels {{
   display: flex;
@@ -1103,7 +1391,7 @@ h1 {{
   display: block;
   width: 100%;
   aspect-ratio: 16 / 10;
-  object-fit: contain;
+  object-fit: scale-down;
   background-color: var(--surface-alt);
   transition: filter 160ms ease;
 }}
@@ -1135,7 +1423,8 @@ h1 {{
 }}
 .is-grayscale .visual-thumb,
 .is-grayscale .lightbox-img,
-.is-grayscale .ba-img {{
+.is-grayscale .ba-img,
+.is-grayscale .sbs-img {{
   filter: grayscale(1);
 }}
 :root[data-theme="dark"] .visual-trigger {{
@@ -1234,6 +1523,10 @@ h1 {{
   overflow-wrap: break-word;
   word-break: normal;
   min-width: 0;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
 }}
 .dir-pill {{
   display: inline-block;
@@ -1415,6 +1708,9 @@ dialog.lightbox::backdrop {{
     margin-top: 10px;
     padding: 8px 10px;
   }}
+  .sbs-grid {{
+    grid-template-columns: 1fr;
+  }}
 }}
 @media (prefers-reduced-motion: reduce) {{
   *, *::before, *::after {{
@@ -1544,6 +1840,38 @@ dialog.lightbox::backdrop {{
   }});
 
   document.querySelectorAll('.compare-card').forEach((card) => {{
+    // 三视图模式切换（滑块对比 / 差异热力图 / 并排对照），支持点击与键盘方向键
+    const viewTabs = Array.from(card.querySelectorAll('.compare-tab[role="tab"]'));
+    const viewPanels = Array.from(card.querySelectorAll('.compare-panel[role="tabpanel"]'));
+    if (viewTabs.length > 0 && viewPanels.length > 0) {{
+      const activateView = (targetTab, shouldFocus) => {{
+        const targetPanelId = targetTab.getAttribute('aria-controls');
+        viewTabs.forEach((t) => {{
+          const isActive = t === targetTab;
+          t.setAttribute('aria-selected', String(isActive));
+          t.setAttribute('tabindex', isActive ? '0' : '-1');
+        }});
+        viewPanels.forEach((p) => {{
+          p.hidden = p.id !== targetPanelId;
+        }});
+        if (shouldFocus) targetTab.focus();
+      }};
+      viewTabs.forEach((t, tIdx) => {{
+        t.addEventListener('click', () => activateView(t, false));
+        t.addEventListener('keydown', (ev) => {{
+          let nextIdx = -1;
+          if (ev.key === 'ArrowRight') nextIdx = (tIdx + 1) % viewTabs.length;
+          else if (ev.key === 'ArrowLeft') nextIdx = (tIdx - 1 + viewTabs.length) % viewTabs.length;
+          else if (ev.key === 'Home') nextIdx = 0;
+          else if (ev.key === 'End') nextIdx = viewTabs.length - 1;
+          if (nextIdx >= 0) {{
+            ev.preventDefault();
+            activateView(viewTabs[nextIdx], true);
+          }}
+        }});
+      }});
+    }}
+
     const stage = card.querySelector('.ba-stage');
     const range = card.querySelector('.ba-range');
     const readout = card.querySelector('.ba-readout');

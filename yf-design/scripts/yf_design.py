@@ -1,4 +1,4 @@
-"""yf-design v5.10.0 统一薄总入口（零重依赖、毫秒级启动、37 项子命令透明透传 + 一键 11 阶段全栈 bundle 与 showcase）。"""
+"""yf-design v5.11.0 统一薄总入口（零重依赖、毫秒级启动、38 项子命令透明透传 + 一键 11 阶段全栈 bundle 与 showcase）。"""
 from __future__ import annotations
 
 import argparse
@@ -57,7 +57,7 @@ COMMAND_GROUPS: tuple[tuple[str, tuple[tuple[str, str, str], ...]], ...] = (
         "品牌与生图",
         (
             ("brand", "brand_kit.py", "品牌简报 BM25 检索、12 套结构化徽标（含 8 套黄金比例徽标）、全端图标包（icon-pack）与离线画廊"),
-            ("brand-guide", "brand_guide.py", "零 API 五变体矢量 Logo 套件、出版级品牌 VI 规范书与商务 VI 物料包（collateral：3mm 出血名片/A4 信纸/邮件签名/头图）"),
+            ("brand-guide", "brand_guide.py", "零 API 五变体矢量 Logo 套件、VI 规范书、商务 VI 物料包（collateral，信纸 DOCX/PDF 同构）与 8 页品牌提案 .pptx（deck）"),
             ("qr", "qr_svg.py", "纯标准库 ISO/IEC 18004 V1–V10 矢量 QR Code SVG"),
             ("image-gen", "image_gen.py", "AI 生图提示词编排与生成接口"),
         ),
@@ -68,17 +68,18 @@ COMMAND_GROUPS: tuple[tuple[str, tuple[tuple[str, str, str], ...]], ...] = (
             ("palette", "palette.py", "OKLCH 策展色板、十阶色阶、WCAG 2.1 + APCA-W3 (Lc) 感知对比度令牌"),
             ("extract-palette", "extract_palette.py", "从标杆参考图抽取 OKLCH 配色方案"),
             ("audit-image", "aesthetic_audit.py", "图像灰度层次与视觉对比审计"),
+            ("visual-diff", "visual_diff.py", "抗锯齿 CIE Lab ΔE76 + 窗口 SSIM 感知像素回归比对引擎与高辨识差异热力图"),
             ("ui-audit", "ui_audit.py", "网页/应用 UI 静态 + 浅/深色真浏览器 16 条门禁（含 APCA Lc 与动效降级审计）"),
             ("ui-kit", "ui_kit.py", "W3C DTCG/CSS/Tailwind/SCSS/Figma/SwiftUI/Android 多端令牌、React+Vue 3 无障碍组件库、离线文档站与 UI 骨架"),
             ("ui-fix", "ui_refiner.py", "存量 AI 味网页/目录一键无损自动改版（APCA 护栏、动效降级、320px 修复与批改对比报告）"),
-            ("review", "review_board.py", "单文件离线交互式双模式交付审阅看板 v2（前后对比滑块 + 6 大语义领域筛选胶囊）"),
+            ("review", "review_board.py", "单文件离线交互式双模式交付审阅看板 v3（滑块/差异热力图/并排三视图切换 + SSIM 徽章 + 6 领域筛选）"),
         ),
     ),
     (
         "工具与演练",
         (
             ("doctor", "setup_runtime.py", "只读环境与能力就绪自检（无参数默认 --doctor）"),
-            ("bundle", "project_bundle.py", "声明式 yf-project.json/yaml 11 阶段全栈交付编排器（贯通四大模块 + 跨资产 OKLCH 品牌 DNA 审计）"),
+            ("bundle", "project_bundle.py", "声明式 yf-project.json/yaml 11 阶段全栈交付编排器与企业级 5 维交付前门禁（preflight）"),
             ("showcase", "__builtin__", "一键端到端串联全套核心子引擎并生成交付审阅看板"),
         ),
     ),

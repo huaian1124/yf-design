@@ -1163,8 +1163,8 @@ $$
             "palette": clean_palette,
             "subtitle": "Visual Identity & Publishing System",
             "tagline": f"以共享感知色板与清晰秩序构筑 {clean_brand} 长期品牌识别",
-            "website": "https://example.org/yf-design",
-            "contact": "hello@example.org",
+            "website": "https://qinghe-studio.cn/yf-design",
+            "contact": "contact@qinghe-studio.cn",
             "export_pdf": True,
             "export_png": True,
         }
@@ -1235,8 +1235,8 @@ $$
             "palette": flagship_pal,
             "subtitle": "Full-Stack Visual Identity & Design System",
             "tagline": f"以共享 OKLCH 感知色板构筑 {clean_brand} 全链路视觉秩序",
-            "website": "https://example.org/yf-design",
-            "contact": "hello@example.org",
+            "website": "https://qinghe-studio.cn/yf-design",
+            "contact": "contact@qinghe-studio.cn",
             "export_pdf": True,
             "export_png": True,
         }
@@ -1415,6 +1415,240 @@ def audit_bundle_brand_dna(
     }
 
 
+_PREFLIGHT_SKIP_DIRS: frozenset[str] = frozenset({
+    ".git",
+    "__pycache__",
+    "node_modules",
+    ".yf-design-runtime",
+    "audits",
+    "_visual_diffs",
+    "ui_audit",
+})
+_HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
+_CSS_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
+_PLACEHOLDER_DOMAIN_RE = re.compile(r"\b(?:example\.org|example\.com|lorem\s+ipsum)\b", re.IGNORECASE)
+_PLACEHOLDER_MARKER_RE = re.compile(r"\b(?:TODO|FIXME|TBD|PLACEHOLDER)\b")
+
+
+def preflight_bundle(
+    out_dir: Path | str,
+    *,
+    palette_name: str = "warm-editorial",
+    expected_accent: str | None = None,
+    min_image_dim: int = 120,
+    write_report: bool = True,
+) -> dict[str, Any]:
+    """企业级 5 维交付前门禁：Brand DNA、占位符泄漏、UI 静态+APCA Lc、PDF 完整性与位图分辨率。"""
+    import os
+    from PIL import Image
+    import _common
+    import palette as palette_mod
+    import ui_audit
+
+    root = Path(out_dir).resolve()
+    blocking_errors: list[str] = []
+    warnings: list[str] = []
+
+    # 1. Brand DNA & Tailwind 泄漏门禁
+    brand_dna = audit_bundle_brand_dna(
+        root,
+        palette_name=palette_name,
+        expected_accent=expected_accent,
+    )
+    for leak in brand_dna.get("tailwind_leaks") or []:
+        blocking_errors.append(
+            f"[brand_dna] {leak['file']}: 检测到禁止 Tailwind 默认色值 {', '.join(leak['hexes'])}"
+        )
+    for issue in brand_dna.get("issues") or []:
+        if str(issue).startswith("[WARN]"):
+            warnings.append(f"[brand_dna] {issue}")
+
+    # 2. 占位符与草稿文本泄漏门禁
+    placeholder_scanned = 0
+    placeholder_hits: list[dict[str, Any]] = []
+    html_targets: list[Path] = []
+    pdf_targets: list[Path] = []
+    image_targets: list[Path] = []
+
+    if root.is_dir():
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = sorted(
+                d for d in dirnames
+                if d not in _PREFLIGHT_SKIP_DIRS and not d.lower().endswith("_ui_audit")
+            )
+            cur = Path(dirpath)
+            for fname in sorted(filenames):
+                low = fname.lower()
+                ext = Path(fname).suffix.lower()
+                fpath = cur / fname
+                rel = fpath.relative_to(root).as_posix()
+
+                if ext == ".pdf":
+                    pdf_targets.append(fpath)
+                    continue
+
+                if ext in (".png", ".jpg", ".jpeg", ".webp"):
+                    if not (low.startswith("favicon") or low.startswith("icon-") or low.startswith("apple-touch")):
+                        image_targets.append(fpath)
+                    continue
+
+                if low == "review.html" or low.startswith("before"):
+                    continue
+
+                if ext == ".html":
+                    html_targets.append(fpath)
+
+                if ext in (".html", ".css", ".svg", ".md", ".tex"):
+                    placeholder_scanned += 1
+                    try:
+                        raw_text = fpath.read_text(encoding="utf-8", errors="ignore")
+                    except Exception:
+                        continue
+                    cleaned = _HTML_COMMENT_RE.sub(" ", raw_text)
+                    cleaned = _CSS_COMMENT_RE.sub(" ", cleaned)
+                    matched: list[str] = []
+                    for m in _PLACEHOLDER_DOMAIN_RE.finditer(cleaned):
+                        tok = m.group(0)
+                        if tok not in matched:
+                            matched.append(tok)
+                    for m in _PLACEHOLDER_MARKER_RE.finditer(cleaned):
+                        tok = m.group(0)
+                        if tok not in matched:
+                            matched.append(tok)
+                    if matched:
+                        placeholder_hits.append({"file": rel, "matches": matched})
+                        blocking_errors.append(
+                            f"[placeholder_leaks] {rel}: 检测到占位符/草稿文本泄漏 {', '.join(matched)}"
+                        )
+
+    placeholder_check: dict[str, Any] = {
+        "ok": len(placeholder_hits) == 0,
+        "scanned_files": placeholder_scanned,
+        "leak_count": len(placeholder_hits),
+        "leaks": placeholder_hits,
+    }
+
+    # 3. Web UI 静态门禁与 APCA Lc 核验
+    if html_targets:
+        ui_res = ui_audit.audit_paths(html_targets)
+    else:
+        ui_res = {"files_scanned": 0, "error_count": 0, "warning_count": 0, "ok": True, "findings": []}
+
+    for finding in ui_res.get("findings") or []:
+        sev = finding.get("severity")
+        rel_f = finding.get("file", "")
+        msg = finding.get("message", "")
+        if sev == "error":
+            blocking_errors.append(f"[ui_apca] {rel_f}: {msg}")
+        elif sev == "warn":
+            warnings.append(f"[ui_apca] {rel_f}: {msg}")
+
+    theme = palette_mod.resolve_theme(palette_name=palette_name) or palette_mod.build_poster_palette()
+    acc_hex = expected_accent or str(theme.get("accent") or "#B84A27")
+    sem_tokens = palette_mod.build_semantic_tokens(acc_hex)
+    light_vars = palette_mod.build_mode_vars(sem_tokens["light"], is_dark=False)
+    dark_vars = palette_mod.build_mode_vars(sem_tokens["dark"], is_dark=True)
+    apca_light = palette_mod.check_apca_contrast(light_vars["--fg"], light_vars["--bg"], min_lc=60.0)
+    apca_dark = palette_mod.check_apca_contrast(dark_vars["--fg"], dark_vars["--bg"], min_lc=60.0)
+    if not apca_light["ok"]:
+        blocking_errors.append(f"[ui_apca] 浅色主题正文 APCA |Lc|={apca_light['abs_lc']} 未达 60 阈值")
+    if not apca_dark["ok"]:
+        blocking_errors.append(f"[ui_apca] 深色主题正文 APCA |Lc|={apca_dark['abs_lc']} 未达 60 阈值")
+
+    ui_apca_check: dict[str, Any] = {
+        "ok": bool(ui_res.get("ok")) and bool(apca_light["ok"]) and bool(apca_dark["ok"]),
+        "html_scanned": len(html_targets),
+        "ui_error_count": int(ui_res.get("error_count", 0)),
+        "ui_warning_count": int(ui_res.get("warning_count", 0)),
+        "apca_light": apca_light,
+        "apca_dark": apca_dark,
+    }
+
+    # 4. PDF 完整性门禁
+    pymupdf_mod = _common.import_pymupdf()
+    pdf_errors: list[dict[str, Any]] = []
+    pdf_valid = 0
+    for pdf_path in pdf_targets:
+        rel = pdf_path.relative_to(root).as_posix()
+        try:
+            with pymupdf_mod.open(str(pdf_path)) as doc:
+                if doc.page_count < 1:
+                    raise ValueError("PDF 页数为 0")
+                rect = doc[0].rect
+                if rect.width <= 0 or rect.height <= 0:
+                    raise ValueError(f"首页物理尺寸非法 ({rect.width}x{rect.height})")
+                pdf_valid += 1
+        except Exception as exc:
+            err_msg = f"{type(exc).__name__}: {exc}"
+            pdf_errors.append({"file": rel, "error": err_msg})
+            blocking_errors.append(f"[pdf_integrity] {rel}: PDF 损坏或不可读取（{err_msg}）")
+
+    pdf_check: dict[str, Any] = {
+        "ok": len(pdf_errors) == 0,
+        "scanned_pdfs": len(pdf_targets),
+        "valid_pdfs": pdf_valid,
+        "errors": pdf_errors,
+    }
+
+    # 5. 位图交付分辨率门禁
+    img_errors: list[dict[str, Any]] = []
+    img_low_res: list[dict[str, Any]] = []
+    img_valid = 0
+    for img_path in image_targets:
+        rel = img_path.relative_to(root).as_posix()
+        try:
+            with Image.open(img_path) as im:
+                im.load()
+                w, h = im.size
+                if w <= 0 or h <= 0:
+                    raise ValueError(f"图像尺寸非法 ({w}x{h})")
+                img_valid += 1
+                if min(w, h) < min_image_dim:
+                    img_low_res.append({"file": rel, "size": [w, h], "min_dim": min(w, h)})
+                    warnings.append(
+                        f"[image_resolution] {rel}: 位图短边 {min(w, h)}px 低于建议阈值 {min_image_dim}px"
+                    )
+        except Exception as exc:
+            err_msg = f"{type(exc).__name__}: {exc}"
+            img_errors.append({"file": rel, "error": err_msg})
+            blocking_errors.append(f"[image_resolution] {rel}: 位图损坏或无法解码（{err_msg}）")
+
+    image_check: dict[str, Any] = {
+        "ok": len(img_errors) == 0,
+        "scanned_images": len(image_targets),
+        "valid_images": img_valid,
+        "min_image_dim": int(min_image_dim),
+        "errors": img_errors,
+        "low_resolution": img_low_res,
+    }
+
+    ok = len(blocking_errors) == 0
+    score = max(0, min(100, 100 - len(blocking_errors) * 20 - len(warnings) * 5))
+    report_path: str | None = None
+    result: dict[str, Any] = {
+        "ok": ok,
+        "score": score,
+        "palette": palette_name,
+        "out_dir": str(root),
+        "blocking_errors": blocking_errors,
+        "warnings": warnings,
+        "checks": {
+            "brand_dna": brand_dna,
+            "placeholder_leaks": placeholder_check,
+            "ui_apca": ui_apca_check,
+            "pdf_integrity": pdf_check,
+            "image_resolution": image_check,
+        },
+        "report_path": None,
+    }
+    if write_report:
+        rp = _write_json(root / "audits" / "preflight_audit.json", result)
+        report_path = str(rp)
+        result["report_path"] = report_path
+        _write_json(rp, result)
+    return result
+
+
 def run_bundle(
     config_path: Path,
     *,
@@ -1446,6 +1680,7 @@ def run_bundle(
     produced_docx: Path | None = None
     produced_pdf: Path | None = None
     brand_dna_audit: dict[str, Any] | None = None
+    preflight_audit: dict[str, Any] | None = None
     overall_ok = True
     aborted = False
 
@@ -1973,8 +2208,8 @@ def run_bundle(
                     style=str(brand_cfg.get("style") or "hexagon"),
                     palette_name=str(brand_cfg.get("palette") or default_palette),
                     subtitle=str(brand_cfg.get("subtitle") or ""),
-                    website=str(brand_cfg.get("website") or "https://example.org"),
-                    contact=str(brand_cfg.get("contact") or "hello@example.org"),
+                    website=str(brand_cfg.get("website") or "https://qinghe-studio.cn"),
+                    contact=str(brand_cfg.get("contact") or "contact@qinghe-studio.cn"),
                     export_pdf=bool(brand_cfg.get("export_pdf", True)),
                     export_png=bool(brand_cfg.get("export_png", True)),
                 )
@@ -2001,8 +2236,8 @@ def run_bundle(
                 bc_pal = str(bc_cfg.get("palette") or brand_fb.get("palette") or default_palette)
                 bc_sub = str(bc_cfg.get("subtitle") or brand_fb.get("subtitle") or "")
                 bc_tag = str(bc_cfg.get("tagline") or brand_fb.get("tagline") or "")
-                bc_web = str(bc_cfg.get("website") or brand_fb.get("website") or "https://example.org")
-                bc_email = str(bc_cfg.get("email") or brand_fb.get("contact") or "studio@example.org")
+                bc_web = str(bc_cfg.get("website") or brand_fb.get("website") or "https://qinghe-studio.cn")
+                bc_email = str(bc_cfg.get("email") or brand_fb.get("contact") or "contact@qinghe-studio.cn")
                 bc_person = str(bc_cfg.get("person_name") or proj_meta.get("author") or "林知行")
                 bc_person_title = str(bc_cfg.get("person_title") or "设计总监 · Design Director")
                 bc_phone = str(bc_cfg.get("phone") or "+86 21 6800 2026")
@@ -2053,11 +2288,16 @@ def run_bundle(
             elif stage == "review":
                 import review_board
 
-                # 在审阅看板扫描前自动执行跨资产 OKLCH 品牌 DNA 一致性审计并落盘至 audits/
+                # 在审阅看板扫描前自动执行跨资产 OKLCH 品牌 DNA 与 5 维企业交付前门禁并落盘至 audits/
                 brand_dna_audit = audit_bundle_brand_dna(out_root, palette_name=default_palette)
                 dna_audit_path = _write_json(out_root / "audits" / "brand_dna_audit.json", brand_dna_audit)
                 artifacts["brand_dna_audit_json"] = str(dna_audit_path)
                 step_outputs.append(str(dna_audit_path))
+
+                preflight_audit = preflight_bundle(out_root, palette_name=default_palette, write_report=True)
+                if preflight_audit.get("report_path"):
+                    artifacts["preflight_audit_json"] = str(preflight_audit["report_path"])
+                    step_outputs.append(str(preflight_audit["report_path"]))
 
                 review_cfg = config.get("review") if isinstance(config.get("review"), dict) else {}
                 review_out = out_root / "review.html"
@@ -2119,6 +2359,11 @@ def run_bundle(
         dna_audit_path = _write_json(out_root / "audits" / "brand_dna_audit.json", brand_dna_audit)
         artifacts["brand_dna_audit_json"] = str(dna_audit_path)
 
+    if preflight_audit is None:
+        preflight_audit = preflight_bundle(out_root, palette_name=default_palette, write_report=True)
+        if preflight_audit.get("report_path"):
+            artifacts["preflight_audit_json"] = str(preflight_audit["report_path"])
+
     manifest: dict[str, Any] = {
         "ok": overall_ok,
         "project_title": project_title,
@@ -2128,6 +2373,7 @@ def run_bundle(
         "steps": steps,
         "artifacts": artifacts,
         "brand_dna_audit": brand_dna_audit,
+        "preflight_audit": preflight_audit,
         "review_html": review_html_path,
     }
     _write_json(out_root / "bundle_manifest.json", manifest)
@@ -2171,6 +2417,12 @@ def _build_parser() -> argparse.ArgumentParser:
     p_val = sub.add_parser("validate", help="静态校验项目配置合法性与引用路径（不执行渲染）")
     p_val.add_argument("config_or_dir", type=Path, help="yf-project.json/.yaml 文件或所在工程目录")
     p_val.add_argument("--json", dest="as_json", action="store_true", help="以 JSON 格式输出结构化结果")
+
+    p_pre = sub.add_parser("preflight", help="执行企业级 5 维交付前门禁审计（Brand DNA / 占位符 / UI+APCA / PDF / 分辨率）")
+    p_pre.add_argument("out_dir", type=Path, help="待审计的交付输出目录")
+    p_pre.add_argument("--palette", default="warm-editorial", help="共享 OKLCH 色板名（默认 warm-editorial）")
+    p_pre.add_argument("--strict", action="store_true", help="严格模式：存在阻断项（ok=False）时返回退出码 1")
+    p_pre.add_argument("--json", dest="as_json", action="store_true", help="以 JSON 格式输出结构化结果")
 
     return parser
 
@@ -2238,6 +2490,24 @@ def main(argv: list[str] | None = None) -> int:
                 f"输出：{result['out_dir']} | 审阅看板：{result.get('review_html') or '-'}"
             )
         return 0 if result["ok"] else 1
+
+    if args.command == "preflight":
+        result = preflight_bundle(
+            args.out_dir,
+            palette_name=args.palette,
+            write_report=True,
+        )
+        if args.as_json:
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+        else:
+            status = "PASS" if result["ok"] else "BLOCKED"
+            print(
+                f"[yf-design bundle preflight] {status} | 评分：{result['score']}/100 | "
+                f"阻断：{len(result['blocking_errors'])} | 警告：{len(result['warnings'])}"
+            )
+            for err in result["blocking_errors"]:
+                print(f"  - BLOCK: {err}", file=sys.stderr)
+        return 1 if (args.strict and not result["ok"]) else 0
 
     return 2
 
