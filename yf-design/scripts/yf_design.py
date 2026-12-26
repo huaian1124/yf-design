@@ -1,4 +1,4 @@
-"""yf-design v4.6.0 统一薄总入口（零重依赖、毫秒级启动、28 项子命令透明透传 + 全链路 showcase 演练）。"""
+"""yf-design v4.7.0 统一薄总入口（零重依赖、毫秒级启动、28 项子命令透明透传 + 全链路 showcase 演练）。"""
 from __future__ import annotations
 
 import argparse
@@ -8,7 +8,7 @@ import subprocess
 import sys
 from typing import Any
 
-VERSION = "4.6.0"
+VERSION = "4.7.0"
 SCRIPT_DIR = Path(__file__).resolve().parent
 
 COMMAND_GROUPS: tuple[tuple[str, tuple[tuple[str, str, str], ...]], ...] = (

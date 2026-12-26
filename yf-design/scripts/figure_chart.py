@@ -16,6 +16,7 @@ if str(SCRIPT_DIR) not in sys.path:
 from palette import ALL_PALETTES, colorblind_safe_series, resolve_theme
 import diagram_layout
 import figure_advanced
+import figure_clinical_omics
 import stats_engine
 
 
@@ -433,6 +434,9 @@ def _draw_panel(ax, panel: dict[str, Any], colors: list[str], theme: dict[str, A
 
     if kind in figure_advanced.ADVANCED_PANEL_TYPES:
         return figure_advanced.draw_advanced_panel(ax, panel, colors, theme)
+
+    if kind in figure_clinical_omics.CLINICAL_OMICS_PANEL_TYPES:
+        return figure_clinical_omics.draw_clinical_omics_panel(ax, panel, colors, theme)
 
     if kind == "diagram":
         panel.pop("_diagram_layout_meta", None)

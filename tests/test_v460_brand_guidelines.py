@@ -150,7 +150,8 @@ class V460BrandGuidelinesTests(unittest.TestCase):
             self.assertTrue(render_res["metrics"].get("dark_mode_responded"), render_res["metrics"])
 
     def test_brand_kit_and_yf_design_cli_passthrough(self) -> None:
-        self.assertEqual(yf_design.VERSION, "4.6.0")
+        ver_tuple = tuple(int(p) for p in yf_design.VERSION.split(".")[:3])
+        self.assertGreaterEqual(ver_tuple, (4, 6, 0))
         self.assertGreaterEqual(len(yf_design.ROUTES), 27)
         self.assertEqual(yf_design.ROUTES.get("brand-guide"), "brand_guide.py")
 

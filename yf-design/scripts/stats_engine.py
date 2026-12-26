@@ -1129,6 +1129,462 @@ def load_groups_from_csv(
     return [{"label": g, "values": vals} for g, vals in grouped.items()]
 
 
+def _nice_survival_ticks(max_time: float, *, target_count: int = 6) -> list[float]:
+    """为生存分析时间轴生成从 0 起步的 5–6 个均匀可读刻度。"""
+    t_max = max(float(max_time), 1e-6)
+    raw_step = t_max / max(target_count - 1, 1)
+    mag = 10.0 ** math.floor(math.log10(raw_step))
+    norm = raw_step / mag
+    if norm <= 1.0:
+        step = 1.0 * mag
+    elif norm <= 2.0:
+        step = 2.0 * mag
+    elif norm <= 2.5:
+        step = 2.5 * mag
+    elif norm <= 5.0:
+        step = 5.0 * mag
+    else:
+        step = 10.0 * mag
+
+    ticks: list[float] = [0.0]
+    cur = step
+    while cur < t_max - 1e-9 and len(ticks) < 7:
+        ticks.append(round(cur, 6))
+        cur += step
+    if len(ticks) < 6:
+        ticks.append(round(cur, 6))
+    return ticks
+
+
+def _clean_survival_arrays(times: Any, events: Any) -> tuple[np.ndarray, np.ndarray]:
+    """校验并清洗生存分析的随访时间与结局事件数组。"""
+    if times is None or events is None:
+        raise ValueError("times 与 events 不能为空")
+    t_seq = list(times)
+    e_seq = list(events)
+    if len(t_seq) != len(e_seq) or len(t_seq) == 0:
+        raise ValueError(f"times 与 events 须长度一致且非空（当前 {len(t_seq)} 与 {len(e_seq)}）")
+    t_out: list[float] = []
+    e_out: list[int] = []
+    for idx, (tv, ev) in enumerate(zip(t_seq, e_seq)):
+        if tv is None or ev is None:
+            raise ValueError(f"第 {idx} 条生存记录包含 None 值")
+        try:
+            tf = float(tv)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"第 {idx} 条随访时间不是有效数值：{tv}") from exc
+        if not math.isfinite(tf) or tf < 0.0:
+            raise ValueError(f"第 {idx} 条随访时间须为非负有限数值：{tv}")
+        if isinstance(ev, (bool, np.bool_)):
+            ei = 1 if bool(ev) else 0
+        else:
+            try:
+                ef = float(ev)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"第 {idx} 条结局指示不是有效 0/1 数值：{ev}") from exc
+            if not math.isfinite(ef) or ef not in (0.0, 1.0):
+                raise ValueError(f"第 {idx} 条结局指示须为 0/1 或布尔值：{ev}")
+            ei = int(ef)
+        t_out.append(tf)
+        e_out.append(ei)
+    return np.asarray(t_out, dtype=float), np.asarray(e_out, dtype=int)
+
+
+def compute_kaplan_meier(
+    times: Any,
+    events: Any,
+    *,
+    ci: float = 0.95,
+    at_risk_times: list[float] | None = None,
+) -> dict[str, Any]:
+    """纯 NumPy/SciPy 计算 Kaplan-Meier 乘积极限生存曲线、Greenwood 方差、log-log 95% 置信带与在险人数。"""
+    if not (0.0 < float(ci) < 1.0):
+        raise ValueError(f"ci 须位于 (0, 1) 区间内，当前为 {ci}")
+    t_arr, e_arr = _clean_survival_arrays(times, events)
+    n_total = int(t_arr.size)
+    n_events = int(np.sum(e_arr == 1))
+    n_censored = n_total - n_events
+    max_time = float(np.max(t_arr))
+
+    z = float(stats.norm.ppf(0.5 + float(ci) / 2.0))
+    unique_event_times = np.unique(t_arr[e_arr == 1])
+
+    timeline: list[float] = [0.0]
+    survival: list[float] = [1.0]
+    se_list: list[float] = [0.0]
+    ci_low: list[float] = [1.0]
+    ci_high: list[float] = [1.0]
+
+    s_cur = 1.0
+    gw_sum = 0.0
+
+    for tj in unique_event_times:
+        tj_f = float(tj)
+        n_at_risk = int(np.sum(t_arr >= tj_f - 1e-12))
+        d_j = int(np.sum((np.abs(t_arr - tj_f) <= 1e-12) & (e_arr == 1)))
+        if n_at_risk <= 0 or d_j <= 0:
+            continue
+        s_cur = max(0.0, min(1.0, s_cur * (1.0 - d_j / n_at_risk)))
+        if n_at_risk > d_j:
+            gw_sum += d_j / (n_at_risk * (n_at_risk - d_j))
+        se_val = float(s_cur * math.sqrt(gw_sum)) if (s_cur > 0.0 and gw_sum > 0.0) else 0.0
+
+        if 0.0 < s_cur < 1.0 and gw_sum > 0.0:
+            log_s = math.log(s_cur)
+            se_ll = math.sqrt(gw_sum) / abs(log_s)
+            lo_val = s_cur ** math.exp(z * se_ll)
+            hi_val = s_cur ** math.exp(-z * se_ll)
+        elif s_cur >= 1.0:
+            lo_val, hi_val = 1.0, 1.0
+        else:
+            lo_val, hi_val = 0.0, 0.0
+
+        lo_val = float(min(s_cur, max(0.0, lo_val)))
+        hi_val = float(max(s_cur, min(1.0, hi_val)))
+
+        timeline.append(tj_f)
+        survival.append(float(s_cur))
+        se_list.append(se_val)
+        ci_low.append(lo_val)
+        ci_high.append(hi_val)
+
+    if max_time > timeline[-1] + 1e-12:
+        timeline.append(max_time)
+        survival.append(survival[-1])
+        se_list.append(se_list[-1])
+        ci_low.append(ci_low[-1])
+        ci_high.append(ci_high[-1])
+
+    def _first_crossing_half(vals: list[float]) -> float | None:
+        for tv, sv in zip(timeline, vals):
+            if sv <= 0.5 + 1e-12:
+                return float(tv)
+        return None
+
+    median_survival = _first_crossing_half(survival)
+    med_ci_lo = _first_crossing_half(ci_low)
+    med_ci_hi = _first_crossing_half(ci_high)
+
+    tl_arr = np.asarray(timeline, dtype=float)
+    sv_arr = np.asarray(survival, dtype=float)
+    cens_times = np.sort(t_arr[e_arr == 0])
+    cens_surv: list[float] = []
+    for tc in cens_times:
+        idx_pos = int(np.searchsorted(tl_arr, tc, side="right")) - 1
+        idx_pos = max(0, min(idx_pos, sv_arr.size - 1))
+        cens_surv.append(float(sv_arr[idx_pos]))
+
+    if at_risk_times is None:
+        rt_list = _nice_survival_ticks(max_time, target_count=6)
+    else:
+        rt_list = [float(rt) for rt in at_risk_times]
+    at_risk = [int(np.sum(t_arr >= rt - 1e-12)) for rt in rt_list]
+
+    return {
+        "timeline": timeline,
+        "survival": survival,
+        "se": se_list,
+        "ci_low": ci_low,
+        "ci_high": ci_high,
+        "ci_level": float(ci),
+        "median_survival": median_survival,
+        "median_ci": [med_ci_lo, med_ci_hi],
+        "censored_times": [float(v) for v in cens_times.tolist()],
+        "censored_survival": cens_surv,
+        "n_total": n_total,
+        "n_events": n_events,
+        "n_censored": n_censored,
+        "at_risk_times": rt_list,
+        "at_risk": at_risk,
+    }
+
+
+def compute_logrank_test(groups: list[dict[str, Any]] | dict[str, Any]) -> dict[str, Any]:
+    """多组 Mantel-Haenszel Log-Rank 生存曲线差异检验（支持 2 组或 K >= 2 组）。"""
+    parsed: list[tuple[str, np.ndarray, np.ndarray]] = []
+    if isinstance(groups, dict):
+        for g_name, g_val in groups.items():
+            if not isinstance(g_val, dict):
+                raise ValueError(f"分组 {g_name} 须为包含 times 与 events 的字典")
+            t_arr, e_arr = _clean_survival_arrays(g_val.get("times"), g_val.get("events"))
+            parsed.append((str(g_name), t_arr, e_arr))
+    elif isinstance(groups, list):
+        for i, item in enumerate(groups):
+            if not isinstance(item, dict):
+                raise ValueError(f"groups[{i}] 须为包含 times 与 events 的字典")
+            g_name = str(item.get("label") or item.get("name") or f"Group {i + 1}")
+            t_arr, e_arr = _clean_survival_arrays(item.get("times"), item.get("events"))
+            parsed.append((g_name, t_arr, e_arr))
+    else:
+        raise ValueError("groups 须为 list[dict] 或 dict[str, dict]")
+
+    k_groups = len(parsed)
+    if k_groups < 2:
+        raise ValueError("Log-Rank 检验至少需要 2 个分组")
+
+    all_event_times = np.unique(
+        np.concatenate([t_arr[e_arr == 1] for _, t_arr, e_arr in parsed if np.any(e_arr == 1)])
+    ) if any(np.any(e_arr == 1) for _, _, e_arr in parsed) else np.asarray([], dtype=float)
+
+    obs = np.zeros(k_groups, dtype=float)
+    exp = np.zeros(k_groups, dtype=float)
+    cov = np.zeros((k_groups, k_groups), dtype=float)
+
+    for tm in all_event_times:
+        tm_f = float(tm)
+        n_k = np.array([float(np.sum(t_arr >= tm_f - 1e-12)) for _, t_arr, _ in parsed], dtype=float)
+        d_k = np.array(
+            [float(np.sum((np.abs(t_arr - tm_f) <= 1e-12) & (e_arr == 1))) for _, t_arr, e_arr in parsed],
+            dtype=float,
+        )
+        n_m = float(np.sum(n_k))
+        d_m = float(np.sum(d_k))
+        if n_m <= 0.0 or d_m <= 0.0:
+            continue
+        obs += d_k
+        exp += n_k * (d_m / n_m)
+        if n_m > 1.0:
+            factor = (d_m * (n_m - d_m)) / (n_m * n_m * (n_m - 1.0))
+            cov -= np.outer(n_k, n_k) * factor
+            np.fill_diagonal(cov, np.diag(cov) + n_k * n_m * factor)
+
+    diff = obs - exp
+    if np.allclose(cov, 0.0, atol=1e-15):
+        chi2_stat = 0.0
+    else:
+        cov_pinv = np.linalg.pinv(cov)
+        chi2_stat = float(max(0.0, float(diff @ cov_pinv @ diff)))
+
+    df = k_groups - 1
+    p_value = float(min(1.0, max(0.0, float(stats.chi2.sf(chi2_stat, df)))))
+    stars = p_to_stars(p_value)
+    label = f"Log-rank χ² = {chi2_stat:.2f}, {_format_p_core(p_value)}"
+
+    group_summaries: list[dict[str, Any]] = []
+    for idx, (g_name, t_arr, e_arr) in enumerate(parsed):
+        km_res = compute_kaplan_meier(t_arr, e_arr)
+        group_summaries.append({
+            "name": g_name,
+            "n_total": int(t_arr.size),
+            "n_events": int(np.sum(e_arr == 1)),
+            "observed": float(obs[idx]),
+            "expected": float(exp[idx]),
+            "median_survival": km_res["median_survival"],
+        })
+
+    out: dict[str, Any] = {
+        "method": "log-rank",
+        "chi2": chi2_stat,
+        "df": df,
+        "p_value": p_value,
+        "stars": stars,
+        "label": label,
+        "group_summaries": group_summaries,
+    }
+    if k_groups == 2:
+        if exp[0] > 0.0 and exp[1] > 0.0 and obs[0] > 0.0:
+            out["hr"] = float((obs[1] / exp[1]) / (obs[0] / exp[0]))
+        else:
+            out["hr"] = None
+    return out
+
+
+def compute_bland_altman(
+    method_a: Any,
+    method_b: Any,
+    *,
+    ci: float = 0.95,
+    percent_diff: bool = False,
+) -> dict[str, Any]:
+    """计算 Bland-Altman 一致性分析（Bias、±1.96 SD 一致性界限 LoA、95% CI、达标率与比例偏倚回归）。"""
+    if not (0.0 < float(ci) < 1.0):
+        raise ValueError(f"ci 须位于 (0, 1) 区间内，当前为 {ci}")
+    arr_a, arr_b = _clean_paired(method_a, method_b)
+    n = int(arr_a.size)
+    if n < 3:
+        raise ValueError(f"Bland-Altman 分析至少需要 3 对有效配对样本（当前 n={n}）")
+
+    means = (arr_a + arr_b) / 2.0
+    if percent_diff:
+        if np.any(np.abs(means) < 1e-12):
+            raise ValueError("percent_diff=True 模式要求所有配对均值非零")
+        diffs = (arr_a - arr_b) / means * 100.0
+    else:
+        diffs = arr_a - arr_b
+
+    bias = float(np.mean(diffs))
+    sd_diff = float(np.std(diffs, ddof=1))
+    z = float(stats.norm.ppf(0.5 + float(ci) / 2.0))
+    loa_upper = float(bias + z * sd_diff)
+    loa_lower = float(bias - z * sd_diff)
+
+    t_crit = float(stats.t.ppf(0.5 + float(ci) / 2.0, df=n - 1))
+    se_bias = sd_diff / math.sqrt(n)
+    se_loa = sd_diff * math.sqrt(3.0 / n)
+    bias_ci = [float(bias - t_crit * se_bias), float(bias + t_crit * se_bias)]
+    loa_upper_ci = [float(loa_upper - t_crit * se_loa), float(loa_upper + t_crit * se_loa)]
+    loa_lower_ci = [float(loa_lower - t_crit * se_loa), float(loa_lower + t_crit * se_loa)]
+
+    within_mask = (diffs >= loa_lower) & (diffs <= loa_upper)
+    within_loa_count = int(np.sum(within_mask))
+    within_loa_pct = float(within_loa_count / n * 100.0)
+    outlier_indices = [int(i) for i in np.where(~within_mask)[0].tolist()]
+
+    if float(np.std(means)) > 1e-12 and float(np.std(diffs)) > 1e-12:
+        reg = stats.linregress(means, diffs)
+        prop_bias_slope = float(reg.slope)
+        prop_bias_intercept = float(reg.intercept)
+        prop_bias_r = float(reg.rvalue)
+        prop_bias_p = float(min(1.0, max(0.0, float(reg.pvalue))))
+    else:
+        prop_bias_slope = 0.0
+        prop_bias_intercept = bias
+        prop_bias_r = 0.0
+        prop_bias_p = 1.0
+
+    return {
+        "n": n,
+        "percent_diff": bool(percent_diff),
+        "ci_level": float(ci),
+        "z_score": z,
+        "means": [float(v) for v in means.tolist()],
+        "diffs": [float(v) for v in diffs.tolist()],
+        "bias": bias,
+        "sd_diff": sd_diff,
+        "loa_upper": loa_upper,
+        "loa_lower": loa_lower,
+        "bias_ci": bias_ci,
+        "loa_upper_ci": loa_upper_ci,
+        "loa_lower_ci": loa_lower_ci,
+        "within_loa_count": within_loa_count,
+        "within_loa_pct": within_loa_pct,
+        "outlier_indices": outlier_indices,
+        "prop_bias_slope": prop_bias_slope,
+        "prop_bias_intercept": prop_bias_intercept,
+        "prop_bias_r": prop_bias_r,
+        "prop_bias_p": prop_bias_p,
+    }
+
+
+def compute_pca_ellipse(
+    points_or_matrix: Any,
+    groups: Any,
+    *,
+    ci: float = 0.95,
+    standardize: bool = True,
+    feature_names: list[str] | None = None,
+    run_pca: bool | None = None,
+) -> dict[str, Any]:
+    """纯 NumPy SVD 主成分降维与各分组卡方 95% 置信椭圆计算（兼容高维矩阵与预降维 2D 坐标）。"""
+    if not (0.0 < float(ci) < 1.0):
+        raise ValueError(f"ci 须位于 (0, 1) 区间内，当前为 {ci}")
+    mat = np.asarray(points_or_matrix, dtype=float)
+    if mat.ndim != 2 or mat.shape[0] < 3 or mat.shape[1] < 2:
+        raise ValueError(f"points_or_matrix 须为二维矩阵且至少含 3 个样本与 2 个特征，当前形状 {mat.shape}")
+    grp_seq = list(groups) if groups is not None else []
+    if len(grp_seq) != mat.shape[0]:
+        raise ValueError(f"groups 长度 ({len(grp_seq)}) 须与样本行数 ({mat.shape[0]}) 一致")
+
+    finite_mask = np.all(np.isfinite(mat), axis=1)
+    mat = mat[finite_mask]
+    grp_clean = [str(g) for g, ok in zip(grp_seq, finite_mask.tolist()) if ok]
+    if mat.shape[0] < 3:
+        raise ValueError("过滤非有限值后有效样本不足 3 个")
+
+    n_samples, n_features = mat.shape
+    do_pca = (n_features > 2) if run_pca is None else bool(run_pca)
+
+    if do_pca:
+        x_work = mat - np.mean(mat, axis=0, keepdims=True)
+        if standardize:
+            col_std = np.std(x_work, axis=0, ddof=0)
+            col_std = np.where(col_std > 1e-12, col_std, 1.0)
+            x_work = x_work / col_std
+        u_mat, s_vals, vt_mat = np.linalg.svd(x_work, full_matrices=False)
+        # 确定性符号约定：使每条主成分载荷绝对值最大分量为正
+        for comp_idx in range(min(2, vt_mat.shape[0])):
+            max_j = int(np.argmax(np.abs(vt_mat[comp_idx])))
+            if vt_mat[comp_idx, max_j] < 0.0:
+                vt_mat[comp_idx] *= -1.0
+                u_mat[:, comp_idx] *= -1.0
+        coords = u_mat[:, :2] * s_vals[:2]
+        total_var = float(np.sum(s_vals ** 2))
+        if total_var > 0.0:
+            evr = [float((s_vals[0] ** 2) / total_var), float((s_vals[1] ** 2) / total_var)]
+        else:
+            evr = [0.0, 0.0]
+        cum_var = float(evr[0] + evr[1])
+        f_names = (
+            [str(fn) for fn in feature_names]
+            if feature_names and len(feature_names) == n_features
+            else [f"F{j + 1}" for j in range(n_features)]
+        )
+        loadings: list[dict[str, Any]] | None = []
+        for j in range(n_features):
+            l1 = float(vt_mat[0, j])
+            l2 = float(vt_mat[1, j])
+            loadings.append({
+                "feature": f_names[j],
+                "pc1": l1,
+                "pc2": l2,
+                "norm": float(math.hypot(l1, l2)),
+            })
+    else:
+        coords = mat[:, :2].copy()
+        evr = None
+        cum_var = None
+        loadings = None
+
+    group_order: list[str] = []
+    for g in grp_clean:
+        if g not in group_order:
+            group_order.append(g)
+
+    scale = math.sqrt(float(stats.chi2.ppf(float(ci), df=2)))
+    ellipses: list[dict[str, Any]] = []
+    for g in group_order:
+        idx_g = [i for i, val in enumerate(grp_clean) if val == g]
+        pts = coords[idx_g]
+        ng = int(pts.shape[0])
+        if ng < 3:
+            continue
+        cx = float(np.mean(pts[:, 0]))
+        cy = float(np.mean(pts[:, 1]))
+        cov = np.cov(pts, rowvar=False)
+        eigvals, eigvecs = np.linalg.eigh(cov)
+        order = np.argsort(eigvals)[::-1]
+        lam1 = max(float(eigvals[order[0]]), 1e-12)
+        lam2 = max(float(eigvals[order[1]]), 1e-12)
+        major_r = float(scale * math.sqrt(lam1))
+        minor_r = float(scale * math.sqrt(lam2))
+        v1 = eigvecs[:, order[0]]
+        angle_deg = float(math.degrees(math.atan2(float(v1[1]), float(v1[0]))))
+        ellipses.append({
+            "group": g,
+            "n": ng,
+            "center": [cx, cy],
+            "width": float(2.0 * major_r),
+            "height": float(2.0 * minor_r),
+            "angle_deg": angle_deg,
+            "major_radius": major_r,
+            "minor_radius": minor_r,
+        })
+
+    return {
+        "n": int(n_samples),
+        "n_features": int(n_features),
+        "run_pca": bool(do_pca),
+        "ci_level": float(ci),
+        "coords": [[float(r[0]), float(r[1])] for r in coords.tolist()],
+        "groups": grp_clean,
+        "group_order": group_order,
+        "explained_variance_ratio": evr,
+        "cumulative_var_2d": cum_var,
+        "loadings": loadings,
+        "ellipses": ellipses,
+    }
+
+
 def format_stats_markdown(result: dict[str, Any]) -> str:
     """将 compare_multiple_groups 返回结果格式化为科研 Markdown 统计报告。"""
     lines: list[str] = []

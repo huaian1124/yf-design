@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import re
 import sys
 import tempfile
 from pathlib import Path
@@ -569,27 +570,63 @@ def _draw_scale_bar(
 
 
 def _escape_latex(text: str) -> str:
-    """将普通文本安全转义为 LaTeX 表格单元格内容。"""
+    """将普通文本安全转义为 LaTeX 表格单元格内容（杜绝裸 Unicode 数学符号与文本模式 </> 乱码）。"""
     s = str(text)
-    replacements = [
-        ("\\", r"\textbackslash{}"),
-        ("&", r"\&"),
-        ("%", r"\%"),
-        ("$", r"\$"),
-        ("#", r"\#"),
-        ("_", r"\_"),
-        ("{", r"\{"),
-        ("}", r"\}"),
-        ("~", r"\textasciitilde{}"),
-        ("^", r"\textasciicircum{}"),
+    special_map = {
+        "\\": r"\textbackslash{}",
+        "&": r"\&",
+        "%": r"\%",
+        "$": r"\$",
+        "#": r"\#",
+        "_": r"\_",
+        "{": r"\{",
+        "}": r"\}",
+        "~": r"\textasciitilde{}",
+        "^": r"\textasciicircum{}",
+    }
+    s = re.sub(r"[\\&%$#_{}~^]", lambda m: special_map[m.group(0)], s)
+
+    # 使用占位符保护已进入数学模式的片段，彻底防止嵌套 $$ 或重复转义
+    math_tokens: list[str] = []
+
+    def _hold(latex_math: str) -> str:
+        idx = len(math_tokens)
+        math_tokens.append(latex_math)
+        return f"\x00M{idx}\x00"
+
+    # 先转换 P < 0.0001 / p < 0.001 / P > 0.05 等完整统计表达式
+    s = re.sub(
+        r"\b[Pp]\s*([<>])\s*([0-9]+(?:\.[0-9]+)?)",
+        lambda m: _hold(f"$p {m.group(1)} {m.group(2)}$"),
+        s,
+    )
+
+    unicode_math = [
+        ("χ²", r"$\chi^2$"),
+        ("χ", r"$\chi$"),
+        ("²", r"$^2$"),
         ("κ", r"$\kappa$"),
         ("Δ", r"$\Delta$"),
         ("≥", r"$\ge$"),
         ("≤", r"$\le$"),
-        ("–", "--"),
+        ("±", r"$\pm$"),
+        ("×", r"$\times$"),
+        ("\u2212", r"$-$"),
     ]
-    for old, new in replacements:
-        s = s.replace(old, new)
+    for sym, repl in unicode_math:
+        if sym in s:
+            s = s.replace(sym, _hold(repl))
+
+    # 任何剩余文本模式中的 < / > 均转入数学模式，防止 OT1 编码渲染为 ¡ / ¿
+    if "<" in s:
+        s = s.replace("<", _hold("$<$"))
+    if ">" in s:
+        s = s.replace(">", _hold("$>$"))
+
+    s = s.replace("–", "--")
+
+    for idx, tok in enumerate(math_tokens):
+        s = s.replace(f"\x00M{idx}\x00", tok)
     return s
 
 
@@ -763,6 +800,60 @@ def export_stats_summary_table(
                     c_method = str(c.get("method") or st.get("method_used"))
                     p_s = _format_p_text(c.get("p_adj", c.get("p_raw")), str(c.get("stars") or ""))
                     _add_row(panel_tag, f"{ga} vs {gb}", c_method, f"{es_n} = {es_v:.3f}", p_s)
+                continue
+
+            # 7) Kaplan-Meier 生存分析与 Log-Rank 检验
+            if isinstance(st.get("logrank"), dict) and isinstance(st.get("groups"), list):
+                lr = st["logrank"]
+                chi2_v = float(lr.get("chi2", 0.0))
+                df_v = int(lr.get("df", max(1, len(st["groups"]) - 1)))
+                med_parts: list[str] = []
+                for g in st["groups"]:
+                    g_nm = str(g.get("label") or g.get("name") or "Group")
+                    med = g.get("median_survival")
+                    med_parts.append(f"{g_nm}: {float(med):.1f}" if med is not None else f"{g_nm}: NR")
+                est_s = f"χ² = {chi2_v:.2f} (df={df_v}); Median: {', '.join(med_parts)}"
+                _add_row(
+                    panel_tag,
+                    f"生存曲线组间比较 (k={len(st['groups'])})",
+                    "Kaplan-Meier / Mantel-Haenszel Log-Rank",
+                    est_s,
+                    _format_p_text(lr.get("p_value"), str(lr.get("stars") or "")),
+                )
+                continue
+
+            # 8) Bland-Altman 一致性检验
+            if "bias" in st and "loa_upper" in st and "loa_lower" in st:
+                bias_v = float(st["bias"])
+                lo_v = float(st["loa_lower"])
+                hi_v = float(st["loa_upper"])
+                n_ba = int(st.get("n", 0))
+                pct_in = float(st.get("within_loa_pct", 0.0))
+                est_s = f"Bias = {bias_v:+.3f}; 95% LoA [{lo_v:+.3f}, {hi_v:+.3f}]; Within = {pct_in:.1f}%"
+                pb_p = st.get("prop_bias_p")
+                p_s = f"Prop. bias {_format_p_text(pb_p)}" if pb_p is not None else "—"
+                _add_row(panel_tag, f"方法学一致性分析 (n={n_ba})", "Bland-Altman 95% LoA", est_s, p_s)
+                continue
+
+            # 9) PCA / 降维置信椭圆
+            if isinstance(st.get("ellipses"), list) and "explained_variance_ratio" in st:
+                evr = st.get("explained_variance_ratio")
+                n_grp = len(st["ellipses"])
+                if isinstance(evr, (list, tuple)) and len(evr) >= 2:
+                    pc1_p = float(evr[0]) * 100.0
+                    pc2_p = float(evr[1]) * 100.0
+                    est_s = f"PC1 = {pc1_p:.1f}%, PC2 = {pc2_p:.1f}% (累计 {pc1_p + pc2_p:.1f}%)"
+                else:
+                    est_s = f"{n_grp} 个分组 95% 置信椭圆"
+                _add_row(panel_tag, f"主成分降维分布 (k={n_grp})", "PCA / 95% χ² 置信椭圆", est_s, "—")
+                continue
+
+            # 10) 多阶桑基 / 冲积流向图
+            if "n_stages" in st and "total_flow" in st:
+                n_st = int(st["n_stages"])
+                n_fl = int(st.get("n_flows", 0))
+                tot_f = float(st["total_flow"])
+                _add_row(panel_tag, f"多阶路径流量汇总 ({n_st} 阶)", "Sankey / 冲积流向分析", f"总流量 = {tot_f:g} ({n_fl} 条路径)", "—")
 
     # 组装 Markdown 表格
     md_lines = [
@@ -780,12 +871,13 @@ def export_stats_summary_table(
         md_lines.append(f"| {' | '.join(vals)} |")
     md_text = "\n".join(md_lines) + "\n"
 
-    # 组装 LaTeX booktabs 三线表
+    # 组装 LaTeX booktabs + tabularx 三线表（自动折行防止 Overfull \hbox 超宽）
     tex_lines = [
+        r"% 依赖宏包：\usepackage{booktabs,tabularx}",
         r"\begin{table}[htbp]",
         r"\centering",
         rf"\caption{{{_escape_latex(caption)}}}",
-        r"\begin{tabular}{lllll}",
+        r"\begin{tabularx}{\textwidth}{l l l X l}",
         r"\toprule",
         " & ".join(_escape_latex(c) for c in columns) + r" \\",
         r"\midrule",
@@ -801,7 +893,7 @@ def export_stats_summary_table(
         tex_lines.append(" & ".join(vals) + r" \\")
     tex_lines.extend([
         r"\bottomrule",
-        r"\end{tabular}",
+        r"\end{tabularx}",
         r"\end{table}",
     ])
     tex_text = "\n".join(tex_lines) + "\n"
