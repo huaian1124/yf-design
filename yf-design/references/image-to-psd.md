@@ -1,4 +1,4 @@
-# 位图转分层 PSD
+# 位图转分层 PSD（v5.2.0）
 
 原图、背景、蒙版和方案与导出结果分开存放。批量导出前核对同名文件，核验图另选独立目录。
 
@@ -14,12 +14,12 @@
 
 ## 直接转换
 
-在实际转换时使用的 Python 环境安装依赖。核心 PSD 读写使用 `psd-tools`。对透明原图、纯色方案和已有蒙版可按所选路线只装所需库。自动抠图用 [rembg](https://github.com/danielgatis/rembg) 与 [BiRefNet Lite](https://huggingface.co/ZhengPeng7/BiRefNet_lite)，修补复杂背景再用 [OpenCV](https://docs.opencv.org/4.x/df/d3d/tutorial_py_inpainting.html)。
+在实际转换时使用的 Python 环境安装依赖。核心 PSD 读写使用 `psd-tools`。对透明原图、纯色方案和已有蒙版可按所选路线只装所需库。自动抠图支持三档引擎（`--engine auto|rembg|grabcut`）：已装 [rembg](https://github.com/danielgatis/rembg) 时优先用 BiRefNet Lite 深度学习抠图；**无 `rembg` 时 `--engine auto` 或 `--engine grabcut` 自动启用纯 OpenCV `GrabCut + 边缘保持导向滤波（Guided Filter）` 离线前景分离**（适合纯色/清晰背景的静物、产品、人像与徽标，并可用 `--fg-rect x,y,w,h` 指定前景框；复杂发丝或半透明玻璃材质仍建议安装 `rembg` 或提供人工 `--mask`），修补背景使用 [OpenCV](https://docs.opencv.org/4.x/df/d3d/tutorial_py_inpainting.html)。
 
 ```sh
-python -m pip install "psd-tools>=1.27,<2"
-python -m pip install "rembg[cpu]" opencv-python-headless
-python -X utf8 "<技能目录>/scripts/image_to_psd.py" "产品照.jpg" --out "产品分层.psd" --review-dir "边缘核验"
+python -m pip install "psd-tools>=1.27,<2" opencv-python-headless
+# 可选深度学习模型：python -m pip install "rembg[cpu]"
+python -X utf8 "<技能目录>/scripts/image_to_psd.py" "产品照.jpg" --out "产品分层.psd" --engine auto --editable-masks --review-dir "边缘核验" --json
 ```
 
 建议用 Python 3.11 或更新版本安装本地模型的依赖。首次自动抠图下载约 224 MB 模型，随后可复用缓存。模型在本机处理图片。需要限制缓存位置时，可在当前终端设置 `U2NET_HOME` 到项目内的模型缓存目录。透明源图、人工蒙版和矩形分层可跳过模型。背景已知为纯色时，分层方案可直接指定颜色。以上位图流程无需 Chromium。

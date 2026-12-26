@@ -1,4 +1,9 @@
-# 构建、参考图套色、离线调参、学术展板与图形摘要导出（v4.5.0）
+# 构建、参考图套色、离线调参、社媒多页卡片、学术展板与图形摘要导出（v5.2.0）
+
+## 商业社媒多页视觉卡片与长信息图（`scripts/social_cards.py` / `yf_design.py cards`）
+
+- **4 画幅 × 4 艺术母版 × 5 页型**：支持 `xiaohongshu`（`1080×1440` 3:4）、`instagram`（`1080×1350` 4:5）、`square`（`1080×1080` 1:1）与 `long-infographic`（`1080×auto` 公众号/知乎垂直长图），覆盖 `editorial-magazine`、`swiss-grid`、`data-infographic`（内嵌矢量 SVG 趋势折线/对比条形图）与 `product-showcase` 4 套编辑级母版，混排 `cover`/`points`/`data`/`compare`/`cta`（含矢量 QR 码）。
+- **单次 Chromium 批量直出与溢出自愈**：自动监测每页 DOM 溢出并多档自适应收敛字号，一次性产出高清 PNG、合订多页 PDF、总览网格拼图 `overview-grid.png`、`cards_manifest.json` 及可选 `--psd` 分层 PSD；支持 `--reference-image` 参考图抽色套用。
 
 ## 5 模板工厂、参考图一键套色与离线调参闭环
 
@@ -32,6 +37,10 @@ python -X utf8 "<技能目录>/scripts/aesthetic_audit.py" "dist" --compact
 python -X utf8 "<技能目录>/scripts/academic_poster.py" poster poster_spec.json --preset neurips --out dist/neurips_poster --visual-audit
 python -X utf8 "<技能目录>/scripts/academic_poster.py" poster --from-md manuscript.md --preset a0-portrait --out dist/a0_poster
 python -X utf8 "<技能目录>/scripts/academic_poster.py" ga ga_spec.json --preset elsevier --out dist/ga_elsevier --visual-audit
+
+# 4. 商业社媒多页视觉卡片套组（小红书/IG/方卡/公众号长信息图 + PNG/PDF/分层 PSD）
+python -X utf8 "<技能目录>/scripts/social_cards.py" init deck_spec.json --format xiaohongshu --style editorial-magazine
+python -X utf8 "<技能目录>/scripts/social_cards.py" build deck_spec.json --out-dir dist/xhs --palette warm-editorial --psd --json
 ```
 
 尺寸别名：`2k-portrait`（`1620x2160`）、`2k-square`（`2048x2048`）、`2k-landscape`（`2560x1440`）、`a4`（`210x297mm`）、`a3`（`297x420mm`）。多尺寸 `--sizes` 复用单次 Chromium 进程；PNG/JPG/PSD 用像素，PDF 可用毫米。

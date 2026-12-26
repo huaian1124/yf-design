@@ -3,18 +3,21 @@ from __future__ import annotations
 import argparse
 from dataclasses import dataclass
 from functools import lru_cache
+import importlib.util
 from io import BytesIO
 import json
 import os
 from pathlib import Path
 import re
 import sys
+from typing import Any
 
 import numpy as np
 from PIL import Image, ImageChops, ImageCms, ImageOps
 from psd_tools import PSDImage
 from psd_tools.api.layers import PixelLayer
 
+from _common import configure_utf8_stdio
 from poster import write_artifact
 from psd_export import add_pixel_layer, encode_psd
 
@@ -22,6 +25,8 @@ Color = tuple[int, int, int]
 Box = tuple[int, int, int, int]
 GRAY_16_MODES = {"I", "I;16", "I;16B", "I;16L", "I;16N"}
 RESERVED_NAMES = {"原图备份", "背景", "背景（修补）", "其余素材"}
+GRABCUT_NOTE = "离线 GrabCut + Guided Filter 适合清晰背景主体，复杂发丝/半透明材质建议安装 rembg 或提供 --mask"
+VALID_ENGINES = ("auto", "rembg", "grabcut")
 
 
 @dataclass
@@ -160,6 +165,200 @@ def keyed_mask(patch: Image.Image, background: Color, inks: tuple[Color, ...]) -
     return Image.fromarray(coverage)
 
 
+def _guided_filter_gray(
+    guide: np.ndarray,
+    src: np.ndarray,
+    radius: int = 5,
+    eps: float = 1e-3,
+) -> np.ndarray:
+    """标准 He et al. 边缘保持导向滤波（纯 OpenCV boxFilter，零 ximgproc 依赖）。"""
+    import cv2
+
+    guide_f = np.asarray(guide, dtype=np.float32)
+    src_f = np.asarray(src, dtype=np.float32)
+    r = max(1, int(radius))
+    ksize = (2 * r + 1, 2 * r + 1)
+    mean_i = cv2.boxFilter(guide_f, cv2.CV_32F, ksize, borderType=cv2.BORDER_REFLECT)
+    mean_p = cv2.boxFilter(src_f, cv2.CV_32F, ksize, borderType=cv2.BORDER_REFLECT)
+    mean_ip = cv2.boxFilter(guide_f * src_f, cv2.CV_32F, ksize, borderType=cv2.BORDER_REFLECT)
+    cov_ip = mean_ip - mean_i * mean_p
+    mean_ii = cv2.boxFilter(guide_f * guide_f, cv2.CV_32F, ksize, borderType=cv2.BORDER_REFLECT)
+    var_i = np.maximum(mean_ii - mean_i * mean_i, 0.0)
+    a = cov_ip / (var_i + float(eps))
+    b = mean_p - a * mean_i
+    mean_a = cv2.boxFilter(a, cv2.CV_32F, ksize, borderType=cv2.BORDER_REFLECT)
+    mean_b = cv2.boxFilter(b, cv2.CV_32F, ksize, borderType=cv2.BORDER_REFLECT)
+    return np.clip(mean_a * guide_f + mean_b, 0.0, 1.0).astype(np.float32)
+
+
+def grabcut_subject_mask(
+    image: Image.Image,
+    *,
+    fg_rect: tuple[int, int, int, int] | None = None,
+    feather_radius: int = 4,
+) -> Image.Image:
+    """离线本地智能主体抠图：Lab 边框背景显著性初始化 + GrabCut + 碎块清理 + 封闭空洞填充 + 边缘导向滤波软边。"""
+    import cv2
+
+    rgb = np.asarray(image.convert("RGB"), dtype=np.uint8)
+    h, w = rgb.shape[:2]
+    if h < 4 or w < 4:
+        raise ValueError("离线 GrabCut 需要至少 4×4 像素的源图。")
+
+    bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+    lab = cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB).astype(np.float32)
+
+    by = min(max(2, int(round(h * 0.05))), max(1, h // 4))
+    bx = min(max(2, int(round(w * 0.05))), max(1, w // 4))
+    border_parts = [
+        lab[:by, :].reshape(-1, 3),
+        lab[h - by :, :].reshape(-1, 3),
+        lab[by : h - by, :bx].reshape(-1, 3),
+        lab[by : h - by, w - bx :].reshape(-1, 3),
+    ]
+    border_pixels = np.concatenate([p for p in border_parts if p.size > 0], axis=0)
+    bg_median = np.median(border_pixels, axis=0)
+    dist = np.linalg.norm(lab - bg_median[None, None, :], axis=-1)
+    border_dists = np.linalg.norm(border_pixels - bg_median[None, :], axis=-1)
+    noise_floor = max(8.0, float(np.percentile(border_dists, 95)) * 1.35)
+
+    gc_mask = np.full((h, w), cv2.GC_PR_BGD, dtype=np.uint8)
+    bgd_model = np.zeros((1, 65), np.float64)
+    fgd_model = np.zeros((1, 65), np.float64)
+
+    def _run_rect_fallback() -> np.ndarray:
+        rect_mask = np.zeros((h, w), dtype=np.uint8)
+        rx0 = max(1, int(round(w * 0.1)))
+        ry0 = max(1, int(round(h * 0.1)))
+        rw0 = max(1, min(w - rx0 - 1, int(round(w * 0.8))))
+        rh0 = max(1, min(h - ry0 - 1, int(round(h * 0.8))))
+        cv2.grabCut(
+            bgr,
+            rect_mask,
+            (rx0, ry0, rw0, rh0),
+            np.zeros((1, 65), np.float64),
+            np.zeros((1, 65), np.float64),
+            5,
+            cv2.GC_INIT_WITH_RECT,
+        )
+        return rect_mask
+
+    if fg_rect is not None:
+        rx, ry, rw, rh = (int(v) for v in fg_rect)
+        if rw <= 0 or rh <= 0:
+            raise ValueError("fg_rect 的宽高须为正整数 (x, y, w, h)。")
+        x0 = max(0, min(w - 1, rx))
+        y0 = max(0, min(h - 1, ry))
+        x1 = max(x0 + 1, min(w, rx + rw))
+        y1 = max(y0 + 1, min(h, ry + rh))
+        gc_mask[:, :] = cv2.GC_BGD
+        roi_dist = dist[y0:y1, x0:x1]
+        roi_pr_thr = max(noise_floor, float(np.percentile(roi_dist, 45)))
+        roi_fg_thr = max(noise_floor + 10.0, float(np.percentile(roi_dist, 78)))
+        roi_mask = np.full((y1 - y0, x1 - x0), cv2.GC_PR_BGD, dtype=np.uint8)
+        roi_mask[roi_dist >= roi_pr_thr] = cv2.GC_PR_FGD
+        sure_fg = (roi_dist >= roi_fg_thr).astype(np.uint8)
+        if sure_fg.any():
+            sure_fg = cv2.erode(sure_fg, np.ones((3, 3), np.uint8), iterations=1)
+            roi_mask[sure_fg > 0] = cv2.GC_FGD
+        if not np.any((roi_mask == cv2.GC_FGD) | (roi_mask == cv2.GC_PR_FGD)):
+            roi_mask[:, :] = cv2.GC_PR_FGD
+        gc_mask[y0:y1, x0:x1] = roi_mask
+        has_bg = bool(np.any((gc_mask == cv2.GC_BGD) | (gc_mask == cv2.GC_PR_BGD)))
+        if has_bg:
+            cv2.grabCut(bgr, gc_mask, None, bgd_model, fgd_model, 5, cv2.GC_INIT_WITH_MASK)
+        else:
+            cv2.grabCut(bgr, gc_mask, (x0, y0, x1 - x0, y1 - y0), bgd_model, fgd_model, 5, cv2.GC_INIT_WITH_RECT)
+    else:
+        ob_y = min(max(3, int(round(h * 0.03))), max(1, h // 6))
+        ob_x = min(max(3, int(round(w * 0.03))), max(1, w // 6))
+        gc_mask[:ob_y, :] = cv2.GC_BGD
+        gc_mask[h - ob_y :, :] = cv2.GC_BGD
+        gc_mask[:, :ob_x] = cv2.GC_BGD
+        gc_mask[:, w - ob_x :] = cv2.GC_BGD
+
+        interior = np.zeros((h, w), dtype=bool)
+        interior[ob_y : h - ob_y, ob_x : w - ob_x] = True
+        inner_dist = dist[interior]
+        salient = inner_dist[inner_dist > noise_floor]
+        if salient.size >= 4:
+            pr_fg_thr = max(noise_floor + 2.0, float(np.percentile(salient, 20)))
+            fg_thr = max(noise_floor + 10.0, float(np.percentile(salient, 62)))
+            pr_fg_mask = interior & (dist >= pr_fg_thr)
+            gc_mask[pr_fg_mask] = cv2.GC_PR_FGD
+            sure_fg = (interior & (dist >= fg_thr)).astype(np.uint8)
+            if sure_fg.sum() >= 9:
+                eroded_fg = cv2.erode(sure_fg, np.ones((3, 3), np.uint8), iterations=1)
+                if eroded_fg.any():
+                    gc_mask[eroded_fg > 0] = cv2.GC_FGD
+                else:
+                    gc_mask[sure_fg > 0] = cv2.GC_FGD
+            if np.any((gc_mask == cv2.GC_FGD) | (gc_mask == cv2.GC_PR_FGD)):
+                cv2.grabCut(bgr, gc_mask, None, bgd_model, fgd_model, 5, cv2.GC_INIT_WITH_MASK)
+            else:
+                gc_mask = _run_rect_fallback()
+        else:
+            gc_mask = _run_rect_fallback()
+
+    fg_bin = np.where((gc_mask == cv2.GC_FGD) | (gc_mask == cv2.GC_PR_FGD), 255, 0).astype(np.uint8)
+    if fg_bin.max() == 0 and fg_rect is None:
+        gc_mask = _run_rect_fallback()
+        fg_bin = np.where((gc_mask == cv2.GC_FGD) | (gc_mask == cv2.GC_PR_FGD), 255, 0).astype(np.uint8)
+
+    # 轻度开闭形态学清理细碎噪点，并移除占总前景面积 < 1.5% 的孤立碎块
+    small_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+    fg_bin = cv2.morphologyEx(fg_bin, cv2.MORPH_OPEN, small_kernel, iterations=1)
+    fg_bin = cv2.morphologyEx(fg_bin, cv2.MORPH_CLOSE, small_kernel, iterations=1)
+    total_fg = int((fg_bin > 0).sum())
+    if total_fg > 0:
+        num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(fg_bin, connectivity=8)
+        min_area = max(1.0, total_fg * 0.015)
+        cleaned = np.zeros_like(fg_bin)
+        for label_id in range(1, num_labels):
+            if stats[label_id, cv2.CC_STAT_AREA] >= min_area:
+                cleaned[labels == label_id] = 255
+        if cleaned.max() > 0:
+            fg_bin = cleaned
+
+    # 外边界泛洪填充求反（Border Flood-Fill Hole Closing）：
+    # 凡未与画布外边界连通的封闭内部空洞（如瓶身浅色纸标、按钮或高光区）全部填实为前景
+    inv = np.full((h + 2, w + 2), 255, dtype=np.uint8)
+    inv[1:-1, 1:-1] = np.where(fg_bin == 0, 255, 0).astype(np.uint8)
+    ff_mask = np.zeros((h + 4, w + 4), dtype=np.uint8)
+    cv2.floodFill(inv, ff_mask, (0, 0), 128)
+    fg_bin = np.where(inv[1:-1, 1:-1] == 128, 0, 255).astype(np.uint8)
+
+    # 仅在边缘轮廓窄带做边缘保持导向滤波软边羽化，主体核心严格 255、纯背景严格 0
+    fr = max(1, int(feather_radius))
+    band_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * fr + 1, 2 * fr + 1))
+    dilated = cv2.dilate(fg_bin, band_kernel, iterations=1)
+    eroded = cv2.erode(fg_bin, band_kernel, iterations=1)
+    edge_band = (dilated > 0) & (eroded == 0)
+
+    guide_gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY).astype(np.float32) / 255.0
+    src_mask = fg_bin.astype(np.float32) / 255.0
+    guided = _guided_filter_gray(guide_gray, src_mask, radius=max(2, fr), eps=1e-3)
+
+    alpha = np.zeros((h, w), dtype=np.uint8)
+    alpha[eroded > 0] = 255
+    alpha[edge_band] = np.clip(np.rint(guided[edge_band] * 255.0), 0, 255).astype(np.uint8)
+    # 裁剪极微弱外围 Alpha 残留噪声，同时钳位近不透明边缘
+    alpha[alpha <= 3] = 0
+    alpha[alpha >= 252] = 255
+
+    mask = Image.fromarray(alpha, mode="L")
+    low, high = mask.getextrema()
+    if mask.size != image.size or low >= 235 or high < 32:
+        raise ValueError("离线 GrabCut 未得到明确主体边界，请用 --fg-rect 框选主体，或使用 --mask / --plan 分层。")
+    return mask
+
+
+def _rembg_available() -> bool:
+    if "rembg" in sys.modules:
+        return sys.modules["rembg"] is not None
+    return importlib.util.find_spec("rembg") is not None
+
+
 @lru_cache(maxsize=1)
 def model_session(_cache_path):
     from rembg import new_session
@@ -168,7 +367,19 @@ def model_session(_cache_path):
     return new_session("birefnet-general-lite", providers=["CPUExecutionProvider"])
 
 
-def subject_mask(image: Image.Image) -> Image.Image:
+def subject_mask(
+    image: Image.Image,
+    *,
+    engine: str = "auto",
+    fg_rect: tuple[int, int, int, int] | None = None,
+) -> Image.Image:
+    choice = str(engine or "auto").strip().lower()
+    if choice not in VALID_ENGINES:
+        raise ValueError(f"未知抠图引擎：{engine!r}，可选：{', '.join(VALID_ENGINES)}。")
+    if choice == "grabcut":
+        return grabcut_subject_mask(image, fg_rect=fg_rect)
+    if choice == "auto" and not _rembg_available():
+        return grabcut_subject_mask(image, fg_rect=fg_rect)
     try:
         from rembg import remove
     except ImportError as exc:
@@ -225,6 +436,45 @@ def fill_region(remainder: Image.Image, spec: LayerSpec, mask: Image.Image) -> n
     selection[crop] = np.where(np.asarray(mask) >= 8, 255, 0)
     if selection.all():
         raise ValueError("遮罩覆盖整个可见画面，修补背景需要留出画外区域或指定背景色。")
+
+    sel_mask = selection > 0
+    sel_area = int(sel_mask.sum())
+    if sel_area >= 1600:
+        # 对大面积平滑渐变/棚拍背景，用外环带采样拟合二维二次光照曲面，彻底消除 TELEA 中轴过冲白斑与 X 折痕
+        k_outer = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (41, 41))
+        k_inner = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
+        ring_mask = (cv2.dilate(selection, k_outer) > 0) & (cv2.dilate(selection, k_inner) == 0)
+        if int(ring_mask.sum()) < 60:
+            ring_mask = ~sel_mask
+        ring_pixels = rgb[ring_mask].astype(np.float32)
+        if ring_pixels.shape[0] >= 60 and float(ring_pixels.std(axis=0).mean()) < 28.0:
+            hh, ww = rgb.shape[:2]
+            ry, rx = np.nonzero(ring_mask)
+            # 对极大环带等步长下采样至 ~4000 点，保持亚毫秒级求解
+            step_n = max(1, ry.size // 4000)
+            sy = (ry[::step_n].astype(np.float64) - hh * 0.5) / max(hh * 0.5, 1.0)
+            sx = (rx[::step_n].astype(np.float64) - ww * 0.5) / max(ww * 0.5, 1.0)
+            design = np.column_stack([np.ones_like(sx), sx, sy, sx * sx, sx * sy, sy * sy])
+            target = rgb[ry[::step_n], rx[::step_n]].astype(np.float64)
+            coeffs, *_ = np.linalg.lstsq(design, target, rcond=None)
+
+            fy, fx = np.nonzero(sel_mask)
+            fn_y = (fy.astype(np.float64) - hh * 0.5) / max(hh * 0.5, 1.0)
+            fn_x = (fx.astype(np.float64) - ww * 0.5) / max(ww * 0.5, 1.0)
+            f_design = np.column_stack([np.ones_like(fn_x), fn_x, fn_y, fn_x * fn_x, fn_x * fn_y, fn_y * fn_y])
+            pred = f_design @ coeffs
+
+            lo_bound = np.percentile(ring_pixels, 1, axis=0) - 2.0
+            hi_bound = np.percentile(ring_pixels, 99, axis=0) + 2.0
+            pred = np.clip(pred, np.maximum(0.0, lo_bound), np.minimum(255.0, hi_bound))
+
+            filled = rgb.astype(np.float32).copy()
+            filled[fy, fx] = pred.astype(np.float32)
+            # 沿掩码外缘做 4px 平滑羽化过渡，消除任何接缝感
+            soft = cv2.GaussianBlur(selection.astype(np.float32) / 255.0, (9, 9), 0)[..., None]
+            blended = np.where(sel_mask[..., None], filled, filled * soft + rgb.astype(np.float32) * (1.0 - soft))
+            return np.clip(np.rint(blended), 0, 255).astype(np.uint8)[crop]
+
     return cv2.inpaint(rgb, selection, 3, cv2.INPAINT_TELEA)[crop]
 
 
@@ -284,8 +534,34 @@ def save_preview(directory: Path, name: str, index: int, pixels: Image.Image) ->
         write_artifact(path, output.getvalue())
 
 
-def convert_image(source: Path, *, plan: Path | None = None, mask_path: Path | None = None,
-                  review_dir: Path | None = None, editable_masks: bool = False) -> bytes:
+def parse_fg_rect(raw: str) -> tuple[int, int, int, int]:
+    parts = [p.strip() for p in str(raw).split(",")]
+    if len(parts) != 4:
+        raise argparse.ArgumentTypeError("--fg-rect 须为四个整数 x,y,w,h，例如 40,30,320,420。")
+    try:
+        x, y, w, h = (int(p) for p in parts)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("--fg-rect 须为四个整数 x,y,w,h。") from exc
+    if w <= 0 or h <= 0:
+        raise argparse.ArgumentTypeError("--fg-rect 的宽度和高度须为正整数。")
+    return (x, y, w, h)
+
+
+def convert_image(
+    source: Path,
+    *,
+    plan: Path | None = None,
+    mask_path: Path | None = None,
+    review_dir: Path | None = None,
+    editable_masks: bool = False,
+    engine: str = "auto",
+    fg_rect: tuple[int, int, int, int] | None = None,
+    metadata: dict[str, Any] | None = None,
+    quiet: bool = False,
+) -> bytes:
+    choice = str(engine or "auto").strip().lower()
+    if choice not in VALID_ENGINES:
+        raise ValueError(f"未知抠图引擎：{engine!r}，可选：{', '.join(VALID_ENGINES)}。")
     if editable_masks and not hasattr(PixelLayer, "create_mask"):
         raise ValueError('可编辑蒙版需要新版 psd-tools，请安装 "psd-tools>=1.27,<2"。')
     original = load_image(source)
@@ -300,6 +576,7 @@ def convert_image(source: Path, *, plan: Path | None = None, mask_path: Path | N
     remainder = original.copy()
     layers = []
     repaired = False
+    actual_engine = "alpha" if transparent else ("plan" if plan else ("mask" if mask_path else choice))
     for spec in reversed(specs):
         patch = remainder.crop(spec.box)
         if spec.mask:
@@ -309,7 +586,11 @@ def convert_image(source: Path, *, plan: Path | None = None, mask_path: Path | N
         elif plan or transparent:
             mask = Image.new("L", patch.size, 255)
         else:
-            mask = subject_mask(original)
+            if choice == "auto":
+                actual_engine = "rembg" if _rembg_available() else "grabcut"
+            else:
+                actual_engine = choice
+            mask = subject_mask(original, engine=actual_engine, fg_rect=fg_rect)
         if not mask.getbbox():
             raise ValueError(f"{spec.name} 的遮罩没有选中像素。")
         if transparent:
@@ -335,8 +616,10 @@ def convert_image(source: Path, *, plan: Path | None = None, mask_path: Path | N
         if editable_masks:
             layer.create_mask(pixels.getchannel("A"))
             mask_names.add(spec.name)
+    layer_names = [layer.name for layer in psd]
     output = encode_psd(psd, transparent_preview=original if transparent else None)
-    verify_psd(output, original, [layer.name for layer in psd], mask_names)
+    verify_psd(output, original, layer_names, mask_names)
+    review_files: list[str] = []
     if review_dir:
         assets = {p.resolve() for spec in specs for p in (spec.mask, spec.background_image) if p}
         if any(path.resolve() in assets for index in range(1, len(specs) + 1)
@@ -344,8 +627,23 @@ def convert_image(source: Path, *, plan: Path | None = None, mask_path: Path | N
             raise ValueError("核验图会覆盖蒙版或背景素材，请另选核验目录。")
         review_dir.mkdir(parents=True, exist_ok=True)
         for index, (spec, pixels) in enumerate(reversed(layers), 1):
-            print(f"{index:02d}  {spec.name}")
+            if not quiet:
+                print(f"{index:02d}  {spec.name}")
             save_preview(review_dir, source.stem, index, pixels)
+            for p in preview_paths(review_dir, source.stem, index):
+                if p.exists():
+                    review_files.append(str(p.resolve()))
+    if metadata is not None:
+        metadata.update({
+            "source": str(source.resolve()),
+            "engine": actual_engine,
+            "layers": layer_names,
+            "size": [original.width, original.height],
+            "editable_masks": bool(editable_masks),
+            "review_paths": review_files,
+        })
+        if actual_engine == "grabcut":
+            metadata["note"] = GRABCUT_NOTE
     return output
 
 
@@ -360,7 +658,15 @@ def main() -> None:
     masks.add_argument("--plan", type=Path, help="指定语义图层的 UTF-8 JSON 文件")
     parser.add_argument("--review-dir", type=Path, help="保存每个抠图的透明 PNG 和棋盘底预览")
     parser.add_argument("--editable-masks", action="store_true", help="将前景透明度写为独立的 Photoshop 像素蒙版")
+    parser.add_argument("--engine", choices=VALID_ENGINES, default="auto",
+                        help="主体抠图引擎：auto（优先 rembg，缺失时降级 grabcut）、rembg 或 grabcut")
+    parser.add_argument("--fg-rect", type=parse_fg_rect, default=None,
+                        help="可选：GrabCut 前景框选区域 x,y,w,h")
+    parser.add_argument("--json", dest="as_json", action="store_true",
+                        help="以 JSON 输出导出路径、实际引擎、图层列表、画布尺寸与核验图路径")
     args = parser.parse_args()
+    if args.as_json:
+        configure_utf8_stdio()
     batch = len(args.sources) > 1
     if batch and (args.out or args.plan or args.mask):
         parser.error("--out、--plan 和 --mask 适用于单个源文件。")
@@ -375,14 +681,39 @@ def main() -> None:
     if args.review_dir and batch and any(path.resolve() in source_paths for source in args.sources
                                          for path in preview_paths(args.review_dir, source.stem, 1)):
         parser.error("核验图会覆盖批次原图，请另选核验目录。")
+    records: list[dict[str, Any]] = []
     for source, output in jobs:
         if output.suffix.lower() != ".psd":
             parser.error("输出文件名需要以 .psd 结尾。")
-        data = convert_image(source, plan=args.plan, mask_path=args.mask, review_dir=args.review_dir,
-                             editable_masks=args.editable_masks)
+        meta: dict[str, Any] = {}
+        data = convert_image(
+            source,
+            plan=args.plan,
+            mask_path=args.mask,
+            review_dir=args.review_dir,
+            editable_masks=args.editable_masks,
+            engine=args.engine,
+            fg_rect=args.fg_rect,
+            metadata=meta,
+            quiet=args.as_json,
+        )
         output.parent.mkdir(parents=True, exist_ok=True)
         write_artifact(output, data)
-        print(output.resolve())
+        meta["psd"] = str(output.resolve())
+        records.append(meta)
+        if not args.as_json:
+            print(output.resolve())
+    if args.as_json:
+        payload: dict[str, Any] = {
+            "ok": True,
+            "outputs": records,
+        }
+        if len(records) == 1:
+            payload.update(records[0])
+        elif any(r.get("engine") == "grabcut" for r in records):
+            payload["engine"] = "grabcut"
+            payload["note"] = GRABCUT_NOTE
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
 
 
 if __name__ == "__main__":
