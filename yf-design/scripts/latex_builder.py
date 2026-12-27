@@ -29,8 +29,26 @@ from thesis_presets import (
     strip_chapter_prefix,
 )
 
-TEMPLATES = ("cn-article", *THESIS_TEMPLATE_NAMES, "ieee", "acm", "arxiv")
+TEMPLATES = ("cn-article", *THESIS_TEMPLATE_NAMES, "ieee", "acm", "arxiv", "springer-nature", "elsevier", "neurips")
 CJK_RE = re.compile(r"[\u4e00-\u9fff]")
+
+
+def _smart_short_title(raw_title: str, max_len: int = 44) -> str:
+    """按词界智能截断运行页眉短标题，英文绝不腰斩单词，中文按字符安全截断。"""
+    s = re.sub(r"\s+", " ", str(raw_title or "")).strip()
+    if len(s) <= max_len:
+        return s
+    if CJK_RE.search(s):
+        cut = s[: max(1, max_len - 1)].rstrip()
+        return cut + "…"
+    budget = max(8, max_len - 3)
+    head = s[: budget + 1]
+    sp = head.rfind(" ")
+    if sp >= max(6, budget // 2):
+        cut = head[:sp].rstrip(" ,;:-–—")
+    else:
+        cut = s[:budget].rstrip(" ,;:-–—")
+    return cut + "..."
 
 _LISTINGS_LANG_MAP: dict[str, str] = {
     "python": "Python", "py": "Python", "python3": "Python",
@@ -406,7 +424,7 @@ def generate_latex_project(
 
     raw_title = str(spec.get("title", "未命名论文"))
     title = _esc_tex(raw_title)
-    short_title = _esc_tex(raw_title[:32])
+    short_title = _esc_tex(raw_title[:32]) if is_thesis else _esc_tex(_smart_short_title(raw_title, max_len=44))
     subtitle = _esc_tex(spec.get("subtitle", "")) if spec.get("subtitle") else ""
     authors_raw = spec.get("authors", [])
     authors_list = authors_raw if isinstance(authors_raw, list) else [str(authors_raw)]
@@ -431,7 +449,7 @@ def generate_latex_project(
 """
     elif is_thesis and thesis_meta is not None:
         m = thesis_meta["margins_cm"]
-        running_hdr = _esc_tex(thesis_meta["running_header"] or raw_title[:32])
+        running_hdr = _esc_tex(thesis_meta["running_header"]) if thesis_meta["running_header"] else short_title
         hdr_pos = "C" if thesis_meta["formal_thesis_mode"] else "R"
         ctex_cfg = ""
         if thesis_meta["formal_thesis_mode"]:
@@ -501,6 +519,82 @@ def generate_latex_project(
             + "\\input{yf-colors.tex}\n"
             + "\\hypersetup{colorlinks=true,linkcolor=yfAccent,citecolor=yfAccentDark,urlcolor=yfAccent}\n"
             + "\\captionsetup{font=footnotesize,labelfont=bf}\n"
+        )
+    elif tpl == "springer-nature":
+        sn_journal = _esc_tex(spec.get("journal") or "Springer Nature")
+        preamble = (
+            "\\documentclass[10pt,a4paper]{article}\n"
+            + cjk_pkg
+            + "\\usepackage[top=2.4cm,bottom=2.4cm,left=2.4cm,right=2.4cm,headheight=14pt]{geometry}\n"
+            + "\\usepackage{amsmath,amssymb,booktabs,graphicx,xcolor,hyperref,caption,fancyhdr,setspace}\n"
+            + "\\input{yf-colors.tex}\n"
+            + "\\AtBeginDocument{\\fontsize{10.5pt}{14pt}\\selectfont}\n"
+            + "\\pagestyle{fancy}\n"
+            + "\\fancyhf{}\n"
+            + f"\\fancyhead[L]{{\\footnotesize\\color{{yfMuted}}{sn_journal}}}\n"
+            + f"\\fancyhead[R]{{\\footnotesize\\color{{yfMuted}}{short_title}}}\n"
+            + "\\fancyfoot[C]{\\footnotesize\\color{yfMuted}\\thepage}\n"
+            + "\\renewcommand{\\headrulewidth}{0.4pt}\n"
+            + "\\hypersetup{colorlinks=true,linkcolor=yfAccent,citecolor=yfAccentDark,urlcolor=yfAccent}\n"
+            + "\\captionsetup{font=small,labelfont=bf}\n"
+        )
+    elif tpl == "elsevier":
+        els_cols = ",twocolumn" if int(spec.get("columns", 1)) == 2 else ""
+        els_journal = _esc_tex(spec.get("journal") or "Elsevier")
+        preamble = (
+            f"\\documentclass[10pt,a4paper{els_cols}]{{article}}\n"
+            + cjk_pkg
+            + "\\usepackage[top=2.2cm,bottom=2.2cm,left=2.0cm,right=2.0cm,headheight=14pt,columnsep=0.65cm]{geometry}\n"
+            + "\\usepackage{amsmath,amssymb,booktabs,graphicx,xcolor,hyperref,caption,fancyhdr,setspace}\n"
+            + "\\input{yf-colors.tex}\n"
+            + "\\pagestyle{fancy}\n"
+            + "\\fancyhf{}\n"
+            + f"\\fancyhead[L]{{\\footnotesize\\itshape\\color{{yfMuted}}{short_title}}}\n"
+            + f"\\fancyhead[R]{{\\footnotesize\\color{{yfMuted}}{els_journal}}}\n"
+            + f"\\fancyfoot[L]{{\\footnotesize\\itshape\\color{{yfMuted}}Preprint submitted to {els_journal}}}\n"
+            + "\\fancyfoot[R]{\\footnotesize\\thepage}\n"
+            + "\\renewcommand{\\headrulewidth}{0.4pt}\n"
+            + "\\renewcommand{\\footrulewidth}{0.4pt}\n"
+            + "\\fancypagestyle{elsevierfirst}{%\n"
+            + "  \\fancyhf{}%\n"
+            + "  \\renewcommand{\\headrulewidth}{0pt}%\n"
+            + "  \\renewcommand{\\footrulewidth}{0.4pt}%\n"
+            + f"  \\fancyfoot[L]{{\\footnotesize\\itshape\\color{{yfMuted}}Preprint submitted to {els_journal}}}%\n"
+            + "  \\fancyfoot[R]{\\footnotesize\\thepage}%\n"
+            + "}\n"
+            + "\\fancypagestyle{plain}{%\n"
+            + "  \\fancyhf{}%\n"
+            + "  \\renewcommand{\\headrulewidth}{0pt}%\n"
+            + "  \\renewcommand{\\footrulewidth}{0.4pt}%\n"
+            + f"  \\fancyfoot[L]{{\\footnotesize\\itshape\\color{{yfMuted}}Preprint submitted to {els_journal}}}%\n"
+            + "  \\fancyfoot[R]{\\footnotesize\\thepage}%\n"
+            + "}\n"
+            + "\\hypersetup{colorlinks=true,linkcolor=yfAccent,citecolor=yfAccentDark,urlcolor=yfAccent}\n"
+            + "\\captionsetup{font=small,labelfont=bf}\n"
+        )
+    elif tpl == "neurips":
+        venue_notice = _esc_tex(spec.get("venue_notice") or "Preprint. Under review.")
+        preamble = (
+            "\\documentclass[10pt,letterpaper]{article}\n"
+            + cjk_pkg
+            + "\\usepackage[letterpaper,textwidth=5.5in,textheight=9.0in,centering,headheight=14pt]{geometry}\n"
+            + "\\usepackage{amsmath,amssymb,booktabs,graphicx,xcolor,hyperref,caption,fancyhdr,setspace}\n"
+            + "\\input{yf-colors.tex}\n"
+            + "\\pagestyle{fancy}\n"
+            + "\\fancyhf{}\n"
+            + "\\renewcommand{\\headrulewidth}{0pt}\n"
+            + "\\renewcommand{\\footrulewidth}{0pt}\n"
+            + f"\\fancyfoot[L]{{\\footnotesize\\color{{yfMuted}}{venue_notice}}}\n"
+            + "\\fancyfoot[R]{\\footnotesize\\thepage}\n"
+            + "\\fancypagestyle{plain}{%\n"
+            + "  \\fancyhf{}%\n"
+            + "  \\renewcommand{\\headrulewidth}{0pt}%\n"
+            + "  \\renewcommand{\\footrulewidth}{0pt}%\n"
+            + f"  \\fancyfoot[L]{{\\footnotesize\\color{{yfMuted}}{venue_notice}}}%\n"
+            + "  \\fancyfoot[R]{\\footnotesize\\thepage}%\n"
+            + "}\n"
+            + "\\hypersetup{colorlinks=true,linkcolor=yfAccentDark,citecolor=yfAccentDark,urlcolor=yfAccentDark}\n"
+            + "\\captionsetup{font=small,labelfont=bf}\n"
         )
     else:  # arxiv
         preamble = (
@@ -845,7 +939,24 @@ def generate_latex_project(
     body_tex_joined = "\n".join(sections_tex)
     has_explicit_cite = bool(re.search(r"\\cite[a-zA-Z*]*\{", "\n".join([abstract, abstract_en, body_tex_joined])))
     cite_block = ""
-    if use_gbt_bib and bib_info is not None and bib_info.get("items"):
+    if tpl in ("springer-nature", "elsevier", "neurips"):
+        intl_entries: list[Any] = list(spec.get("references") or [])
+        if not intl_entries and isinstance(spec.get("bibtex"), str) and spec["bibtex"].strip():
+            intl_entries = gbt7714.parse_bibtex_entries(spec["bibtex"])
+        if intl_entries:
+            intl_bib = bib_info if (use_gbt_bib and bib_info is not None) else gbt7714.format_bibliography(intl_entries, style="numeric")
+            if intl_bib and intl_bib.get("items"):
+                bib_lines = [
+                    "{\\raggedright\\sloppy\\emergencystretch=3em",
+                    "\\begin{thebibliography}{99}",
+                ]
+                for it in intl_bib["items"]:
+                    raw_k = str(it.get("key") or f"ref{it['index']}")
+                    safe_k = re.sub(r"[\s{}\\%#$&_^~]+", "_", raw_k).strip("_") or f"ref{it['index']}"
+                    bib_lines.append(f"  \\bibitem{{{safe_k}}} {gbt7714._format_latex_bib_text(it['text'])}")
+                bib_lines.append("\\end{thebibliography}}")
+                cite_block = "\n".join(bib_lines) + "\n"
+    elif use_gbt_bib and bib_info is not None and bib_info.get("items"):
         cite_block = gbt7714.format_latex_bibliography(bib_info)
     elif bib_keys:
         bib_style = "IEEEtran" if tpl == "ieee" else "plain"
@@ -959,6 +1070,113 @@ def generate_latex_project(
             "\\clearpage",
             "\\pagenumbering{arabic}",
         ])
+    elif tpl == "springer-nature":
+        sn_type = _esc_tex(spec.get("article_type") or "Article")
+        sn_journal = _esc_tex(spec.get("journal") or "Springer Nature")
+        sn_authors = ", ".join(_esc_tex(a) for a in authors_list) if authors_list else "Author"
+        sn_kw = keywords_en or (", ".join(_esc_tex(k) for k in kw_raw) if isinstance(kw_raw, list) and not has_cjk else keywords)
+        sn_abs = abstract or abstract_en
+        doc_lines.extend([
+            "\\begin{document}",
+            "\\thispagestyle{plain}",
+            f"{{\\noindent\\small\\bfseries\\color{{yfAccent}}{sn_type}\\hfill\\normalfont\\color{{yfMuted}}{sn_journal}\\par}}",
+            "\\vspace{3pt}{\\color{yfAccent}\\hrule height 1.2pt}\\vspace{10pt}",
+            f"{{\\raggedright\\fontsize{{18pt}}{{23pt}}\\selectfont\\bfseries\\color{{yfInk}} {title}\\par}}",
+            f"\\vspace{{4pt}}{{\\raggedright\\large\\color{{yfMuted}} {subtitle}\\par}}" if subtitle else "",
+            f"\\vspace{{8pt}}{{\\raggedright\\normalsize\\color{{yfInk}} {sn_authors}\\par}}",
+            f"\\vspace{{3pt}}{{\\raggedright\\small\\color{{yfMuted}} {affil}\\par}}" if affil else "",
+            f"\\vspace{{2pt}}{{\\raggedright\\footnotesize\\color{{yfMuted}} {date_str}\\par}}",
+        ])
+        if sn_abs or sn_kw:
+            abs_inner: list[str] = ["{\\bfseries\\color{yfAccentDark}Abstract}\\par\\smallskip"]
+            if sn_abs:
+                abs_inner.append(sn_abs)
+            if sn_kw:
+                abs_inner.append(f"\\par\\smallskip\\noindent{{\\small\\textbf{{Keywords: }}{sn_kw}}}")
+            doc_lines.extend([
+                "\\par\\vspace{10pt}\\noindent",
+                "{\\color{yfAccent}\\vrule width 3pt}%",
+                "\\colorbox{yfAccentSoft}{%",
+                "  \\parbox{\\dimexpr\\linewidth-3pt-2\\fboxsep\\relax}{%",
+                "    " + "\n    ".join(abs_inner) + "%",
+                "  }%",
+                "}\\par\\vspace{12pt}",
+            ])
+        if abstract and abstract_en:
+            doc_lines.append(f"\\par\\smallskip\\noindent\\textbf{{Abstract: }}{abstract_en}\\par\\medskip")
+    elif tpl == "elsevier":
+        els_journal = _esc_tex(spec.get("journal") or "Elsevier")
+        els_authors = (
+            ", ".join(f"{_esc_tex(a)}\\textsuperscript{{1}}" if affil else _esc_tex(a) for a in authors_list)
+            if authors_list
+            else "Author"
+        )
+        els_kw = keywords_en or (", ".join(_esc_tex(k) for k in kw_raw) if isinstance(kw_raw, list) and not has_cjk else keywords)
+        els_abs = abstract or abstract_en
+        highlights_raw = spec.get("highlights") or []
+        els_hdr: list[str] = [
+            f"{{\\noindent\\small\\bfseries\\color{{yfAccentDark}}{els_journal}\\hfill\\normalfont\\color{{yfMuted}}{date_str}\\par}}",
+            "\\vspace{3pt}{\\color{yfBorder}\\hrule height 0.6pt}\\vspace{10pt}",
+            f"{{\\raggedright\\fontsize{{16pt}}{{21pt}}\\selectfont\\bfseries\\color{{yfInk}} {title}\\par}}",
+            f"\\vspace{{4pt}}{{\\raggedright\\normalsize\\color{{yfMuted}} {subtitle}\\par}}" if subtitle else "",
+            f"\\vspace{{8pt}}{{\\raggedright\\normalsize\\color{{yfInk}} {els_authors}\\par}}",
+            f"\\vspace{{3pt}}{{\\raggedright\\footnotesize\\itshape\\color{{yfMuted}}\\textsuperscript{{1}}{affil}\\par}}" if affil else "",
+        ]
+        if els_abs or els_kw:
+            els_hdr.extend([
+                "\\par\\vspace{8pt}\\noindent{\\color{yfInk}\\hrule height 0.6pt}\\vspace{6pt}",
+                "\\noindent{\\bfseries\\small Abstract}\\par\\smallskip",
+                f"{{\\small {els_abs}\\par}}" if els_abs else "",
+                f"\\smallskip\\noindent{{\\small\\textit{{Keywords: }}{els_kw}\\par}}" if els_kw else "",
+                "\\vspace{6pt}{\\color{yfInk}\\hrule height 0.6pt}\\vspace{8pt}",
+            ])
+        if isinstance(highlights_raw, list) and highlights_raw:
+            hl_items = "\n".join(f"  \\item {_inline(h)}" for h in highlights_raw if str(h).strip())
+            if hl_items:
+                els_hdr.extend([
+                    "\\noindent{\\bfseries\\small Highlights}\\par\\vspace{2pt}",
+                    "\\begin{itemize}\\setlength{\\itemsep}{1pt}\\setlength{\\parskip}{0pt}\\small",
+                    hl_items,
+                    "\\end{itemize}",
+                    "\\vspace{4pt}{\\color{yfBorder}\\hrule height 0.4pt}\\vspace{8pt}",
+                ])
+        doc_lines.append("\\begin{document}")
+        doc_lines.append("\\thispagestyle{elsevierfirst}")
+        if int(spec.get("columns", 1)) == 2:
+            doc_lines.append("\\twocolumn[")
+            doc_lines.extend(line for line in els_hdr if line)
+            doc_lines.append("\\vspace{8pt}]")
+            doc_lines.append("\\thispagestyle{elsevierfirst}")
+        else:
+            doc_lines.extend(line for line in els_hdr if line)
+    elif tpl == "neurips":
+        nips_authors = r" \quad ".join(_esc_tex(a) for a in authors_list) if authors_list else "Anonymous Author"
+        nips_abs = abstract or abstract_en
+        nips_kw = keywords_en or (", ".join(_esc_tex(k) for k in kw_raw) if isinstance(kw_raw, list) and not has_cjk else keywords)
+        doc_lines.extend([
+            "\\begin{document}",
+            "\\thispagestyle{fancy}",
+            "\\par\\noindent\\rule{\\linewidth}{4pt}\\par\\vspace{10pt}",
+            f"{{\\centering\\fontsize{{17pt}}{{21pt}}\\selectfont\\bfseries {title}\\par}}",
+            f"\\vspace{{4pt}}{{\\centering\\normalsize\\color{{yfMuted}} {subtitle}\\par}}" if subtitle else "",
+            "\\vspace{10pt}\\noindent\\rule{\\linewidth}{1pt}\\par\\vspace{14pt}",
+            f"{{\\centering\\normalsize\\bfseries {nips_authors}\\par}}",
+            f"\\vspace{{4pt}}{{\\centering\\small\\color{{yfMuted}} {affil}\\par}}" if affil else "",
+            "\\vspace{14pt}",
+        ])
+        if nips_abs or nips_kw:
+            if nips_abs:
+                doc_lines.extend([
+                    "\\begin{center}\\textbf{Abstract}\\end{center}",
+                    "\\vspace{-4pt}",
+                ])
+            doc_lines.append("\\begin{quote}\\small")
+            if nips_abs:
+                doc_lines.append(f"\\noindent {nips_abs}")
+            if nips_kw:
+                kw_sep = "\\par\\medskip" if nips_abs else ""
+                doc_lines.append(f"{kw_sep}\\noindent{{\\footnotesize\\textbf{{Keywords: }}{nips_kw}}}")
+            doc_lines.extend(["\\end{quote}", "\\vspace{6pt}"])
     else:
         doc_lines.extend([
             f"\\title{{{title}}}",

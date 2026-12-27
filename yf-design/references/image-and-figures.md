@@ -1,4 +1,4 @@
-# AI 生图、商业 18 类商图、`.drawio`/2.5D 架构图、原生 PGFPlots 与科研 23 类配图规范（v5.8.0）
+# AI 生图、商业 18 类商图、`.drawio`/2.5D 架构图、原生 PGFPlots 与科研 25 类配图规范（v5.14.0）
 
 ## 一、AI 概念图、海报主视觉、Logo、CIP 与 SVG 图标
 
@@ -19,10 +19,10 @@
 严禁用 AI 生图模型画含真实数据的统计图，统一用 `figure_chart.py` 精确绘制并同步输出 **300/600 DPI PNG + 矢量 SVG/PDF**（可编辑 `fonttype=42`）：
 - **常规统计图（Nature / SciencePlots / Economist 基线）**：`line`（双层白边光晕、`smooth: true` PCHIP、`ci_low`/`ci_high` 置信带、`direct_labels: true`、`hlines`、`y2_series`）、`bar`、`stacked_bar`、`box`、`violin`、**`raincloud`**、`scatter`（线性回归+$R^2$）、`radar`、`heatmap`。
 - **顶刊 6 类专业统计图（`scripts/figure_advanced.py`，零 `sklearn`/`adjustText` 依赖）**：`roc` / `pr`（分层 Bootstrap 95% 置信带 + AUC/AP±CI + 五角星最优点）、`confusion_matrix`（双行标注、WCAG 自动反色、边际汇总）、`forest`（OR/HR/SMD 三栏对齐森林图 + 亚组与合并菱形）、`volcano`（双阈值三色分区 + 全显著散点硬排斥防重叠标签）、`paired`（`slope` 斜率图 / `dumbbell` 哑铃图 + 自动配对检验）。
-- **临床与生信 6 类高阶专业图（`scripts/figure_clinical_omics.py`，零 `lifelines`/`pandas` 依赖，全部单 `ax` 内嵌兼容复合图）**：`kaplan_meier`（NEJM/Lancet 级生存曲线 + Greenwood log-log 95% CI + 底部对齐 Number at Risk 风险人数表 + 多组 Log-Rank 检验）、`clustermap`（SciPy 层次聚类双树状图 + 样本分组注释色条 + 对称发散色图）、`pca_ellipse`（SVD PCA/t-SNE/UMAP 95% $\chi^2$ 置信椭圆 + 可选载荷双标箭头）、`bland_altman`（方法学一致性 95% LoA + CI 阴影带 + 右侧专属标签廊道 + 比例偏倚检验）、`sankey`（多阶学术桑基/冲积流向图 + 三次贝塞尔流带 + 零遮挡标注）、**`upset`（*Nature Methods* 多集合交集矩阵图：顶部交集柱 + 点阵连线 + 左侧集合规模条，支持显式汇总或原始 `memberships` 自动互斥计算）**。
+- **临床、生信与循证综述 8 类高阶专业图（`scripts/figure_clinical_omics.py`，零 `lifelines`/`pandas`/`metafor` 依赖，全部单 `ax` 内嵌兼容复合图）**：`kaplan_meier`（NEJM/Lancet 级生存曲线 + Greenwood log-log 95% CI + 底部对齐 Number at Risk 风险人数表 + 多组 Log-Rank 检验）、`clustermap`（SciPy 层次聚类双树状图 + 样本分组注释色条 + 对称发散色图）、`pca_ellipse`（SVD PCA/t-SNE/UMAP 95% $\chi^2$ 置信椭圆 + 可选载荷双标箭头）、`bland_altman`（方法学一致性 95% LoA + CI 阴影带 + 右侧专属标签廊道 + 比例偏倚检验）、`sankey`（多阶学术桑基/冲积流向图 + 三次贝塞尔流带 + 零遮挡标注）、`upset`（*Nature Methods* 多集合交集矩阵图）、**`prisma_flow`（PRISMA 2020 单/双轨四阶段系统综述流程图，含自动算术一致性核对与正交无重叠箭头）**、**`forest_meta`（出版级 Meta 分析森林图：纯 NumPy/SciPy 实现逆方差固定效应与 DerSimonian-Laird 随机效应合并、Cochran's $Q$/$I^2$/$\tau^2$、95% 预测区间、2×2 原始计数 Haldane-Anscombe `+0.5` 校正与亚组检验，NEJM/Lancet 三线表分栏排版）**。
 - **科研统计引擎（`scripts/stats_engine.py`）**：覆盖 Welch/Student/Paired t、Mann-Whitney/Wilcoxon、ANOVA/Kruskal + Holm/Bonferroni/FDR-BH + `auto` 诊断、ROC/PR Bootstrap、混淆矩阵、配对检验、Kaplan-Meier/Log-Rank、Bland-Altman 与 PCA 置信椭圆；支持 `--csv` 一步出图与 JSON/Markdown 报告。
 - **矢量架构/流程图（`type: "diagram"` + `scripts/diagram_layout.py`）**：支持 `layout: "layered"`（`direction: "LR"|"TB"`）无坐标 Sugiyama 分层 DAG 自动布局、4 轮重心去交叉、`groups` 分组泳道容器、多端口分散附着、跨层/反馈回路圆角正交走廊（0 穿模校验）与防压线边标签。
-- **期刊复合图组图器（`scripts/figure_composer.py` / `yf_design.py compose`）**：内置 11 套顶刊物理毫米栏宽预设（Nature/Science/Cell/IEEE/`cn-thesis`），支持光栅/PDF/SVG 与全部 **23 类内联 `chart_spec`** 跨行跨列拼图、外置防遮挡顶对齐角标、自动反色物理比例尺、有效印刷 DPI 预检及 `--stats-table-md` / `--stats-table-tex` 一键导出统计三线表附表。
+- **期刊复合图组图器（`scripts/figure_composer.py` / `yf_design.py compose`）**：内置 11 套顶刊物理毫米栏宽预设（Nature/Science/Cell/IEEE/`cn-thesis`），支持光栅/PDF/SVG 与全部 **25 类内联 `chart_spec`** 跨行跨列拼图、外置防遮挡顶对齐角标、自动反色物理比例尺、有效印刷 DPI 预检及 `--stats-table-md` / `--stats-table-tex` 一键导出统计三线表附表。
 
 ## 常用命令
 

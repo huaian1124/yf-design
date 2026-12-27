@@ -992,6 +992,104 @@ def format_latex_bibliography(bib_result: dict[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _strip_non_prose_for_citations(source_text: str) -> str:
+    """剥离 Markdown 围栏代码块、行内反引号、LaTeX lstlisting/verbatim 环境与 LaTeX 注释行，避免引用核对误报。"""
+    s = source_text
+    # 1. Markdown 围栏代码块（```...``` 与 ~~~...~~~）
+    s = re.sub(r"(?m)^[ \t]*`{3,}[^\n]*\n[\s\S]*?^[ \t]*`{3,}[ \t]*$", "", s)
+    s = re.sub(r"(?m)^[ \t]*~{3,}[^\n]*\n[\s\S]*?^[ \t]*~{3,}[ \t]*$", "", s)
+    # 2. LaTeX lstlisting / verbatim 环境
+    s = re.sub(r"\\begin\{(?:lstlisting|verbatim)\*?\}(?:\[[^\]]*\])?[\s\S]*?\\end\{(?:lstlisting|verbatim)\*?\}", "", s)
+    # 3. Markdown 行内反引号 `...`
+    s = re.sub(r"`[^`\n]+`", "", s)
+    # 4. LaTeX 注释：若为 LaTeX 源码则剥离所有非转义 % 至行尾；否则仅剥离以 % 开头的注释行（保留 Markdown 中的 50% 百分比）
+    is_latex = bool(re.search(r"\\(?:documentclass|begin\{document\}|section\*?\{|cite[a-zA-Z*]*\{)", s))
+    if is_latex:
+        s = re.sub(r"(?<!\\)%[^\n]*", "", s)
+    else:
+        s = re.sub(r"(?m)^[ \t]*%[^\n]*$", "", s)
+    return s
+
+
+_CROSS_CHECK_CITE_RE = re.compile(
+    r"(?P<latex_cite>\\(?:cite|citep|citet|textcite|autocite|footcite|parencite|citeauthor|citeyear|fullcite)\*?(?:\[[^\]]*\])*\{([^}]+)\})"
+    r"|(?P<cite_colon>\[cite:\s*([^\]]+)\])"
+    r"|(?P<pandoc_bracket>\[([^\[\]\n]*@[A-Za-z0-9_:\-.]+[^\[\]\n]*)\])"
+)
+_PANDOC_KEY_RE = re.compile(r"(?<![A-Za-z0-9_])@([A-Za-z0-9_:\-]+(?:\.[A-Za-z0-9_:\-]+)*)")
+
+
+def cross_check_citations(
+    source_text: str,
+    entries: list[dict[str, Any]] | str,
+) -> dict[str, Any]:
+    """对 Markdown/LaTeX 正文与参考文献（.bib 文本或条目列表）执行双向交叉核对。"""
+    if isinstance(entries, str):
+        parsed_entries = parse_bibtex_entries(entries)
+    else:
+        parsed_entries = [normalize_entry(item) for item in entries]
+
+    bib_keys: list[str] = []
+    seen_bib: set[str] = set()
+    duplicate_bib_keys: list[str] = []
+    seen_dup: set[str] = set()
+    for ent in parsed_entries:
+        k = str(ent.get("key") or "").strip()
+        if not k:
+            continue
+        if k in seen_bib:
+            if k not in seen_dup:
+                seen_dup.add(k)
+                duplicate_bib_keys.append(k)
+        else:
+            seen_bib.add(k)
+            bib_keys.append(k)
+
+    cleaned = _strip_non_prose_for_citations(source_text)
+    cited_keys: list[str] = []
+    citation_counts: dict[str, int] = {}
+
+    def _record_key(raw_key: str) -> None:
+        k = raw_key.strip().lstrip("@").strip()
+        if not k:
+            return
+        if k not in citation_counts:
+            cited_keys.append(k)
+            citation_counts[k] = 0
+        citation_counts[k] += 1
+
+    for m in _CROSS_CHECK_CITE_RE.finditer(cleaned):
+        if m.group("latex_cite"):
+            inner = m.group(2) or ""
+            for part in inner.split(","):
+                _record_key(part)
+        elif m.group("cite_colon"):
+            inner = m.group(4) or ""
+            for part in re.split(r"[,;\s]+", inner):
+                _record_key(part)
+        elif m.group("pandoc_bracket"):
+            inner = m.group(6) or ""
+            for km in _PANDOC_KEY_RE.finditer(inner):
+                _record_key(km.group(1))
+
+    cited_set = set(cited_keys)
+    matched_keys = [k for k in cited_keys if k in seen_bib]
+    missing_in_bib = [k for k in cited_keys if k not in seen_bib]
+    uncited_in_bib = [k for k in bib_keys if k not in cited_set]
+
+    return {
+        "ok": len(missing_in_bib) == 0 and len(duplicate_bib_keys) == 0,
+        "strict_ok": len(missing_in_bib) == 0 and len(uncited_in_bib) == 0 and len(duplicate_bib_keys) == 0,
+        "cited_keys": cited_keys,
+        "bib_keys": bib_keys,
+        "matched_keys": matched_keys,
+        "missing_in_bib": missing_in_bib,
+        "uncited_in_bib": uncited_in_bib,
+        "duplicate_bib_keys": duplicate_bib_keys,
+        "citation_counts": citation_counts,
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="GB/T 7714-2015 参考文献解析、格式化与字段审计工具")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -1008,7 +1106,27 @@ def main(argv: list[str] | None = None) -> int:
     p_lint.add_argument("--json", type=Path, help="输入 .json 文件")
     p_lint.add_argument("--strict", action="store_true", help="存在缺失字段告警时返回非零退出码")
 
+    p_cc = sub.add_parser("cross-check", help="文内引用与参考文献双向交叉核对")
+    p_cc.add_argument("--text", type=Path, required=True, help="Markdown 或 .tex 正文文件")
+    p_cc.add_argument("--bib", type=Path, help="输入 .bib 文件")
+    p_cc.add_argument("--json", type=Path, help="输入 .json 文件（含 references 或数组）")
+    p_cc.add_argument("--strict", action="store_true", help="存在未引用幽灵文献（uncited_in_bib）时也返回非零退出码")
+
     args = parser.parse_args(argv)
+    if args.cmd == "cross-check":
+        source_text = args.text.read_text(encoding="utf-8-sig")
+        if args.bib is not None:
+            bib_source: list[dict[str, Any]] | str = args.bib.read_text(encoding="utf-8-sig")
+        elif args.json is not None:
+            bib_source = _load_entries_from_args(None, args.json)
+        else:
+            raise ValueError("请指定 --bib 或 --json 输入文件")
+        res = cross_check_citations(source_text, bib_source)
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        if (not res["ok"]) or (args.strict and not res["strict_ok"]):
+            return 1
+        return 0
+
     entries = _load_entries_from_args(args.bib, args.json)
 
     if args.cmd == "format":
