@@ -61,6 +61,55 @@ TYPE_SCALE: tuple[tuple[str, str, str, str], ...] = (
     ("xs", "14px", "1.45", "徽章、元信息与脚注"),
 )
 
+FLUID_TYPE_SCALE: tuple[tuple[str, float, float, str], ...] = (
+    ("xs", 13.0, 14.0, "流体徽章与辅助元信息"),
+    ("sm", 14.0, 15.0, "流体辅助正文与表格字号"),
+    ("base", 16.0, 17.0, "流体标准正文（320px 起不低于 16px）"),
+    ("lg", 18.0, 21.0, "流体导语与重点摘要"),
+    ("xl", 21.0, 26.0, "流体卡片组标题 Heading 3"),
+    ("2xl", 25.0, 33.0, "流体次级标题 Heading 2"),
+    ("3xl", 30.0, 42.0, "流体核心章节标题 Heading 1"),
+    ("4xl", 36.0, 52.0, "流体展示级主标题 Display"),
+)
+
+FLUID_SPACE_SCALE: tuple[tuple[str, float, float, str], ...] = (
+    ("xs", 4.0, 6.0, "流体极小内距与图标微调"),
+    ("sm", 8.0, 12.0, "流体紧凑间距单元"),
+    ("md", 14.0, 20.0, "流体标准组件内边距与段落间距"),
+    ("lg", 20.0, 28.0, "流体卡片区块内距与栏间呼吸"),
+    ("xl", 28.0, 40.0, "流体模块分组间距"),
+    ("2xl", 40.0, 64.0, "流体页面主章节留白"),
+)
+
+
+def compute_utopia_clamp(
+    min_px: float,
+    max_px: float,
+    *,
+    min_vw: int = 320,
+    max_vw: int = 1440,
+    root_px: float = 16.0,
+) -> str:
+    """按 utopia.fyi 标准线性插值公式计算无断点流体 clamp() CSS 值。"""
+    if isinstance(min_vw, bool) or isinstance(max_vw, bool) or min_vw <= 0 or max_vw <= min_vw:
+        raise ValueError(f"视口范围非法：须满足 max_vw > min_vw > 0（当前 min_vw={min_vw}, max_vw={max_vw}）。")
+    if isinstance(min_px, bool) or isinstance(max_px, bool) or min_px <= 0 or max_px < min_px:
+        raise ValueError(f"字号/间距范围非法：须满足 max_px >= min_px > 0（当前 min_px={min_px}, max_px={max_px}）。")
+    if isinstance(root_px, bool) or root_px <= 0:
+        raise ValueError(f"根字号 root_px 必须大于 0（当前 root_px={root_px}）。")
+
+    slope = (float(max_px) - float(min_px)) / (float(max_vw) - float(min_vw))
+    y_intercept_rem = (float(min_px) - slope * float(min_vw)) / float(root_px)
+    vw_coeff = slope * 100.0
+    min_rem = float(min_px) / float(root_px)
+    max_rem = float(max_px) / float(root_px)
+
+    if y_intercept_rem < 0.0:
+        preferred = f"{vw_coeff:.4f}vw - {abs(y_intercept_rem):.4f}rem"
+    else:
+        preferred = f"{y_intercept_rem:.4f}rem + {vw_coeff:.4f}vw"
+    return f"clamp({min_rem:.4f}rem, {preferred}, {max_rem:.4f}rem)"
+
 RADIUS_SCALE: tuple[tuple[str, str, str], ...] = (
     ("sm", "6px", "徽章、代码标签与紧凑控件"),
     ("md", "10px", "按钮、输入框与局部容器"),
@@ -91,8 +140,10 @@ def _resolve_dual_theme(
     accent_hex: str | None = None,
     reference_image: Path | None = None,
     font_style: str | None = None,
+    seed_hex: str | None = None,
+    seed_scheme: str = "tonal",
 ) -> dict[str, Any]:
-    """统一解析预设色板、自定义强调色或参考图，构造浅/深双模式全量安全令牌。"""
+    """统一解析预设色板、单种子动态主题、自定义强调色或参考图，构造浅/深双模式全量安全令牌。"""
     fs_key = str(font_style or "editorial-tech").strip().lower()
     if fs_key not in palette.FONT_PRESETS:
         raise ValueError(f"未知字体预设 {fs_key!r}，可选：{', '.join(palette.FONT_PRESETS)}")
@@ -101,37 +152,48 @@ def _resolve_dual_theme(
     light_ink: str | None = None
     dark_bg: str | None = None
     dark_ink: str | None = None
+    resolved_seed_hex: str | None = None
+    resolved_seed_scheme: str | None = None
 
-    if reference_image is not None:
-        import extract_palette
-
-        dna = extract_palette.extract_visual_dna(Path(reference_image), font_style=fs_key)
-        theme_raw = dna["theme"]
-        accent = palette.nudge_away_from_tailwind(theme_raw["accent"])
-        if dna.get("polarity") == "dark":
-            dark_bg = palette.nudge_away_from_tailwind(theme_raw["bg"])
-            dark_ink = palette.nudge_away_from_tailwind(theme_raw["ink"])
-        else:
-            light_bg = palette.nudge_away_from_tailwind(theme_raw["bg"])
-            light_ink = palette.nudge_away_from_tailwind(theme_raw["ink"])
-        source_label = f"reference:{Path(reference_image).name}"
-    elif accent_hex:
-        accent = palette.nudge_away_from_tailwind(palette.format_hex(accent_hex))
-        source_label = f"custom:{accent}"
+    if seed_hex:
+        light_pal = palette.generate_theme_from_seed(seed_hex, scheme=seed_scheme, polarity="light")
+        dark_pal = palette.generate_theme_from_seed(seed_hex, scheme=seed_scheme, polarity="dark")
+        accent = palette.nudge_away_from_tailwind(light_pal["accent"])
+        resolved_seed_hex = str(light_pal["seed_hex"])
+        resolved_seed_scheme = str(light_pal["scheme"])
+        source_label = f"seed:{resolved_seed_hex}:{resolved_seed_scheme}"
     else:
-        resolved = palette.resolve_theme(palette_name=palette_name, font_style=fs_key)
-        assert resolved is not None
-        accent = palette.nudge_away_from_tailwind(resolved["accent"])
-        if resolved.get("polarity") == "dark":
-            dark_bg = palette.nudge_away_from_tailwind(resolved["bg"])
-            dark_ink = palette.nudge_away_from_tailwind(resolved["ink"])
-        else:
-            light_bg = palette.nudge_away_from_tailwind(resolved["bg"])
-            light_ink = palette.nudge_away_from_tailwind(resolved["ink"])
-        source_label = str(resolved.get("palette_name") or palette_name)
+        if reference_image is not None:
+            import extract_palette
 
-    light_pal = palette.build_poster_palette(accent, "light", bg_hex=light_bg, ink_hex=light_ink)
-    dark_pal = palette.build_poster_palette(accent, "dark", bg_hex=dark_bg, ink_hex=dark_ink)
+            dna = extract_palette.extract_visual_dna(Path(reference_image), font_style=fs_key)
+            theme_raw = dna["theme"]
+            accent = palette.nudge_away_from_tailwind(theme_raw["accent"])
+            if dna.get("polarity") == "dark":
+                dark_bg = palette.nudge_away_from_tailwind(theme_raw["bg"])
+                dark_ink = palette.nudge_away_from_tailwind(theme_raw["ink"])
+            else:
+                light_bg = palette.nudge_away_from_tailwind(theme_raw["bg"])
+                light_ink = palette.nudge_away_from_tailwind(theme_raw["ink"])
+            source_label = f"reference:{Path(reference_image).name}"
+        elif accent_hex:
+            accent = palette.nudge_away_from_tailwind(palette.format_hex(accent_hex))
+            source_label = f"custom:{accent}"
+        else:
+            resolved = palette.resolve_theme(palette_name=palette_name, font_style=fs_key)
+            assert resolved is not None
+            accent = palette.nudge_away_from_tailwind(resolved["accent"])
+            if resolved.get("polarity") == "dark":
+                dark_bg = palette.nudge_away_from_tailwind(resolved["bg"])
+                dark_ink = palette.nudge_away_from_tailwind(resolved["ink"])
+            else:
+                light_bg = palette.nudge_away_from_tailwind(resolved["bg"])
+                light_ink = palette.nudge_away_from_tailwind(resolved["ink"])
+            source_label = str(resolved.get("palette_name") or palette_name)
+
+        light_pal = palette.build_poster_palette(accent, "light", bg_hex=light_bg, ink_hex=light_ink)
+        dark_pal = palette.build_poster_palette(accent, "dark", bg_hex=dark_bg, ink_hex=dark_ink)
+
     light_vars = palette.build_mode_vars(light_pal, is_dark=False)
     dark_vars = palette.build_mode_vars(dark_pal, is_dark=True)
 
@@ -194,6 +256,8 @@ def _resolve_dual_theme(
     return {
         "source": source_label,
         "accent": accent,
+        "seed_hex": resolved_seed_hex,
+        "seed_scheme": resolved_seed_scheme,
         "font_style": fs_key,
         "fonts": fonts,
         "accent_scale": accent_scale,
@@ -296,6 +360,22 @@ def _build_dtcg_payload(bundle: dict[str, Any], brand_name: str) -> dict[str, An
             name: {"$type": "dimension", "$value": val, "$description": desc}
             for name, val, desc in SPACING_SCALE
         },
+        "fluidTypography": {
+            name: {
+                "$type": "dimension",
+                "$value": compute_utopia_clamp(min_px, max_px),
+                "$description": f"{desc}（{min_px:g}px→{max_px:g}px @ 320–1440px）",
+            }
+            for name, min_px, max_px, desc in FLUID_TYPE_SCALE
+        },
+        "fluidSpacing": {
+            name: {
+                "$type": "dimension",
+                "$value": compute_utopia_clamp(min_px, max_px),
+                "$description": f"{desc}（{min_px:g}px→{max_px:g}px @ 320–1440px）",
+            }
+            for name, min_px, max_px, desc in FLUID_SPACE_SCALE
+        },
         "radius": {
             name: {"$type": "dimension", "$value": val, "$description": desc}
             for name, val, desc in RADIUS_SCALE
@@ -328,6 +408,14 @@ def _build_tokens_css(bundle: dict[str, Any]) -> str:
         scale_lines.append(f"  --accent-{k}: {v};")
     for k, v in bundle["neutral_scale"].items():
         scale_lines.append(f"  --neutral-{k}: {v};")
+    fluid_type_lines = [
+        f"  --text-fluid-{name}: {compute_utopia_clamp(min_px, max_px)};"
+        for name, min_px, max_px, _ in FLUID_TYPE_SCALE
+    ]
+    fluid_space_lines = [
+        f"  --space-fluid-{name}: {compute_utopia_clamp(min_px, max_px)};"
+        for name, min_px, max_px, _ in FLUID_SPACE_SCALE
+    ]
     base_lines = [
         "  color-scheme: light dark;",
         _css_lines(bundle["light_vars"]),
@@ -335,12 +423,14 @@ def _build_tokens_css(bundle: dict[str, Any]) -> str:
         f"  --font-display: {fonts['display']};",
         f"  --font-body: {fonts['sans']};",
         f"  --font-mono: {MONO_FONT_STACK};",
+        "\n".join(fluid_type_lines),
         "  --space-xs: 4px;",
         "  --space-sm: 8px;",
         "  --space-md: 16px;",
         "  --space-lg: 24px;",
         "  --space-xl: 32px;",
         "  --space-2xl: 48px;",
+        "\n".join(fluid_space_lines),
         "  --radius-sm: 6px;",
         "  --radius-md: 10px;",
         "  --radius-lg: 16px;",
@@ -1569,6 +1659,8 @@ def export_design_tokens(
     font_style: str | None = None,
     brand_name: str = "清禾设计系统",
     formats: tuple[str, ...] | list[str] | None = None,
+    seed_hex: str | None = None,
+    seed_scheme: str = "tonal",
 ) -> dict[str, Any]:
     """导出 W3C DTCG JSON、原生 CSS 变量、Tailwind CSS v4 @theme、离线设计系统规范书及可选多端令牌。"""
     target_dir = Path(out_dir)
@@ -1580,6 +1672,8 @@ def export_design_tokens(
         accent_hex=accent_hex,
         reference_image=ref_img,
         font_style=font_style,
+        seed_hex=seed_hex,
+        seed_scheme=seed_scheme,
     )
 
     dtcg_path = write_json(target_dir / "tokens.dtcg.json", _build_dtcg_payload(bundle, brand_name))
@@ -6547,6 +6641,8 @@ def export_design_system_docs(
     reference_image: Path | str | None = None,
     font_style: str | None = None,
     brand_name: str = "清禾设计系统",
+    seed_hex: str | None = None,
+    seed_scheme: str = "tonal",
 ) -> dict[str, Any]:
     """导出全部多端令牌并渲染单文件离线交互式 Design System 文档站（design-system-docs.html）。"""
     target_dir = Path(out_dir).resolve()
@@ -6561,15 +6657,19 @@ def export_design_system_docs(
         font_style=font_style,
         brand_name=brand_name,
         formats=("all",),
+        seed_hex=seed_hex,
+        seed_scheme=seed_scheme,
     )
     bundle = _resolve_dual_theme(
         palette_name=palette_name,
         accent_hex=accent_hex,
         reference_image=ref_img,
         font_style=font_style,
+        seed_hex=seed_hex,
+        seed_scheme=seed_scheme,
     )
     matrix_rows = _build_dual_contrast_matrix(bundle)
-    if accent_hex is None and ref_img is None:
+    if accent_hex is None and ref_img is None and seed_hex is None:
         cvd_audit = palette.audit_palette_cvd(palette_name)
     else:
         cvd_audit = palette.audit_palette_cvd(
@@ -7421,6 +7521,409 @@ def export_web_components(
     return manifest_payload
 
 
+def build_responsive_email(
+    spec: dict[str, Any],
+    out_html: Path | str,
+    *,
+    palette_name: str = "warm-editorial",
+    seed_hex: str | None = None,
+    seed_scheme: str = "tonal",
+) -> dict[str, Any]:
+    """构建 MJML 级跨客户端安全响应式邮件 HTML（600px 主表、MSO 条件注释、内联样式、双模式深色适配与无障碍地标）。"""
+    cfg = dict(spec or {})
+    bundle = _resolve_dual_theme(
+        palette_name=palette_name,
+        seed_hex=seed_hex,
+        seed_scheme=seed_scheme,
+    )
+    lv = bundle["light_vars"]
+    dv = bundle["dark_vars"]
+    fonts = bundle["fonts"]
+    body_font = fonts["sans"]
+    display_font = fonts["display"]
+
+    def _safe_hex(val: str) -> str:
+        return palette.nudge_away_from_tailwind(val)
+
+    l_bg = _safe_hex(lv["--bg"])
+    l_card = _safe_hex(lv["--surface"])
+    l_card_alt = _safe_hex(lv["--surface-alt"])
+    l_ink = _safe_hex(lv["--fg"])
+    l_sec = _safe_hex(lv["--fg-sec"])
+    l_muted = _safe_hex(lv["--fg-muted"])
+    l_border = _safe_hex(lv["--border"])
+    l_border_strong = _safe_hex(lv["--border-strong"])
+    l_accent = _safe_hex(lv["--accent"])
+    l_accent_soft = _safe_hex(lv["--accent-soft"])
+    l_accent_soft_fg = _safe_hex(lv["--accent-soft-fg"])
+    l_cta_bg = _safe_hex(lv["--accent-btn-bg"])
+    l_cta_fg = _safe_hex(lv["--accent-btn-fg"])
+    l_focus = _safe_hex(lv["--focus-ring"])
+
+    d_bg = _safe_hex(dv["--bg"])
+    d_card = _safe_hex(dv["--surface"])
+    d_card_alt = _safe_hex(dv["--surface-alt"])
+    d_ink = _safe_hex(dv["--fg"])
+    d_sec = _safe_hex(dv["--fg-sec"])
+    d_muted = _safe_hex(dv["--fg-muted"])
+    d_border = _safe_hex(dv["--border"])
+    d_border_strong = _safe_hex(dv["--border-strong"])
+    d_accent = _safe_hex(dv["--accent"])
+    d_accent_soft = _safe_hex(dv["--accent-soft"])
+    d_accent_soft_fg = _safe_hex(dv["--accent-soft-fg"])
+    d_cta_bg = _safe_hex(dv["--accent-btn-bg"])
+    d_cta_fg = _safe_hex(dv["--accent-btn-fg"])
+    d_focus = _safe_hex(dv["--focus-ring"])
+
+    brand = str(cfg.get("brand") or "清禾设计工坊")
+    subtitle = str(cfg.get("subtitle") or "产品设计与工程通讯")
+    preheader = str(cfg.get("preheader") or "本期分享流体排印体系、双极性色彩工程与跨客户端响应式邮件实践。")
+    issue_badge = str(cfg.get("issue_badge") or "2026 秋季刊 · No.14")
+    eyebrow = str(cfg.get("eyebrow") or "设计工程双周刊")
+    title = str(cfg.get("title") or "用确定性色彩与流体排印重塑品牌数字触点")
+    lead = str(
+        cfg.get("lead")
+        or "从单一种子色自动推导浅深双极性安全色阶，到无断点 Utopia 流体字阶与跨客户端邮件模板，让每一处触达都保持出版级清晰度与无障碍可读性。"
+    )
+    cta_label = str(cfg.get("cta_label") or "阅读完整工程手记")
+    cta_url = str(cfg.get("cta_url") or "https://qinghe-studio.example/notes/issue-14")
+
+    default_kpis = [
+        {"label": "双模式 WCAG 达标", "value": "100%", "delta": "浅/深双极性 >= 4.5:1"},
+        {"label": "首屏加载体积", "value": "18 KB", "delta": "零外链纯内联交付"},
+        {"label": "流体视口覆盖", "value": "320–1440px", "delta": "平滑线性插值无断点"},
+    ]
+    kpis = cfg["kpis"] if "kpis" in cfg and cfg["kpis"] is not None else default_kpis
+
+    default_features = [
+        {
+            "tag": "色彩工程",
+            "title": "OKLCH 感知均匀与双模式校准",
+            "desc": "以单一种子色自动推导微染中性灰与高对比文本前景，在深色邮件客户端下同样清晰护眼。",
+        },
+        {
+            "tag": "流体排印",
+            "title": "Utopia 无断点字阶与空间节奏",
+            "desc": "以数学线性插值衔接手机窄屏与桌面宽屏，消除生硬跳变，保持舒适阅读行宽。",
+        },
+        {
+            "tag": "跨端兼容",
+            "title": "MJML 级表格骨架与 Outlook 护栏",
+            "desc": "采用 presentation 布局表、全内联样式与 MSO 条件注释，主流客户端稳定呈现。",
+        },
+        {
+            "tag": "无障碍门禁",
+            "title": "APCA 对比度与触控热区双重验证",
+            "desc": "确保正文 APCA 达标、主按钮触控高度不低于 44px，兼顾键盘导航与屏幕阅读器。",
+        },
+    ]
+    features = cfg["features"] if "features" in cfg and cfg["features"] is not None else default_features
+
+    default_quote = {
+        "text": "优秀的设计系统不依赖炫技装饰，而是把可读性、对比度与跨端稳定性做成默认底线。",
+        "author": "林砚 · 清禾设计系统负责人",
+    }
+    quote_obj = cfg["quote"] if "quote" in cfg else default_quote
+
+    footer_note = str(
+        cfg.get("footer_note")
+        or "您收到此邮件是因为订阅了清禾设计工坊工程双周刊。我们每月仅发送两期精选内容。"
+    )
+    contact_email = str(cfg.get("contact_email") or "editorial@qinghe-studio.example")
+    website = str(cfg.get("website") or "https://qinghe-studio.example")
+    unsubscribe_url = str(cfg.get("unsubscribe_url") or "https://qinghe-studio.example/unsubscribe")
+
+    esc = html.escape
+    sections: list[str] = ["header", "hero"]
+
+    # KPI 3 列网格（移动端 <= 600px 自动堆叠为单列）
+    kpi_block_html = ""
+    if kpis:
+        sections.append("kpis")
+        kpi_cells: list[str] = []
+        kpi_count = len(kpis)
+        cell_pct = f"{100.0 / max(1, kpi_count):.2f}%"
+        for idx, item in enumerate(kpis):
+            pad_l = "0" if idx == 0 else "6px"
+            pad_r = "0" if idx == kpi_count - 1 else "6px"
+            kpi_cells.append(
+                f'<td class="email-stack" width="{cell_pct}" valign="top" '
+                f'style="width:{cell_pct};padding:6px {pad_r} 6px {pad_l};vertical-align:top;box-sizing:border-box;">'
+                f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" class="em-card-alt em-border" '
+                f'style="width:100%;background-color:{l_card_alt};border:1px solid {l_border};border-radius:10px;border-collapse:separate;">'
+                f'<tr><td style="padding:16px 14px;overflow-wrap:anywhere;">'
+                f'<div class="em-sec" style="font-family:{body_font};font-size:14px;line-height:1.4;color:{l_sec};margin:0 0 6px 0;">{esc(str(item.get("label", "")))}</div>'
+                f'<div class="em-ink" style="font-family:{display_font};font-size:24px;line-height:1.2;font-weight:700;color:{l_ink};margin:0 0 4px 0;">{esc(str(item.get("value", "")))}</div>'
+                f'<div class="em-muted" style="font-family:{body_font};font-size:14px;line-height:1.4;color:{l_muted};margin:0;">{esc(str(item.get("delta", "")))}</div>'
+                f'</td></tr></table></td>'
+            )
+        kpi_block_html = (
+            f'<tr><td class="email-pad" style="padding:8px 28px 20px 28px;">'
+            f'<h2 class="em-ink" style="font-family:{display_font};font-size:20px;line-height:1.3;font-weight:700;color:{l_ink};margin:0 0 12px 0;">核心指标概览</h2>'
+            f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="width:100%;border-collapse:collapse;">'
+            f'<tr>{"".join(kpi_cells)}</tr>'
+            f'</table></td></tr>'
+        )
+
+    # 特色双栏卡片（桌面 2 列并排，移动端 <= 600px 自动单列堆叠）
+    features_block_html = ""
+    if features:
+        sections.append("features")
+        feat_rows: list[str] = []
+        for row_start in range(0, len(features), 2):
+            pair = features[row_start : row_start + 2]
+            row_cells: list[str] = []
+            for col_idx, feat in enumerate(pair):
+                pad_l = "0" if col_idx == 0 else "7px"
+                pad_r = "7px" if (col_idx == 0 and len(pair) == 2) else "0"
+                col_w = "50%" if len(pair) == 2 else "100%"
+                row_cells.append(
+                    f'<td class="email-stack" width="{col_w}" valign="top" '
+                    f'style="width:{col_w};padding:7px {pad_r} 7px {pad_l};vertical-align:top;box-sizing:border-box;">'
+                    f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" class="em-card-alt em-border" '
+                    f'style="width:100%;background-color:{l_card_alt};border:1px solid {l_border};border-radius:10px;border-collapse:separate;">'
+                    f'<tr><td style="padding:18px 16px;overflow-wrap:anywhere;">'
+                    f'<span class="em-badge" style="display:inline-block;padding:4px 10px;border-radius:999px;background-color:{l_accent_soft};color:{l_accent_soft_fg};font-family:{body_font};font-size:14px;line-height:1.35;font-weight:600;margin:0 0 10px 0;">{esc(str(feat.get("tag", "专题")))}</span>'
+                    f'<h3 class="em-ink" style="font-family:{display_font};font-size:18px;line-height:1.35;font-weight:700;color:{l_ink};margin:0 0 8px 0;">{esc(str(feat.get("title", "")))}</h3>'
+                    f'<p class="em-sec" style="font-family:{body_font};font-size:16px;line-height:1.6;color:{l_sec};margin:0;">{esc(str(feat.get("desc", "")))}</p>'
+                    f'</td></tr></table></td>'
+                )
+            feat_rows.append(f'<tr>{"".join(row_cells)}</tr>')
+        features_block_html = (
+            f'<tr><td class="email-pad" style="padding:4px 28px 20px 28px;">'
+            f'<h2 class="em-ink" style="font-family:{display_font};font-size:20px;line-height:1.3;font-weight:700;color:{l_ink};margin:0 0 10px 0;">本期精选专题</h2>'
+            f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="width:100%;border-collapse:collapse;">'
+            f'{"".join(feat_rows)}'
+            f'</table></td></tr>'
+        )
+
+    # 可选引用卡
+    quote_block_html = ""
+    if isinstance(quote_obj, dict) and str(quote_obj.get("text") or "").strip():
+        sections.append("quote")
+        q_text = esc(str(quote_obj.get("text", "")))
+        q_author = esc(str(quote_obj.get("author", "")))
+        quote_block_html = (
+            f'<tr><td class="email-pad" style="padding:4px 28px 24px 28px;">'
+            f'<h2 class="em-ink" style="font-family:{display_font};font-size:20px;line-height:1.3;font-weight:700;color:{l_ink};margin:0 0 10px 0;">编者手记</h2>'
+            f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" class="em-card-alt em-border-accent" '
+            f'style="width:100%;background-color:{l_card_alt};border:1px solid {l_border};border-left:4px solid {l_accent};border-radius:0 10px 10px 0;border-collapse:separate;">'
+            f'<tr><td style="padding:18px 20px;overflow-wrap:anywhere;">'
+            f'<blockquote style="margin:0;padding:0;">'
+            f'<p class="em-ink" style="font-family:{display_font};font-size:17px;line-height:1.65;color:{l_ink};margin:0 0 8px 0;">“{q_text}”</p>'
+            f'<p class="em-sec" style="font-family:{body_font};font-size:14px;line-height:1.5;color:{l_sec};margin:0;">— {q_author}</p>'
+            f'</blockquote></td></tr></table></td></tr>'
+        )
+
+    sections.append("footer")
+
+    # 双模式深色覆盖规则（同时兼容 @media (prefers-color-scheme: dark) 与 html[data-theme="dark"]）
+    dark_rules_body = (
+        f"    html, body, .em-bg {{ background-color: {d_bg} !important; color: {d_ink} !important; }}\n"
+        f"    .em-card {{ background-color: {d_card} !important; border-color: {d_border} !important; }}\n"
+        f"    .em-card-alt {{ background-color: {d_card_alt} !important; border-color: {d_border} !important; }}\n"
+        f"    .em-border {{ border-color: {d_border} !important; }}\n"
+        f"    .em-border-accent {{ border-color: {d_border} !important; border-left-color: {d_accent} !important; }}\n"
+        f"    .em-ink {{ color: {d_ink} !important; }}\n"
+        f"    .em-sec {{ color: {d_sec} !important; }}\n"
+        f"    .em-muted {{ color: {d_muted} !important; }}\n"
+        f"    .em-accent {{ color: {d_accent} !important; }}\n"
+        f"    .em-badge {{ background-color: {d_accent_soft} !important; color: {d_accent_soft_fg} !important; }}\n"
+        f"    .em-cta-cell {{ background-color: {d_cta_bg} !important; border-color: {d_border_strong} !important; }}\n"
+        f"    .em-cta {{ background-color: {d_cta_bg} !important; color: {d_cta_fg} !important; }}\n"
+        f"    .em-link {{ color: {d_accent} !important; }}\n"
+        f"    a:focus-visible {{ outline: 2px solid {d_focus} !important; outline-offset: 2px !important; }}\n"
+    )
+    dark_attr_rules = "\n".join(
+        f"    html[data-theme=\"dark\"] {line.strip()}"
+        for line in dark_rules_body.strip().splitlines()
+        if line.strip()
+    )
+    # 修正 html[data-theme="dark"] html, body 选择器避免嵌套
+    dark_attr_rules = dark_attr_rules.replace(
+        'html[data-theme="dark"] html, body, .em-bg',
+        'html[data-theme="dark"], html[data-theme="dark"] body, html[data-theme="dark"] .em-bg',
+    )
+
+    fluid_h1 = compute_utopia_clamp(24.0, 32.0)
+
+    rendered = f"""<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="X-UA-Compatible" content="IE=edge">
+  <meta name="color-scheme" content="light dark">
+  <meta name="supported-color-schemes" content="light dark">
+  <title>{esc(brand)} — {esc(title)}</title>
+  <style>
+    :root {{
+      color-scheme: light dark;
+      supported-color-schemes: light dark;
+    }}
+    html, body {{
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      font-size: 16px;
+      line-height: 1.6;
+      background-color: {l_bg};
+      color: {l_ink};
+      -webkit-text-size-adjust: 100%;
+      -ms-text-size-adjust: 100%;
+    }}
+    table, td {{
+      mso-table-lspace: 0pt;
+      mso-table-rspace: 0pt;
+      box-sizing: border-box;
+    }}
+    .email-container {{
+      width: 100%;
+      max-width: 600px;
+      margin: 0 auto;
+    }}
+    .em-h1 {{
+      font-size: {fluid_h1};
+    }}
+    a:focus-visible {{
+      outline: 2px solid {l_focus};
+      outline-offset: 2px;
+      border-radius: 6px;
+    }}
+    @media only screen and (max-width: 600px) {{
+      .email-container {{
+        width: 100% !important;
+        max-width: 100% !important;
+      }}
+      .email-outer {{
+        padding: 12px 8px !important;
+      }}
+      .email-pad {{
+        padding-left: 16px !important;
+        padding-right: 16px !important;
+      }}
+      .email-stack {{
+        display: block !important;
+        width: 100% !important;
+        max-width: 100% !important;
+        padding-left: 0 !important;
+        padding-right: 0 !important;
+        box-sizing: border-box !important;
+      }}
+      .em-cta-table {{
+        width: 100% !important;
+      }}
+      .em-cta {{
+        display: block !important;
+        width: 100% !important;
+        text-align: center !important;
+        box-sizing: border-box !important;
+      }}
+    }}
+    @media (prefers-color-scheme: dark) {{
+{dark_rules_body}    }}
+{dark_attr_rules}
+    @media (prefers-reduced-motion: reduce) {{
+      *, *::before, *::after {{
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+        scroll-behavior: auto !important;
+      }}
+    }}
+  </style>
+  <!--[if mso]>
+  <style type="text/css">
+    body, table, td, p, a, h1, h2, h3 {{ font-family: Arial, 'Microsoft YaHei', sans-serif !important; }}
+  </style>
+  <![endif]-->
+</head>
+<body class="em-bg" style="margin:0;padding:0;width:100%;background-color:{l_bg};color:{l_ink};font-family:{body_font};font-size:16px;line-height:1.6;">
+  <div style="display:none;max-height:0;max-width:0;overflow:hidden;opacity:0;mso-hide:all;" aria-hidden="true">{esc(preheader)}</div>
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" class="em-bg" style="width:100%;background-color:{l_bg};border-collapse:collapse;">
+    <tr>
+      <td align="center" class="email-outer" style="padding:24px 12px;">
+        <!--[if mso]>
+        <table role="presentation" align="center" width="600" cellpadding="0" cellspacing="0" border="0"><tr><td>
+        <![endif]-->
+        <div class="email-container" style="width:100%;max-width:600px;margin:0 auto;">
+          <header>
+            <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="width:100%;border-collapse:collapse;margin:0 0 14px 0;">
+              <tr>
+                <td class="email-stack" valign="middle" style="padding:4px 0;text-align:left;vertical-align:middle;overflow-wrap:anywhere;">
+                  <div class="em-ink" style="font-family:{display_font};font-size:18px;line-height:1.3;font-weight:700;color:{l_ink};">{esc(brand)}</div>
+                  <div class="em-sec" style="font-family:{body_font};font-size:14px;line-height:1.4;color:{l_sec};">{esc(subtitle)}</div>
+                </td>
+                <td class="email-stack" valign="middle" style="padding:4px 0;text-align:right;vertical-align:middle;">
+                  <span class="em-badge" style="display:inline-block;padding:6px 12px;border-radius:999px;background-color:{l_accent_soft};color:{l_accent_soft_fg};font-family:{body_font};font-size:14px;line-height:1.3;font-weight:600;">{esc(issue_badge)}</span>
+                </td>
+              </tr>
+            </table>
+          </header>
+
+          <main>
+            <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" class="em-card em-border" style="width:100%;background-color:{l_card};border:1px solid {l_border};border-radius:14px;border-collapse:separate;">
+              <tr>
+                <td class="email-pad" style="padding:28px 28px 20px 28px;overflow-wrap:anywhere;">
+                  <div class="em-accent" style="font-family:{body_font};font-size:14px;line-height:1.4;font-weight:700;letter-spacing:0.04em;color:{l_accent};margin:0 0 10px 0;">{esc(eyebrow)}</div>
+                  <h1 class="em-ink em-h1" style="font-family:{display_font};font-size:28px;line-height:1.25;font-weight:700;color:{l_ink};margin:0 0 14px 0;overflow-wrap:anywhere;">{esc(title)}</h1>
+                  <p class="em-sec" style="font-family:{body_font};font-size:16px;line-height:1.65;color:{l_sec};margin:0 0 22px 0;overflow-wrap:anywhere;">{esc(lead)}</p>
+                  <table role="presentation" cellpadding="0" cellspacing="0" border="0" class="em-cta-table" style="border-collapse:separate;">
+                    <tr>
+                      <td align="center" class="em-cta-cell" style="border-radius:10px;background-color:{l_cta_bg};border:1px solid {l_border_strong};">
+                        <a href="{esc(cta_url)}" class="em-cta" style="display:inline-block;min-height:44px;padding:12px 26px;font-family:{body_font};font-size:16px;line-height:22px;font-weight:700;color:{l_cta_fg};background-color:{l_cta_bg};text-decoration:none;border-radius:10px;box-sizing:border-box;">{esc(cta_label)}</a>
+                      </td>
+                    </tr>
+                  </table>
+                </td>
+              </tr>
+{kpi_block_html}
+{features_block_html}
+{quote_block_html}
+            </table>
+          </main>
+
+          <footer>
+            <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="width:100%;border-collapse:collapse;margin:16px 0 0 0;">
+              <tr>
+                <td class="email-pad" style="padding:12px 16px;text-align:center;overflow-wrap:anywhere;">
+                  <p class="em-sec" style="font-family:{body_font};font-size:14px;line-height:1.6;color:{l_sec};margin:0 0 10px 0;">{esc(footer_note)}</p>
+                  <p style="margin:0;font-family:{body_font};font-size:14px;line-height:1.6;">
+                    <a href="mailto:{esc(contact_email)}" class="em-link" style="display:inline-block;min-height:44px;line-height:24px;padding:10px 10px;color:{l_accent};text-decoration:underline;box-sizing:border-box;overflow-wrap:anywhere;">{esc(contact_email)}</a>
+                    <a href="{esc(website)}" class="em-link" style="display:inline-block;min-height:44px;line-height:24px;padding:10px 10px;color:{l_accent};text-decoration:underline;box-sizing:border-box;overflow-wrap:anywhere;">访问官网</a>
+                    <a href="{esc(unsubscribe_url)}" class="em-link" style="display:inline-block;min-height:44px;line-height:24px;padding:10px 10px;color:{l_accent};text-decoration:underline;box-sizing:border-box;">管理订阅与退订</a>
+                  </p>
+                </td>
+              </tr>
+            </table>
+          </footer>
+        </div>
+        <!--[if mso]>
+        </td></tr></table>
+        <![endif]-->
+      </td>
+    </tr>
+  </table>
+</body>
+</html>
+"""
+
+    out_path = Path(out_html)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(rendered, encoding="utf-8")
+
+    return {
+        "ok": True,
+        "html": str(out_path),
+        "palette": bundle["source"],
+        "seed_hex": bundle.get("seed_hex"),
+        "sections": sections,
+        "bytes": len(rendered.encode("utf-8")),
+        "inline_style_count": len(re.findall(r'\bstyle="[^"]+"', rendered)),
+        "has_mso_guards": "<!--[if mso]>" in rendered,
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     configure_utf8_stdio()
     parser = argparse.ArgumentParser(
@@ -7432,6 +7935,8 @@ def main(argv: list[str] | None = None) -> int:
     p_tok.add_argument("--out-dir", type=Path, required=True, help="输出目录")
     p_tok.add_argument("--palette", default="warm-editorial", help="预设色板名")
     p_tok.add_argument("--accent", help="自定义品牌强调色 #RRGGBB")
+    p_tok.add_argument("--seed", help="单种子色 #RRGGBB（启用动态 OKLCH 主题）")
+    p_tok.add_argument("--seed-scheme", default="tonal", choices=palette.SEED_SCHEMES, help="种子色和谐方案")
     p_tok.add_argument("--reference-image", type=Path, help="标杆参考图路径（自动抽色）")
     p_tok.add_argument("--font-style", help="字体预设名")
     p_tok.add_argument("--brand", default="清禾设计系统", help="品牌或系统名称")
@@ -7461,6 +7966,8 @@ def main(argv: list[str] | None = None) -> int:
     p_docs.add_argument("--out-dir", type=Path, required=True, help="输出目录")
     p_docs.add_argument("--palette", default="warm-editorial", help="预设色板名")
     p_docs.add_argument("--accent", help="自定义品牌强调色 #RRGGBB")
+    p_docs.add_argument("--seed", help="单种子色 #RRGGBB（启用动态 OKLCH 主题）")
+    p_docs.add_argument("--seed-scheme", default="tonal", choices=palette.SEED_SCHEMES, help="种子色和谐方案")
     p_docs.add_argument("--reference-image", type=Path, help="标杆参考图路径（自动抽色）")
     p_docs.add_argument("--font-style", help="字体预设名")
     p_docs.add_argument("--brand", default="清禾设计系统", help="品牌或系统名称")
@@ -7494,10 +8001,23 @@ def main(argv: list[str] | None = None) -> int:
     p_cmp.add_argument("--palette", default="warm-editorial", help="看板色板名")
     p_cmp.add_argument("--json", action="store_true", help="以 JSON 格式输出结果")
 
+    p_em = sub.add_parser("email", help="生成 MJML 级跨客户端安全响应式邮件 HTML")
+    p_em.add_argument("--spec", type=Path, help="可选：JSON 邮件内容配置")
+    p_em.add_argument("--brand", help="品牌名称")
+    p_em.add_argument("--title", help="邮件主标题")
+    p_em.add_argument("--lead", help="邮件导语")
+    p_em.add_argument("--cta-label", help="主按钮文案")
+    p_em.add_argument("--cta-url", help="主按钮链接")
+    p_em.add_argument("--palette", default="warm-editorial", help="预设色板名")
+    p_em.add_argument("--seed", help="单种子色 #RRGGBB（启用动态 OKLCH 主题）")
+    p_em.add_argument("--seed-scheme", default="tonal", choices=palette.SEED_SCHEMES, help="种子色和谐方案")
+    p_em.add_argument("--out", type=Path, required=True, help="输出 HTML 路径")
+    p_em.add_argument("--json", action="store_true", help="以 JSON 格式输出结果")
+
     args = parser.parse_args(argv)
     if args.cmd == "tokens":
         parsed_formats = _normalize_token_formats(args.formats) if args.formats else None
-        if args.react and not args.vue and not args.docs and not parsed_formats:
+        if args.react and not args.vue and not args.docs and not parsed_formats and not args.seed:
             res = export_react_kit(
                 args.out_dir,
                 palette_name=args.palette,
@@ -7515,6 +8035,8 @@ def main(argv: list[str] | None = None) -> int:
                 font_style=args.font_style,
                 brand_name=args.brand,
                 formats=parsed_formats,
+                seed_hex=args.seed,
+                seed_scheme=args.seed_scheme,
             )
             if args.react:
                 rk = export_react_kit(
@@ -7544,6 +8066,8 @@ def main(argv: list[str] | None = None) -> int:
                     reference_image=args.reference_image,
                     font_style=args.font_style,
                     brand_name=args.brand,
+                    seed_hex=args.seed,
+                    seed_scheme=args.seed_scheme,
                 )
                 res["files"].update(dk["files"])
     elif args.cmd == "react-kit":
@@ -7570,6 +8094,8 @@ def main(argv: list[str] | None = None) -> int:
             reference_image=args.reference_image,
             font_style=args.font_style,
             brand_name=args.brand,
+            seed_hex=args.seed,
+            seed_scheme=args.seed_scheme,
         )
     elif args.cmd == "web-components":
         res = export_web_components(
@@ -7591,6 +8117,27 @@ def main(argv: list[str] | None = None) -> int:
             reference_image=args.reference_image,
             font_style=args.font_style,
             spec=spec_obj,
+        )
+    elif args.cmd == "email":
+        spec_obj = read_json(args.spec) if args.spec else {}
+        if not isinstance(spec_obj, dict):
+            raise ValueError("--spec 必须是 JSON 对象。")
+        if args.brand:
+            spec_obj["brand"] = args.brand
+        if args.title:
+            spec_obj["title"] = args.title
+        if args.lead:
+            spec_obj["lead"] = args.lead
+        if args.cta_label:
+            spec_obj["cta_label"] = args.cta_label
+        if args.cta_url:
+            spec_obj["cta_url"] = args.cta_url
+        res = build_responsive_email(
+            spec_obj,
+            args.out,
+            palette_name=args.palette,
+            seed_hex=args.seed,
+            seed_scheme=args.seed_scheme,
         )
     else:
         res = build_redesign_compare(

@@ -77,6 +77,10 @@ SCIENTIFIC_SERIES_HEXES: tuple[str, ...] = (
 # 四类色觉缺陷（CVD）仿真模式：红色盲 / 绿色盲 / 蓝色盲 / 全色盲
 CVD_MODES: tuple[str, ...] = ("protanopia", "deuteranopia", "tritanopia", "achromatopsia")
 
+# 单种子色动态 OKLCH 主题和谐方案（融合 material-color-utilities & adobe/leonardo）
+SEED_SCHEMES: tuple[str, ...] = ("tonal", "analogous", "split-complementary", "monochrome")
+_HEX_STRICT_RE = re.compile(r"^#?(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
+
 # Viénot, Brettel & Mollon (1999) 线性 sRGB 精确锥体投影矩阵
 _CVD_PROTAN_MAT: tuple[tuple[float, float, float], ...] = (
     (0.152286, 1.052583, -0.204868),
@@ -380,7 +384,7 @@ def generate_tonal_scale(accent_hex: str) -> dict[str, str]:
         "200": (0.86, base_c * 0.50),
         "300": (0.77, base_c * 0.74),
         "400": (0.69, base_c * 0.92),
-        "500": (max(0.52, min(0.66, aL)), base_c),
+        "500": (max(0.58, min(0.63, aL)), base_c),
         "600": (0.50, base_c * 0.96),
         "700": (0.42, base_c * 0.84),
         "800": (0.34, base_c * 0.68),
@@ -544,6 +548,322 @@ def export_latex_xcolor(theme: dict[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _validate_seed_hex(seed_hex: str) -> str:
+    """严格校验 #RGB/#RRGGBB 种子色输入并返回大写 #RRGGBB。"""
+    if not isinstance(seed_hex, str) or not _HEX_STRICT_RE.fullmatch(seed_hex.strip()):
+        raise ValueError(f"非法种子色 {seed_hex!r}，须为 #RGB 或 #RRGGBB 格式。")
+    return format_hex(seed_hex)
+
+
+def _solve_oklch_for_contrast(
+    base_hex: str,
+    bg_hexes: tuple[str, ...],
+    *,
+    dark_bg: bool,
+    min_wcag: float = 4.5,
+    min_lc: float = 0.0,
+) -> str:
+    """对标 Adobe Leonardo：沿 OKLCH 明度轴二分反推，在保持色相的前提下满足所有背景的 WCAG 与 APCA 对比度且零 Tailwind 泄漏。"""
+    norm_bgs = tuple(format_hex(b) for b in bg_hexes)
+    bg_rgbs = tuple(parse_hex(b) for b in norm_bgs)
+
+    def _passes(cand_hex: str) -> bool:
+        c_rgb = parse_hex(cand_hex)
+        for bg_h, bg_rgb in zip(norm_bgs, bg_rgbs):
+            if contrast_ratio(c_rgb, bg_rgb) < min_wcag:
+                return False
+            if min_lc > 0.0 and abs(apca_contrast(cand_hex, bg_h)) < min_lc:
+                return False
+        return True
+
+    cand = nudge_away_from_tailwind(format_hex(base_hex))
+    if not norm_bgs or _passes(cand):
+        return cand
+
+    L0, C0, h0 = hex_to_oklch(cand)
+    chroma_scales = (1.0, 0.82, 0.62, 0.42, 0.24, 0.10, 0.0)
+    for scale in chroma_scales:
+        c_try = C0 * scale
+        extreme_L = 0.985 if dark_bg else 0.03
+        extreme_hex = nudge_away_from_tailwind(oklch_to_hex(extreme_L, c_try, h0))
+        if not _passes(extreme_hex):
+            continue
+        # 二分查找距 L0 最近的合法明度
+        if dark_bg:
+            lo, hi = max(0.03, L0), extreme_L
+            best = extreme_hex
+            for _ in range(20):
+                mid = (lo + hi) * 0.5
+                trial = nudge_away_from_tailwind(oklch_to_hex(mid, c_try, h0))
+                if _passes(trial):
+                    best = trial
+                    hi = mid
+                else:
+                    lo = mid
+            return best
+        lo, hi = extreme_L, min(0.985, L0)
+        best = extreme_hex
+        for _ in range(20):
+            mid = (lo + hi) * 0.5
+            trial = nudge_away_from_tailwind(oklch_to_hex(mid, c_try, h0))
+            if _passes(trial):
+                best = trial
+                lo = mid
+            else:
+                hi = mid
+        return best
+
+    # 兜底：复用既有 ensure_apca_contrast / ensure_contrast_all
+    if min_lc > 0.0 and norm_bgs:
+        fb = ensure_apca_contrast(cand, norm_bgs[0], dark_bg=dark_bg, min_lc=min_lc, min_wcag=min_wcag)
+        if _passes(fb):
+            return nudge_away_from_tailwind(fb)
+    return ensure_contrast_all(cand, norm_bgs, dark_bg=dark_bg, min_ratio=min_wcag)
+
+
+def _calibrate_semantic_cvd(
+    *,
+    is_dark: bool,
+    bg_hexes: tuple[str, ...],
+    accent_hex: str,
+    min_de: float = 12.0,
+) -> tuple[dict[str, str], dict[str, Any]]:
+    """生成并校准 pass/warn/fail/info 四语义色，保证对背景 WCAG ≥ 4.5:1 且红盲/绿盲下 pass/fail ΔE ≥ min_de。"""
+    if is_dark:
+        pass_init = oklch_to_hex(0.78, 0.13, 172.0)
+        warn_init = oklch_to_hex(0.82, 0.14, 82.0)
+        fail_init = oklch_to_hex(0.64, 0.19, 24.0)
+        info_init = oklch_to_hex(0.74, 0.13, 242.0)
+    else:
+        pass_init = oklch_to_hex(0.45, 0.13, 172.0)
+        warn_init = oklch_to_hex(0.50, 0.14, 72.0)
+        fail_init = oklch_to_hex(0.42, 0.19, 24.0)
+        info_init = oklch_to_hex(0.44, 0.14, 242.0)
+
+    pass_hex = _solve_oklch_for_contrast(pass_init, bg_hexes, dark_bg=is_dark, min_wcag=4.55)
+    warn_hex = _solve_oklch_for_contrast(warn_init, bg_hexes, dark_bg=is_dark, min_wcag=4.55)
+    fail_hex = _solve_oklch_for_contrast(fail_init, bg_hexes, dark_bg=is_dark, min_wcag=4.55)
+    info_hex = _solve_oklch_for_contrast(info_init, bg_hexes, dark_bg=is_dark, min_wcag=4.55)
+
+    def _pair_min_de(p_h: str, f_h: str) -> float:
+        rep = audit_palette_cvd({"pass": p_h, "fail": f_h}, min_delta_e=min_de)
+        return min(
+            float(rep["modes"]["protanopia"]["min_delta_e"]),
+            float(rep["modes"]["deuteranopia"]["min_delta_e"]),
+        )
+
+    if _pair_min_de(pass_hex, fail_hex) < min_de:
+        # 拉开 pass（偏青绿、高明度/高对比）与 fail（偏深绯红、低明度或反向明度）在红绿色盲下的感知距离
+        candidates = (
+            ((0.82, 0.14, 188.0), (0.58, 0.21, 22.0))
+            if is_dark
+            else ((0.50, 0.13, 192.0), (0.34, 0.18, 22.0))
+        )
+        p_try = _solve_oklch_for_contrast(oklch_to_hex(*candidates[0]), bg_hexes, dark_bg=is_dark, min_wcag=4.55)
+        f_try = _solve_oklch_for_contrast(oklch_to_hex(*candidates[1]), bg_hexes, dark_bg=is_dark, min_wcag=4.55)
+        if _pair_min_de(p_try, f_try) >= _pair_min_de(pass_hex, fail_hex):
+            pass_hex, fail_hex = p_try, f_try
+
+        # 若仍不足，沿青蓝/深红微调多组候选确保 ΔE >= min_de
+        if _pair_min_de(pass_hex, fail_hex) < min_de:
+            step_grid = (
+                ((0.86, 0.12, 196.0), (0.54, 0.20, 18.0)),
+                ((0.88, 0.10, 202.0), (0.52, 0.19, 16.0)),
+            ) if is_dark else (
+                ((0.46, 0.14, 200.0), (0.30, 0.16, 18.0)),
+                ((0.52, 0.12, 205.0), (0.26, 0.14, 16.0)),
+            )
+            for p_spec, f_spec in step_grid:
+                p_c = _solve_oklch_for_contrast(oklch_to_hex(*p_spec), bg_hexes, dark_bg=is_dark, min_wcag=4.55)
+                f_c = _solve_oklch_for_contrast(oklch_to_hex(*f_spec), bg_hexes, dark_bg=is_dark, min_wcag=4.55)
+                if _pair_min_de(p_c, f_c) >= min_de:
+                    pass_hex, fail_hex = p_c, f_c
+                    break
+
+    sem_colors = {
+        "pass": nudge_away_from_tailwind(pass_hex),
+        "warn": nudge_away_from_tailwind(warn_hex),
+        "fail": nudge_away_from_tailwind(fail_hex),
+        "info": nudge_away_from_tailwind(info_hex),
+    }
+    cvd_report = audit_palette_cvd(
+        {**sem_colors, "accent": nudge_away_from_tailwind(accent_hex)},
+        min_delta_e=min_de,
+    )
+    return sem_colors, cvd_report
+
+
+def generate_theme_from_seed(
+    seed_hex: str,
+    *,
+    scheme: str = "tonal",
+    polarity: str = "light",
+    target_body_lc: float = 75.0,
+    name: str | None = None,
+) -> dict[str, Any]:
+    """单种子色动态 OKLCH 主题引擎：融合 Material Color Utilities 和谐派生与 Adobe Leonardo 目标对比度反推。"""
+    seed_norm = _validate_seed_hex(seed_hex)
+    scheme_key = str(scheme or "").strip().lower()
+    if scheme_key not in SEED_SCHEMES:
+        raise ValueError(f"未知和谐方案 {scheme!r}，可选：{', '.join(SEED_SCHEMES)}")
+    pol_key = str(polarity or "").strip().lower()
+    if pol_key not in ("light", "dark"):
+        raise ValueError(f"未知极性 {polarity!r}，须为 'light' 或 'dark'。")
+    is_dark = pol_key == "dark"
+    req_body_lc = float(target_body_lc)
+
+    sL, sC, sh = hex_to_oklch(seed_norm)
+    eff_c = max(0.055, min(0.22, sC))
+
+    # 1. 沿种子色相注入极低彩度（C <= 0.012）的微染中性灰十阶色阶
+    neutral_stops = {
+        "50": (0.975, 0.006),
+        "100": (0.945, 0.008),
+        "200": (0.895, 0.010),
+        "300": (0.820, 0.011),
+        "400": (0.685, 0.012),
+        "500": (0.545, 0.012),
+        "600": (0.430, 0.011),
+        "700": (0.335, 0.010),
+        "800": (0.255, 0.009),
+        "900": (0.195, 0.008),
+        "950": (0.145, 0.007),
+    }
+    neutral_scale = {
+        k: nudge_away_from_tailwind(oklch_to_hex(L, min(0.012, C), sh))
+        for k, (L, C) in neutral_stops.items()
+    }
+
+    if is_dark:
+        surface_1 = neutral_scale["950"]
+        surface_2 = neutral_scale["900"]
+        surface_3 = nudge_away_from_tailwind(oklch_to_hex(0.245, 0.010, sh))
+    else:
+        surface_1 = neutral_scale["50"]
+        surface_2 = nudge_away_from_tailwind(oklch_to_hex(0.990, 0.004, sh))
+        surface_3 = neutral_scale["100"]
+
+    surfaces = {
+        "surface_1": surface_1,
+        "surface_2": surface_2,
+        "surface_3": surface_3,
+    }
+    bg = surface_1
+    surface = surface_2
+    bg_pair = (bg, surface)
+
+    # 2. Primary（主强调色）：源自种子色，防撞色并对 bg 校准 WCAG >= 4.5:1
+    accent = _solve_oklch_for_contrast(seed_norm, (bg,), dark_bg=is_dark, min_wcag=4.6)
+    accent_scale = generate_tonal_scale(accent)
+
+    # 3. Secondary（辅色）与 Tertiary（第三点缀色）：按 scheme 推导色相与彩度
+    scheme_specs: dict[str, tuple[tuple[float, float], tuple[float, float]]] = {
+        "tonal": ((8.0, 0.48), (-38.0, 0.65)),
+        "analogous": ((32.0, 0.72), (-32.0, 0.72)),
+        "split-complementary": ((150.0, 0.78), (210.0, 0.78)),
+        "monochrome": ((0.0, 0.22), (12.0, 0.28)),
+    }
+    (sec_dh, sec_cf), (ter_dh, ter_cf) = scheme_specs[scheme_key]
+    base_mid_L = 0.72 if is_dark else 0.46
+    sec_raw = nudge_away_from_tailwind(oklch_to_hex(base_mid_L, eff_c * sec_cf, (sh + sec_dh) % 360.0))
+    ter_raw = nudge_away_from_tailwind(oklch_to_hex(base_mid_L, eff_c * ter_cf, (sh + ter_dh) % 360.0))
+    secondary = _solve_oklch_for_contrast(sec_raw, (bg,), dark_bg=is_dark, min_wcag=4.55)
+    tertiary = _solve_oklch_for_contrast(ter_raw, (bg,), dark_bg=is_dark, min_wcag=4.55)
+    secondary_scale = generate_tonal_scale(secondary)
+    tertiary_scale = generate_tonal_scale(tertiary)
+
+    # 4. 目标对比度二分反推：正文 ink 与次要文本 text_secondary
+    ink_init = neutral_scale["50"] if is_dark else neutral_scale["950"]
+    ink = _solve_oklch_for_contrast(ink_init, bg_pair, dark_bg=is_dark, min_wcag=4.55, min_lc=req_body_lc)
+
+    sec_text_init = neutral_scale["300"] if is_dark else neutral_scale["700"]
+    text_secondary = _solve_oklch_for_contrast(sec_text_init, bg_pair, dark_bg=is_dark, min_wcag=4.55, min_lc=60.0)
+
+    muted_init = neutral_scale["400"] if is_dark else neutral_scale["500"]
+    text_muted = _solve_oklch_for_contrast(muted_init, bg_pair, dark_bg=is_dark, min_wcag=4.55, min_lc=45.0)
+
+    accent_fg = _solve_oklch_for_contrast(
+        accent_scale["400"] if is_dark else accent_scale["600"],
+        bg_pair,
+        dark_bg=is_dark,
+        min_wcag=4.55,
+    )
+    accent_soft = (
+        nudge_away_from_tailwind(oklch_to_hex(0.28, eff_c * 0.42, sh))
+        if is_dark
+        else accent_scale["50"]
+    )
+    border_subtle = neutral_scale["700"] if is_dark else neutral_scale["200"]
+    border_strong = neutral_scale["600"] if is_dark else neutral_scale["300"]
+    focus_ring = _solve_oklch_for_contrast(
+        accent_scale["300"] if is_dark else accent_scale["600"],
+        (bg,),
+        dark_bg=is_dark,
+        min_wcag=3.2,
+    )
+
+    # 5. 四语义色 CVD 可分性校准（protanopia / deuteranopia 下 pass vs fail ΔE >= 12.0）
+    sem_cvd, cvd_audit = _calibrate_semantic_cvd(
+        is_dark=is_dark,
+        bg_hexes=bg_pair,
+        accent_hex=accent,
+        min_de=12.0,
+    )
+
+    semantic: dict[str, str] = {
+        "text_primary": ink,
+        "text_secondary": text_secondary,
+        "text_muted": text_muted,
+        "border_subtle": border_subtle,
+        "border_strong": border_strong,
+        "accent_fg": accent_fg,
+        "accent_soft": accent_soft,
+        "pass": sem_cvd["pass"],
+        "warn": sem_cvd["warn"],
+        "fail": sem_cvd["fail"],
+        "info": sem_cvd["info"],
+        "success": sem_cvd["pass"],
+        "warning": sem_cvd["warn"],
+        "error": sem_cvd["fail"],
+        "focus_ring": focus_ring,
+    }
+
+    series = [nudge_away_from_tailwind(c) for c in colorblind_safe_series(6, accent_hex=accent)]
+    shadow_tint = nudge_away_from_tailwind(oklch_to_hex(0.14, 0.012, sh))
+    sr, sg, sb = _parse_hex(shadow_tint)
+
+    theme_name = (name or "").strip() or f"seed-{seed_norm.lstrip('#').lower()}-{scheme_key}-{pol_key}"
+    body_lc = round(apca_contrast(ink, bg), 2)
+    body_wcag = round(contrast_ratio(parse_hex(ink), parse_hex(bg)), 4)
+
+    return {
+        "name": theme_name,
+        "palette_name": theme_name,
+        "seed_hex": seed_norm,
+        "scheme": scheme_key,
+        "polarity": pol_key,
+        "bg": bg,
+        "surface": surface,
+        "ink": ink,
+        "accent": accent,
+        "secondary": secondary,
+        "tertiary": tertiary,
+        "accent_scale": accent_scale,
+        "secondary_scale": secondary_scale,
+        "tertiary_scale": tertiary_scale,
+        "neutral_scale": neutral_scale,
+        "surfaces": surfaces,
+        "semantic": semantic,
+        "series": series,
+        "shadow_tint": shadow_tint,
+        "shadow_soft": f"0 12px 32px rgba({sr},{sg},{sb},{0.32 if is_dark else 0.14})",
+        "shadow_elevated": f"0 24px 56px rgba({sr},{sg},{sb},{0.46 if is_dark else 0.22})",
+        "apca_body_lc": body_lc,
+        "wcag_body_ratio": body_wcag,
+        "cvd_audit": cvd_audit,
+    }
+
+
 def resolve_theme(
     *,
     palette_name: str | None = None,
@@ -552,8 +872,19 @@ def resolve_theme(
     saved_theme: str | None = None,
     default_palette: str | None = None,
     default_font: str | None = None,
+    seed_hex: str | None = None,
+    scheme: str = "tonal",
+    polarity: str = "light",
 ) -> dict[str, Any] | None:
-    """解析预设色板或外部 theme.json，返回完整令牌字典（未指定则返回 None 保零入侵）。"""
+    """解析预设色板、外部 theme.json 或单种子动态色板，返回完整令牌字典（未指定则返回 None 保零入侵）。"""
+    if seed_hex is not None:
+        pal = generate_theme_from_seed(seed_hex, scheme=scheme, polarity=polarity)
+        fs_key = str(font_style or default_font or "editorial-tech").strip().lower()
+        if fs_key not in FONT_PRESETS:
+            raise ValueError(f"未知字体预设 {fs_key!r}，可选：{', '.join(FONT_PRESETS)}")
+        pal["font_style"] = fs_key
+        pal["fonts"] = FONT_PRESETS[fs_key]
+        return pal
     raw: dict[str, Any] = {}
     if theme_path is not None or saved_theme is not None:
         raw = json.loads(theme_path.read_text(encoding="utf-8-sig") if theme_path is not None else saved_theme)
@@ -857,13 +1188,34 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="yf-design OKLCH 色板、语义令牌、LaTeX xcolor、WCAG/APCA 与 CVD 色觉审计工具")
     parser.add_argument("--palette", default="warm-editorial", help="预设色板名")
     parser.add_argument("--accent", help="自定义品牌强调色 #RRGGBB（覆盖预设）")
+    parser.add_argument("--seed", help="单种子色 #RGB/#RRGGBB，动态生成完整 OKLCH 主题与色阶")
+    parser.add_argument("--scheme", choices=SEED_SCHEMES, default="tonal", help="配合 --seed 使用的和谐方案")
     parser.add_argument("--polarity", choices=("light", "dark"), default="light")
+    parser.add_argument("--target-lc", type=float, default=75.0, help="配合 --seed 使用的正文目标 APCA |Lc|（默认 75.0）")
     parser.add_argument("--format", choices=("json", "css", "latex", "tokens"), default="json")
+    parser.add_argument("--json", action="store_true", help="以 JSON 格式输出")
     parser.add_argument("--contrast", nargs=2, metavar=("FG", "BG"), help="计算两个十六进制颜色的 WCAG 对比度")
     parser.add_argument("--large", action="store_true", help="配合 --contrast 使用大字/控件 3:1 门槛")
     parser.add_argument("--cvd", action="store_true", help="输出 Brettel/Viénot 色觉缺陷（CVD）仿真与可分性审计 JSON")
     parser.add_argument("--cvd-colors", help="配合 --cvd 使用逗号分隔的自定义颜色列表，如 \"#CC2222,#229944,#1F4E79\"")
     args = parser.parse_args(argv)
+
+    if args.seed:
+        theme = generate_theme_from_seed(
+            args.seed,
+            scheme=args.scheme,
+            polarity=args.polarity,
+            target_body_lc=args.target_lc,
+        )
+        if args.cvd or args.json or args.format == "json":
+            print(json.dumps(theme, ensure_ascii=False, indent=2))
+        elif args.format == "css":
+            print(build_base_css_tokens(theme))
+        elif args.format == "latex":
+            print(export_latex_xcolor(theme))
+        else:
+            print(json.dumps(theme, ensure_ascii=False, indent=2))
+        return 0
 
     if args.cvd:
         if args.cvd_colors:
