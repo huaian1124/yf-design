@@ -1,4 +1,4 @@
-"""yf-design v5.11.0 统一薄总入口（零重依赖、毫秒级启动、38 项子命令透明透传 + 一键 11 阶段全栈 bundle 与 showcase）。"""
+"""yf-design v5.12.0 统一薄总入口（零重依赖、毫秒级启动、38 项子命令透明透传 + 一键 11 阶段全栈 bundle 与 showcase）。"""
 from __future__ import annotations
 
 import argparse
@@ -65,12 +65,12 @@ COMMAND_GROUPS: tuple[tuple[str, tuple[tuple[str, str, str], ...]], ...] = (
     (
         "审美与审阅",
         (
-            ("palette", "palette.py", "OKLCH 策展色板、十阶色阶、WCAG 2.1 + APCA-W3 (Lc) 感知对比度令牌"),
+            ("palette", "palette.py", "OKLCH 策展色板、十阶色阶、WCAG 2.1 + APCA-W3 感知对比度与 Brettel-Viénot 色觉缺陷仿真（--cvd）"),
             ("extract-palette", "extract_palette.py", "从标杆参考图抽取 OKLCH 配色方案"),
             ("audit-image", "aesthetic_audit.py", "图像灰度层次与视觉对比审计"),
             ("visual-diff", "visual_diff.py", "抗锯齿 CIE Lab ΔE76 + 窗口 SSIM 感知像素回归比对引擎与高辨识差异热力图"),
-            ("ui-audit", "ui_audit.py", "网页/应用 UI 静态 + 浅/深色真浏览器 16 条门禁（含 APCA Lc 与动效降级审计）"),
-            ("ui-kit", "ui_kit.py", "W3C DTCG/CSS/Tailwind/SCSS/Figma/SwiftUI/Android 多端令牌、React+Vue 3 无障碍组件库、离线文档站与 UI 骨架"),
+            ("ui-audit", "ui_audit.py", "网页/应用 UI 静态 + 浅/深色真浏览器 20 条门禁（含 APCA Lc、动效降级与 Axe-core R17–R20 无障碍）"),
+            ("ui-kit", "ui_kit.py", "6 端令牌、React+Vue 3+原生 Web Components 组件库、带实时色觉仿真的离线文档站与 UI 骨架"),
             ("ui-fix", "ui_refiner.py", "存量 AI 味网页/目录一键无损自动改版（APCA 护栏、动效降级、320px 修复与批改对比报告）"),
             ("review", "review_board.py", "单文件离线交互式双模式交付审阅看板 v3（滑块/差异热力图/并排三视图切换 + SSIM 徽章 + 6 领域筛选）"),
         ),

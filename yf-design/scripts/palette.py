@@ -74,6 +74,61 @@ SCIENTIFIC_SERIES_HEXES: tuple[str, ...] = (
     "#3B4249",  # 炭墨灰
 )
 
+# 四类色觉缺陷（CVD）仿真模式：红色盲 / 绿色盲 / 蓝色盲 / 全色盲
+CVD_MODES: tuple[str, ...] = ("protanopia", "deuteranopia", "tritanopia", "achromatopsia")
+
+# Viénot, Brettel & Mollon (1999) 线性 sRGB 精确锥体投影矩阵
+_CVD_PROTAN_MAT: tuple[tuple[float, float, float], ...] = (
+    (0.152286, 1.052583, -0.204868),
+    (0.114503, 0.786281, 0.099216),
+    (-0.003882, -0.048116, 1.051998),
+)
+_CVD_DEUTAN_MAT: tuple[tuple[float, float, float], ...] = (
+    (0.367322, 0.860646, -0.227968),
+    (0.280085, 0.672501, 0.047413),
+    (-0.011820, 0.042940, 0.968881),
+)
+# Brettel, Viénot & Mollon (1997) 蓝色盲双半平面线性 sRGB 投影模型（过等能白与 S 轴分离平面）
+_CVD_TRITAN_NORMAL: tuple[float, float, float] = (0.03960, -0.02831, -0.01129)
+_CVD_TRITAN_PLANE1: tuple[tuple[float, float, float], ...] = (
+    (1.01354, 0.14268, -0.15622),
+    (-0.01181, 0.87561, 0.13619),
+    (0.07707, 0.81208, 0.11085),
+)
+_CVD_TRITAN_PLANE2: tuple[tuple[float, float, float], ...] = (
+    (0.93337, 0.19999, -0.13336),
+    (0.05809, 0.82565, 0.11626),
+    (-0.37923, 1.13825, 0.24098),
+)
+
+# 离线 HTML SVG <feColorMatrix type="matrix"> 5×4 矩阵（按行展开 20 项）
+_CVD_SVG_MATRICES: dict[str, list[float]] = {
+    "protanopia": [
+        0.152286, 1.052583, -0.204868, 0.0, 0.0,
+        0.114503, 0.786281, 0.099216, 0.0, 0.0,
+        -0.003882, -0.048116, 1.051998, 0.0, 0.0,
+        0.0, 0.0, 0.0, 1.0, 0.0,
+    ],
+    "deuteranopia": [
+        0.367322, 0.860646, -0.227968, 0.0, 0.0,
+        0.280085, 0.672501, 0.047413, 0.0, 0.0,
+        -0.011820, 0.042940, 0.968881, 0.0, 0.0,
+        0.0, 0.0, 0.0, 1.0, 0.0,
+    ],
+    "tritanopia": [
+        1.01354, 0.14268, -0.15622, 0.0, 0.0,
+        -0.01181, 0.87561, 0.13619, 0.0, 0.0,
+        0.07707, 0.81208, 0.11085, 0.0, 0.0,
+        0.0, 0.0, 0.0, 1.0, 0.0,
+    ],
+    "achromatopsia": [
+        0.2126, 0.7152, 0.0722, 0.0, 0.0,
+        0.2126, 0.7152, 0.0722, 0.0, 0.0,
+        0.2126, 0.7152, 0.0722, 0.0, 0.0,
+        0.0, 0.0, 0.0, 1.0, 0.0,
+    ],
+}
+
 
 def detect_tailwind_hexes(hex_values: list[str] | set[str]) -> list[str]:
     """返回颜色集合中命中的 Tailwind 默认原值清单（大写 6 位十六进制）。"""
@@ -664,15 +719,170 @@ def build_mode_vars(mode_pal: dict[str, Any], *, is_dark: bool) -> dict[str, str
     }
 
 
+def _apply_mat3(mat: tuple[tuple[float, float, float], ...], lr: float, lg: float, lb: float) -> tuple[float, float, float]:
+    return (
+        mat[0][0] * lr + mat[0][1] * lg + mat[0][2] * lb,
+        mat[1][0] * lr + mat[1][1] * lg + mat[1][2] * lb,
+        mat[2][0] * lr + mat[2][1] * lg + mat[2][2] * lb,
+    )
+
+
+def simulate_cvd(hex_str: str, mode: str, *, severity: float = 1.0) -> str:
+    """基于 Brettel 1997 / Viénot 1999 线性 sRGB 锥体模型仿真四类色觉缺陷，返回大写 #RRGGBB。"""
+    mode_key = str(mode or "").strip().lower()
+    if mode_key not in CVD_MODES:
+        raise ValueError(f"未知色觉缺陷模式 {mode!r}，可选：{', '.join(CVD_MODES)}")
+    sev = max(0.0, min(1.0, float(severity)))
+    r, g, b = _parse_hex(hex_str)
+    if sev == 0.0:
+        return f"#{r:02X}{g:02X}{b:02X}"
+
+    lr, lg, lb = _srgb_to_lin(r / 255.0), _srgb_to_lin(g / 255.0), _srgb_to_lin(b / 255.0)
+    if mode_key == "protanopia":
+        sr, sg, sb = _apply_mat3(_CVD_PROTAN_MAT, lr, lg, lb)
+    elif mode_key == "deuteranopia":
+        sr, sg, sb = _apply_mat3(_CVD_DEUTAN_MAT, lr, lg, lb)
+    elif mode_key == "tritanopia":
+        # 按等能白与 S 轴分离平面法向量点积符号切换双半平面投影矩阵
+        dot = _CVD_TRITAN_NORMAL[0] * lr + _CVD_TRITAN_NORMAL[1] * lg + _CVD_TRITAN_NORMAL[2] * lb
+        mat = _CVD_TRITAN_PLANE1 if dot >= 0.0 else _CVD_TRITAN_PLANE2
+        sr, sg, sb = _apply_mat3(mat, lr, lg, lb)
+    else:
+        # 全色盲：Rec.709 线性亮度灰度投影
+        y = 0.2126 * lr + 0.7152 * lg + 0.0722 * lb
+        sr, sg, sb = y, y, y
+
+    out_r = max(0.0, min(1.0, lr + (sr - lr) * sev))
+    out_g = max(0.0, min(1.0, lg + (sg - lg) * sev))
+    out_b = max(0.0, min(1.0, lb + (sb - lb) * sev))
+    rr, gg, bb = (round(_lin_to_srgb(v) * 255.0) for v in (out_r, out_g, out_b))
+    return f"#{rr:02X}{gg:02X}{bb:02X}"
+
+
+def _hex_to_cie_lab(hex_str: str) -> tuple[float, float, float]:
+    """将 #RRGGBB 转换为 D65 标准照明体下的 CIE L*a*b* 坐标。"""
+    r, g, b = _parse_hex(hex_str)
+    lr, lg, lb = _srgb_to_lin(r / 255.0), _srgb_to_lin(g / 255.0), _srgb_to_lin(b / 255.0)
+    x = 0.4124564 * lr + 0.3575761 * lg + 0.1804375 * lb
+    y = 0.2126729 * lr + 0.7151522 * lg + 0.0721750 * lb
+    z = 0.0193339 * lr + 0.1191920 * lg + 0.9503041 * lb
+
+    def _f(t: float) -> float:
+        return math.cbrt(t) if t > 0.008856451679035631 else (7.787037037037037 * t + 16.0 / 116.0)
+
+    fx, fy, fz = _f(x / 0.95047), _f(y / 1.00000), _f(z / 1.08883)
+    return 116.0 * fy - 16.0, 500.0 * (fx - fy), 200.0 * (fy - fz)
+
+
+def delta_e_lab(hex1: str, hex2: str) -> float:
+    """计算两色在 D65 CIE L*a*b* 空间的欧氏色差 ΔE76（保留 2 位小数）。"""
+    L1, a1, b1 = _hex_to_cie_lab(hex1)
+    L2, a2, b2 = _hex_to_cie_lab(hex2)
+    return round(math.sqrt((L1 - L2) ** 2 + (a1 - a2) ** 2 + (b1 - b2) ** 2), 2)
+
+
+def audit_palette_cvd(
+    palette_or_colors: str | dict[str, str] | list[str],
+    *,
+    min_delta_e: float = 10.0,
+) -> dict[str, Any]:
+    """对策展色板或自定义颜色集合执行全 4 类色觉缺陷仿真与两两 ΔE 可分性审计。"""
+    threshold = float(min_delta_e)
+    colors: dict[str, str] = {}
+    if isinstance(palette_or_colors, str):
+        pal_name = palette_or_colors.strip().lower()
+        theme = resolve_theme(palette_name=pal_name)
+        assert theme is not None
+        is_dark = theme["polarity"] == "dark"
+        mode_vars = build_mode_vars(theme, is_dark=is_dark)
+        colors = {
+            "pass": format_hex(mode_vars["--pass-fg"]),
+            "warn": format_hex(mode_vars["--warn-fg"]),
+            "fail": format_hex(mode_vars["--fail-fg"]),
+            "info": format_hex(mode_vars["--info-fg"]),
+            "accent": format_hex(theme["accent"]),
+        }
+        source = f"palette:{pal_name}"
+    elif isinstance(palette_or_colors, dict):
+        colors = {str(k): format_hex(v) for k, v in palette_or_colors.items()}
+        source = "custom-dict"
+    elif isinstance(palette_or_colors, (list, tuple)):
+        colors = {f"color_{idx + 1}": format_hex(v) for idx, v in enumerate(palette_or_colors)}
+        source = "custom-list"
+    else:
+        raise TypeError("palette_or_colors 须为策展色板名、dict[role, hex] 或 list[hex]。")
+
+    roles = list(colors.keys())
+    modes_report: dict[str, Any] = {}
+    for mode in CVD_MODES:
+        simulated = {role: simulate_cvd(hex_val, mode) for role, hex_val in colors.items()}
+        min_de: float | None = None
+        min_pair: list[str] | None = None
+        confusable_pairs: list[dict[str, Any]] = []
+        for i in range(len(roles)):
+            for j in range(i + 1, len(roles)):
+                r1, r2 = roles[i], roles[j]
+                de = delta_e_lab(simulated[r1], simulated[r2])
+                if min_de is None or de < min_de:
+                    min_de = de
+                    min_pair = [r1, r2]
+                if de < threshold:
+                    confusable_pairs.append({
+                        "pair": [r1, r2],
+                        "orig": [colors[r1], colors[r2]],
+                        "simulated": [simulated[r1], simulated[r2]],
+                        "delta_e": de,
+                    })
+        modes_report[mode] = {
+            "simulated": simulated,
+            "min_delta_e": min_de if min_de is not None else 0.0,
+            "min_pair": min_pair,
+            "confusable_pairs": confusable_pairs,
+            "ok": len(confusable_pairs) == 0,
+        }
+
+    # 主评估覆盖 3 种二色视；全色盲仅作灰度明度参考记录不误杀彩色色板
+    overall_ok = all(modes_report[m]["ok"] for m in ("protanopia", "deuteranopia", "tritanopia"))
+    return {
+        "ok": overall_ok,
+        "source": source,
+        "min_delta_e_threshold": threshold,
+        "colors": colors,
+        "modes": modes_report,
+        "svg_filter_matrices": {k: list(v) for k, v in _CVD_SVG_MATRICES.items()},
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="yf-design OKLCH 色板、语义令牌、LaTeX xcolor 与 WCAG 对比度工具")
+    parser = argparse.ArgumentParser(description="yf-design OKLCH 色板、语义令牌、LaTeX xcolor、WCAG/APCA 与 CVD 色觉审计工具")
     parser.add_argument("--palette", default="warm-editorial", help="预设色板名")
     parser.add_argument("--accent", help="自定义品牌强调色 #RRGGBB（覆盖预设）")
     parser.add_argument("--polarity", choices=("light", "dark"), default="light")
     parser.add_argument("--format", choices=("json", "css", "latex", "tokens"), default="json")
     parser.add_argument("--contrast", nargs=2, metavar=("FG", "BG"), help="计算两个十六进制颜色的 WCAG 对比度")
     parser.add_argument("--large", action="store_true", help="配合 --contrast 使用大字/控件 3:1 门槛")
+    parser.add_argument("--cvd", action="store_true", help="输出 Brettel/Viénot 色觉缺陷（CVD）仿真与可分性审计 JSON")
+    parser.add_argument("--cvd-colors", help="配合 --cvd 使用逗号分隔的自定义颜色列表，如 \"#CC2222,#229944,#1F4E79\"")
     args = parser.parse_args(argv)
+
+    if args.cvd:
+        if args.cvd_colors:
+            raw_list = [c.strip() for c in args.cvd_colors.split(",") if c.strip()]
+            report = audit_palette_cvd(raw_list)
+        elif args.accent:
+            pal = build_poster_palette(args.accent, args.polarity)
+            mv = build_mode_vars(pal, is_dark=(args.polarity == "dark"))
+            report = audit_palette_cvd({
+                "pass": mv["--pass-fg"],
+                "warn": mv["--warn-fg"],
+                "fail": mv["--fail-fg"],
+                "info": mv["--info-fg"],
+                "accent": pal["accent"],
+            })
+        else:
+            report = audit_palette_cvd(args.palette)
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        return 0
 
     if args.contrast:
         res = check_wcag_contrast(args.contrast[0], args.contrast[1], large_text=args.large)

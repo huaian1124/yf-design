@@ -16,6 +16,7 @@ from palette import (
     AI_PURPLE_BLUE_HEXES,
     _parse_hex,
     apca_contrast,
+    audit_palette_cvd,
     check_wcag_contrast,
     contrast_ratio,
     detect_tailwind_hexes,
@@ -37,6 +38,238 @@ DARK_MEDIA_RE = re.compile(r"prefers-color-scheme\s*:\s*dark|data-theme\s*=\s*['
 BODY_FONT_SIZE_RE = re.compile(r"(?:body|html)\s*\{[^}]*font-size\s*:\s*(\d+(?:\.\d+)?)px", re.IGNORECASE | re.DOTALL)
 SMALL_TARGET_RE = re.compile(r"(?:button|a|\.btn|input)\s*\{[^}]*(?:width|height)\s*:\s*(\d+(?:\.\d+)?)px", re.IGNORECASE | re.DOTALL)
 TEXT_EXTS = {".html", ".htm", ".css", ".scss", ".less", ".js", ".jsx", ".ts", ".tsx", ".vue", ".svelte"}
+
+# R17–R20 Axe-core 级结构无障碍与色觉可分性扫描正则
+_HTML_SKIP_RE = re.compile(
+    r"<!--[\s\S]*?-->|<script\b[^>]*>[\s\S]*?</script>|<style\b[^>]*>[\s\S]*?</style>|<template\b[^>]*>[\s\S]*?</template>",
+    re.IGNORECASE,
+)
+_HTML_ATTR_RE = re.compile(
+    r"""([a-zA-Z_:][-a-zA-Z0-9_:.]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`/]+)))?"""
+)
+_HEADING_TAG_RE = re.compile(r"<h([1-6])\b([^>]*)>", re.IGNORECASE)
+_NAV_TAG_RE = re.compile(r"<nav\b([^>]*)>", re.IGNORECASE)
+_IMG_TAG_RE = re.compile(r"<img\b([^>]*)>", re.IGNORECASE)
+_FORM_CTRL_RE = re.compile(r"<(input|select|textarea)\b([^>]*)>", re.IGNORECASE)
+_LABEL_BLOCK_RE = re.compile(r"<label\b([^>]*)>[\s\S]*?</label>", re.IGNORECASE)
+_PASS_FG_VAR_RE = re.compile(r"--(?:yf-)?pass-fg\s*:\s*(#[0-9a-fA-F]{3,6})\b", re.IGNORECASE)
+_FAIL_FG_VAR_RE = re.compile(r"--(?:yf-)?fail-fg\s*:\s*(#[0-9a-fA-F]{3,6})\b", re.IGNORECASE)
+_NON_LABEL_INPUT_TYPES = frozenset({"hidden", "submit", "button", "reset", "image"})
+
+
+def _strip_html_non_visible(html: str) -> str:
+    """屏蔽注释与 script/style/template 内容，同时保留换行符以维持精确行号。"""
+    return _HTML_SKIP_RE.sub(lambda m: re.sub(r"[^\n]", " ", m.group(0)), html)
+
+
+def _parse_html_attrs(attr_str: str) -> dict[str, str]:
+    """解析 HTML 开始标签属性字典（键统一小写；布尔属性与空串属性均保留键名）。"""
+    attrs: dict[str, str] = {}
+    for m in _HTML_ATTR_RE.finditer(attr_str):
+        key = m.group(1).lower()
+        val = m.group(2) if m.group(2) is not None else (
+            m.group(3) if m.group(3) is not None else (m.group(4) or "")
+        )
+        attrs[key] = val
+    return attrs
+
+
+def _audit_html_a11y(text: str, location_prefix: str) -> tuple[list[dict[str, Any]], dict[str, bool]]:
+    """执行对标 axe-core 的 R17（标题层级）、R18（地标区域）与 R19（表单标签/图片 alt）静态结构审计。"""
+    clean = _strip_html_non_visible(text)
+    findings: list[dict[str, Any]] = []
+
+    # R17-HEADING-HIERARCHY：多 H1 检测与标题级数跳级检测
+    r17_hits = 0
+    headings: list[tuple[int, int, int]] = []
+    h1_lines: list[int] = []
+    for hm in _HEADING_TAG_RE.finditer(clean):
+        attrs = _parse_html_attrs(hm.group(2))
+        if "hidden" in attrs or attrs.get("aria-hidden", "").strip().lower() == "true":
+            continue
+        lvl = int(hm.group(1))
+        line = _line_of_offset(clean, hm.start())
+        headings.append((lvl, line, hm.start()))
+        if lvl == 1:
+            h1_lines.append(line)
+
+    if len(h1_lines) > 1:
+        r17_hits += 1
+        findings.append({
+            "rule": "17",
+            "code": "R17-HEADING-HIERARCHY",
+            "severity": "warn",
+            "location": f"{location_prefix}:{h1_lines[1]}",
+            "evidence": f"检测到 {len(h1_lines)} 个可见 <h1> 标题（行号：{', '.join(str(x) for x in h1_lines[:4])}），单页应仅保留 1 个主标题 <h1>",
+            "fix": "保留页面主标题为唯一 <h1>，其余次级标题降级为 <h2> 或 <h3>。",
+            "retest": "重新运行 ui_audit.py，确认单页仅 1 个 <h1> 且 R17-HEADING-HIERARCHY 为 0。",
+        })
+
+    # 记录带 aria-label 的语义 <section> 区间，作为 h1 -> h3 卡片组之间的隐式二级地标
+    labeled_section_re = re.compile(r"<section\b[^>]*\baria-label\s*=\s*['\"][^'\"]+['\"][^>]*>", re.IGNORECASE)
+    for idx in range(1, len(headings)):
+        prev_lvl, _, prev_off = headings[idx - 1]
+        curr_lvl, curr_line, curr_off = headings[idx]
+        if curr_lvl - prev_lvl > 1:
+            if prev_lvl == 1 and curr_lvl == 3 and labeled_section_re.search(clean[prev_off:curr_off]):
+                continue
+            r17_hits += 1
+            findings.append({
+                "rule": "17",
+                "code": "R17-HEADING-HIERARCHY",
+                "severity": "warn",
+                "location": f"{location_prefix}:{curr_line}",
+                "evidence": f"标题层级跳级 h{prev_lvl} -> h{curr_lvl}（第 {curr_line} 行）",
+                "fix": f"将跳级标题调整为逐级递增（例如 h{prev_lvl} -> h{prev_lvl + 1}），样式字号通过 CSS 类控制而非跳级标签。",
+                "retest": "重新运行 ui_audit.py，确认标题大纲连续无跳级。",
+            })
+
+    # R18-LANDMARK-A11Y：完整交互页（含 <html + <body + <header/<nav）的地标完整性与多 <nav> 无障碍命名
+    r18_hits = 0
+    has_html_doc = bool(re.search(r"<html\b", clean, re.IGNORECASE)) and bool(re.search(r"<body\b", clean, re.IGNORECASE))
+    has_header_or_nav = bool(re.search(r"<(?:header|nav)\b", clean, re.IGNORECASE))
+    if has_html_doc and has_header_or_nav:
+        has_main = bool(re.search(r"<main\b|role\s*=\s*['\"]main['\"]", clean, re.IGNORECASE))
+        if not has_main:
+            r18_hits += 1
+            body_m = re.search(r"<body\b", clean, re.IGNORECASE)
+            line = _line_of_offset(clean, body_m.start()) if body_m else 1
+            findings.append({
+                "rule": "18",
+                "code": "R18-LANDMARK-A11Y",
+                "severity": "warn",
+                "location": f"{location_prefix}:{line}",
+                "evidence": "完整交互页面包含 <header>/<nav> 但缺少 <main>（或 role=\"main\"）主地标区域",
+                "fix": "使用语义化 <main> 标签包裹页面主体内容，便于屏幕阅读器快速跳转。",
+                "retest": "重新运行 ui_audit.py，确认页面具备唯一 <main> 地标。",
+            })
+        nav_matches = list(_NAV_TAG_RE.finditer(clean))
+        if len(nav_matches) > 1:
+            for nm in nav_matches:
+                n_attrs = _parse_html_attrs(nm.group(1))
+                if not n_attrs.get("aria-label", "").strip() and not n_attrs.get("aria-labelledby", "").strip():
+                    r18_hits += 1
+                    line = _line_of_offset(clean, nm.start())
+                    findings.append({
+                        "rule": "18",
+                        "code": "R18-LANDMARK-A11Y",
+                        "severity": "warn",
+                        "location": f"{location_prefix}:{line}",
+                        "evidence": f"页面存在 {len(nav_matches)} 个 <nav> 地标，第 {line} 行 <nav> 缺少 aria-label 或 aria-labelledby",
+                        "fix": "为每个 <nav> 补充可区分的 aria-label（如 \"主导航\"、\"页脚导航\"）或 aria-labelledby。",
+                        "retest": "重新运行 ui_audit.py，确认全部多导航地标均有无障碍名称。",
+                    })
+
+    # R19-FORM-LABEL-IMG-ALT：<img> 缺失 alt 与可见表单控件缺失关联标签
+    r19_hits = 0
+    for im in _IMG_TAG_RE.finditer(clean):
+        i_attrs = _parse_html_attrs(im.group(1))
+        # alt="" 为合法装饰图，仅完全缺少 alt 属性才报错
+        if "alt" not in i_attrs:
+            r19_hits += 1
+            line = _line_of_offset(clean, im.start())
+            findings.append({
+                "rule": "19",
+                "code": "R19-FORM-LABEL-IMG-ALT",
+                "severity": "error",
+                "location": f"{location_prefix}:{line}",
+                "evidence": f"第 {line} 行 <img> 缺少 alt 属性",
+                "fix": "为信息性图片补充描述性 alt 文本；纯装饰性图片请显式声明 alt=\"\"。",
+                "retest": "重新运行 ui_audit.py，确认所有 <img> 均含 alt 属性。",
+            })
+
+    label_for_ids: set[str] = set()
+    label_spans: list[tuple[int, int]] = []
+    for lm in _LABEL_BLOCK_RE.finditer(clean):
+        l_attrs = _parse_html_attrs(lm.group(1))
+        for_id = l_attrs.get("for", "").strip()
+        if for_id:
+            label_for_ids.add(for_id)
+        label_spans.append((lm.start(), lm.end()))
+    # 兜底收集自闭合或未闭合场景下的 <label for="...">
+    for lm in re.finditer(r"<label\b([^>]*)>", clean, re.IGNORECASE):
+        for_id = _parse_html_attrs(lm.group(1)).get("for", "").strip()
+        if for_id:
+            label_for_ids.add(for_id)
+
+    for fm in _FORM_CTRL_RE.finditer(clean):
+        tag = fm.group(1).lower()
+        f_attrs = _parse_html_attrs(fm.group(2))
+        if tag == "input":
+            in_type = f_attrs.get("type", "text").strip().lower() or "text"
+            if in_type in _NON_LABEL_INPUT_TYPES:
+                continue
+        if "hidden" in f_attrs or f_attrs.get("aria-hidden", "").strip().lower() == "true":
+            continue
+        has_name = bool(
+            f_attrs.get("aria-label", "").strip()
+            or f_attrs.get("aria-labelledby", "").strip()
+            or f_attrs.get("title", "").strip()
+            or (f_attrs.get("id", "").strip() and f_attrs.get("id", "").strip() in label_for_ids)
+            or any(s <= fm.start() < e for s, e in label_spans)
+        )
+        if not has_name:
+            r19_hits += 1
+            line = _line_of_offset(clean, fm.start())
+            findings.append({
+                "rule": "19",
+                "code": "R19-FORM-LABEL-IMG-ALT",
+                "severity": "error",
+                "location": f"{location_prefix}:{line}",
+                "evidence": f"第 {line} 行可见表单控件 <{tag}> 缺少关联 <label>、aria-label、aria-labelledby 或 title",
+                "fix": "使用 <label for=\"id\"> 与控件 id 关联、用 <label> 包裹控件，或补充 aria-label。",
+                "retest": "重新运行 ui_audit.py，确认 R19-FORM-LABEL-IMG-ALT 错误清零。",
+            })
+
+    flags = {
+        "a11y_heading_ok": r17_hits == 0,
+        "a11y_landmark_ok": r18_hits == 0,
+        "a11y_form_img_ok": r19_hits == 0,
+    }
+    return findings, flags
+
+
+def _extract_pass_fail_pairs(text: str) -> list[tuple[str, str, int]]:
+    """从静态样式或 HTML 中提取主主题根级 --pass-fg/--fail-fg（含 --yf- 前缀）配对与行号。"""
+    pass_m = _PASS_FG_VAR_RE.search(text)
+    fail_m = _FAIL_FG_VAR_RE.search(text)
+    if not pass_m or not fail_m:
+        return []
+    p_hex = f"#{_normalize_hex(pass_m.group(1))}"
+    f_hex = f"#{_normalize_hex(fail_m.group(1))}"
+    return [(p_hex, f_hex, _line_of_offset(text, pass_m.start()))]
+
+
+def _audit_cvd_separation(
+    pairs: list[tuple[str, str, int]],
+    location_prefix: str,
+) -> tuple[list[dict[str, Any]], float | None, float | None]:
+    """R20-CVD-SEPARATION：检验通过/失败语义状态色在红绿色盲（protanopia/deuteranopia）下的感知距离 ΔE。"""
+    if not pairs:
+        return [], None, None
+    findings: list[dict[str, Any]] = []
+    min_protan: float | None = None
+    min_deutan: float | None = None
+    for p_hex, f_hex, line in pairs:
+        res = audit_palette_cvd({"pass": p_hex, "fail": f_hex}, min_delta_e=8.0)
+        p_de = float(res["modes"]["protanopia"]["min_delta_e"])
+        d_de = float(res["modes"]["deuteranopia"]["min_delta_e"])
+        min_protan = p_de if min_protan is None else min(min_protan, p_de)
+        min_deutan = d_de if min_deutan is None else min(min_deutan, d_de)
+        if p_de < 8.0 or d_de < 8.0:
+            findings.append({
+                "rule": "20",
+                "code": "R20-CVD-SEPARATION",
+                "severity": "warn",
+                "location": f"{location_prefix}:{line}",
+                "evidence": (
+                    f"语义状态色 pass ({p_hex}) / fail ({f_hex}) 在红绿色盲下感知色差过低："
+                    f"protanopia ΔE={p_de:.2f}, deuteranopia ΔE={d_de:.2f}（门槛 ≥ 8.0）"
+                ),
+                "fix": "拉开成功/失败状态色的 OKLCH 明度差或改用青蓝/赤陶橙等色盲可分色相，并配合文字或图标冗余提示。",
+                "retest": "重新运行 palette.py --cvd 与 ui_audit.py，确认 protanopia/deuteranopia ΔE ≥ 8.0。",
+            })
+    return findings, min_protan, min_deutan
 
 
 def _line_of_offset(text: str, offset: int) -> int:
@@ -324,6 +557,13 @@ def audit_file(path: Path) -> list[dict[str, Any]]:
                     "retest": "用 palette.py 或 --render 真浏览器复测合成背景后的精确对比度。",
                 })
 
+    if path.suffix.lower() in {".html", ".htm"}:
+        a11y_findings, _ = _audit_html_a11y(text, rel)
+        findings.extend(a11y_findings)
+
+    cvd_findings, _, _ = _audit_cvd_separation(_extract_pass_fail_pairs(text), rel)
+    findings.extend(cvd_findings)
+
     return findings
 
 
@@ -455,7 +695,11 @@ def audit_rendered_html(
           });
         }
       }
-      return { overflowX, contrastFails: contrastFails.slice(0, 12), smallTargets: smallTargets.slice(0, 12), rootColors, bodySamples };
+      const cvdVars = {
+        passFg: (rootStyle.getPropertyValue('--pass-fg') || rootStyle.getPropertyValue('--yf-pass-fg') || '').trim(),
+        failFg: (rootStyle.getPropertyValue('--fail-fg') || rootStyle.getPropertyValue('--yf-fail-fg') || '').trim()
+      };
+      return { overflowX, contrastFails: contrastFails.slice(0, 12), smallTargets: smallTargets.slice(0, 12), rootColors, bodySamples, cvdVars };
     }"""
 
     def _rgb_to_hex(rgb: list[int] | tuple[int, int, int]) -> str:
@@ -624,6 +868,33 @@ def audit_rendered_html(
             "fix": "使用 palette.ensure_apca_contrast 拉大深浅模式正文与背景的 OKLCH 明度差，使 |Lc| ≥ 60.0（推荐正文 ≥ 75.0）。",
             "retest": "重新运行 ui_audit.py --render 确认 apca_body_ok 为 True。",
         })
+
+    a11y_findings, a11y_flags = _audit_html_a11y(raw_html_text, html_path.name)
+    findings.extend(a11y_findings)
+    metrics.update(a11y_flags)
+
+    # R20 渲染态与静态语义状态色 CVD 可分性核验
+    def _css_color_to_hex(raw_val: str) -> str | None:
+        m_hex = HEX_RE.search(raw_val or "")
+        if m_hex:
+            return f"#{_normalize_hex(m_hex.group(1))}"
+        m_rgb = re.search(r"rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)", raw_val or "")
+        if m_rgb:
+            return f"#{int(m_rgb.group(1)):02X}{int(m_rgb.group(2)):02X}{int(m_rgb.group(3)):02X}"
+        return None
+
+    cvd_pairs: list[tuple[str, str, int]] = []
+    rendered_cvd = metrics.get("desktop-1440", {}).get("cvdVars") or {}
+    r_pass = _css_color_to_hex(rendered_cvd.get("passFg", ""))
+    r_fail = _css_color_to_hex(rendered_cvd.get("failFg", ""))
+    if r_pass and r_fail:
+        cvd_pairs.append((r_pass, r_fail, 1))
+    else:
+        cvd_pairs = _extract_pass_fail_pairs(raw_html_text)
+    cvd_findings, cvd_de_protan, cvd_de_deutan = _audit_cvd_separation(cvd_pairs, html_path.name)
+    findings.extend(cvd_findings)
+    metrics["cvd_pass_fail_de_protan"] = cvd_de_protan
+    metrics["cvd_pass_fail_de_deutan"] = cvd_de_deutan
 
     visual = aesthetic_audit.audit_targets(screenshots, out_sheet=capture_dir / "overview-aesthetic.png")
     errors = [f for f in findings if f["severity"] == "error"]

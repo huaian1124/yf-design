@@ -5296,11 +5296,99 @@ def _render_design_system_docs_html(
     brand_name: str,
     code_sources: dict[str, str],
     matrix_rows: list[dict[str, Any]],
+    cvd_audit: dict[str, Any] | None = None,
 ) -> str:
     """渲染高定出版级单文件零 CDN 离线交互式 Design System 文档站（design-system-docs.html）。"""
     esc_brand = html.escape(brand_name)
     esc_source = html.escape(bundle["source"])
     mark = html.escape(brand_name[:1] if brand_name else "清")
+
+    if cvd_audit is None:
+        cvd_colors = {
+            "pass": palette.format_hex(bundle["light_vars"]["--pass-fg"]),
+            "warn": palette.format_hex(bundle["light_vars"]["--warn-fg"]),
+            "fail": palette.format_hex(bundle["light_vars"]["--fail-fg"]),
+            "info": palette.format_hex(bundle["light_vars"]["--info-fg"]),
+            "accent": palette.format_hex(bundle["light_pal"]["accent"]),
+        }
+        cvd_audit = palette.audit_palette_cvd(cvd_colors)
+
+    # 构造零外链隐藏 SVG Brettel-Viénot 线性 sRGB 色觉缺陷滤镜定义
+    svg_matrices = cvd_audit.get("svg_filter_matrices", {})
+    cvd_filter_defs: list[str] = []
+    for mode in palette.CVD_MODES:
+        mat = svg_matrices.get(mode, [])
+        values_str = " ".join(f"{float(v):.5f}" for v in mat)
+        cvd_filter_defs.append(
+            f'<filter id="yf-cvd-{mode}">'
+            f'<feColorMatrix type="matrix" color-interpolation-filters="linearRGB" values="{values_str}"/>'
+            "</filter>"
+        )
+    cvd_svg_defs_html = (
+        '<svg aria-hidden="true" width="0" height="0" '
+        'style="position:absolute;width:0;height:0;overflow:hidden">'
+        f'<defs>{"".join(cvd_filter_defs)}</defs></svg>'
+    )
+
+    # 构造第 01 节色觉可分性实测对照卡（4 张等宽卡，实算模拟色值与 ΔE 读数）
+    cvd_mode_meta = (
+        ("protanopia", "红色盲", "Protanopia"),
+        ("deuteranopia", "绿色盲", "Deuteranopia"),
+        ("tritanopia", "蓝色盲", "Tritanopia"),
+        ("achromatopsia", "全色盲", "Achromatopsia"),
+    )
+    cvd_role_labels = (
+        ("pass", "通过"),
+        ("warn", "警告"),
+        ("fail", "错误"),
+        ("accent", "主强调"),
+    )
+    cvd_cards_list: list[str] = []
+    for mode_key, zh_name, en_name in cvd_mode_meta:
+        m_info = cvd_audit["modes"][mode_key]
+        sim_map = m_info["simulated"]
+        displayed_hexes = [
+            (role_key, role_zh, sim_map.get(role_key, cvd_audit["colors"].get(role_key, "#000000")))
+            for role_key, role_zh in cvd_role_labels
+        ]
+        rg_de = palette.delta_e_lab(sim_map["pass"], sim_map["fail"])
+        # 严格基于卡片展示的 4 组语义状态色计算最小 ΔE，确保展示色值与指标 100% 同源无矛盾
+        pair_des = [
+            palette.delta_e_lab(displayed_hexes[i][2], displayed_hexes[j][2])
+            for i in range(len(displayed_hexes))
+            for j in range(i + 1, len(displayed_hexes))
+        ]
+        min_de = min(pair_des) if pair_des else float(m_info["min_delta_e"])
+        if mode_key == "achromatopsia":
+            badge_cls, badge_txt = "badge-neutral", "灰度参考"
+        elif min_de >= 10.0:
+            badge_cls, badge_txt = "badge-pass", "可分 PASS"
+        else:
+            badge_cls, badge_txt = "badge-warn", "需复核"
+        swatches_html = []
+        for _, role_zh, sim_hex in displayed_hexes:
+            swatches_html.append(
+                '<div class="cvd-swatch-item">'
+                f'<span class="cvd-swatch-bar" style="background:{html.escape(sim_hex)}" aria-hidden="true"></span>'
+                f'<span class="cvd-swatch-role">{role_zh}</span>'
+                f'<span class="cvd-swatch-hex num">{html.escape(sim_hex)}</span>'
+                "</div>"
+            )
+        cvd_cards_list.append(
+            f'<article class="cvd-card" data-cvd-mode="{mode_key}">'
+            '<div class="cvd-card-head">'
+            f'<div><strong class="cvd-card-title">{zh_name}</strong>'
+            f'<span class="cvd-card-en">{en_name}</span></div>'
+            f'<span class="badge {badge_cls}">{badge_txt}</span>'
+            "</div>"
+            f'<div class="cvd-swatch-list">{"".join(swatches_html)}</div>'
+            '<div class="cvd-metrics num">'
+            f'<span>红绿 ΔE <strong>{rg_de:.1f}</strong></span>'
+            f'<span>最小 ΔE <strong>{min_de:.1f}</strong></span>'
+            "</div>"
+            "</article>"
+        )
+    cvd_cards_html = "".join(cvd_cards_list)
 
     def _swatch_cards(scale: dict[str, str], css_prefix: str) -> str:
         cards: list[str] = []
@@ -5528,9 +5616,107 @@ def _render_design_system_docs_html(
 :root[data-contrast="high"] .field-input,
 :root[data-contrast="high"] .field-feedback,
 :root[data-contrast="high"] .btn,
+:root[data-contrast="high"] .cvd-select,
 :root[data-contrast="high"] .yf-switch,
 :root[data-contrast="high"] .brand-mark {{
   border: 1.5px solid var(--border-strong);
+}}
+.cvd-select {{
+  min-height: 44px;
+  min-width: 215px;
+  max-width: 100%;
+  padding: 8px 12px;
+  background: var(--surface);
+  color: var(--fg);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  font-family: var(--font-body);
+  font-size: 0.875rem;
+  font-weight: 600;
+  line-height: 1.3;
+  cursor: pointer;
+}}
+:root[data-contrast="high"] .cvd-select {{
+  background: var(--bg);
+  color: var(--fg);
+}}
+.cvd-grid {{
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+  margin-top: 14px;
+}}
+.cvd-card {{
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  min-width: 0;
+}}
+.cvd-card-head {{
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}}
+.cvd-card-title {{
+  display: block;
+  font-size: 1rem;
+  color: var(--fg);
+  line-height: 1.3;
+}}
+.cvd-card-en {{
+  display: block;
+  font-size: 0.8125rem;
+  color: var(--fg-muted);
+}}
+.cvd-swatch-list {{
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}}
+.cvd-swatch-item {{
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  min-width: 0;
+}}
+.cvd-swatch-bar {{
+  display: block;
+  width: 100%;
+  height: 14px;
+  border-radius: 4px;
+  border: 1px solid var(--border-strong);
+}}
+.cvd-swatch-role {{
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--fg);
+}}
+.cvd-swatch-hex {{
+  font-size: 0.75rem;
+  color: var(--fg-muted);
+}}
+.cvd-metrics {{
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+  font-size: 0.8125rem;
+  color: var(--fg-sec);
+}}
+.cvd-metrics strong {{
+  color: var(--fg);
 }}
 .hero-docs {{
   padding: 40px 0 28px;
@@ -5907,11 +6093,18 @@ dialog.yf-dialog button:focus-visible,
   color: var(--fg-sec);
   min-height: 1.4em;
 }}
+@media (max-width: 960px) {{
+  .cvd-grid {{ grid-template-columns: repeat(2, minmax(0, 1fr)); }}
+}}
 @media (max-width: 780px) {{
   .playground-grid {{ grid-template-columns: 1fr; }}
 }}
+@media (max-width: 520px) {{
+  .cvd-grid {{ grid-template-columns: 1fr; }}
+}}
 @media (max-width: 680px) {{
   .topbar {{ position: static; }}
+  .cvd-select {{ width: 100%; min-width: 0; }}
   .ds-section[id] {{ scroll-margin-top: 16px; }}
   .type-row, .space-row {{ grid-template-columns: 1fr; }}
   .table-wrap::before {{
@@ -5958,6 +6151,34 @@ dialog.yf-dialog button:focus-visible,
       hcBtn.setAttribute('aria-pressed', next ? 'true' : 'false');
       hcBtn.textContent = next ? '退出高对比' : '高对比';
       announce(next ? '已切换至高对比度模式' : '已恢复标准对比度模式');
+    });
+  }
+
+  // 实时 Brettel-Viénot 色觉缺陷仿真：仅施加于 <main> 与 <footer class="site-footer">，保护顶栏吸顶与模态框定位
+  var cvdSelect = document.getElementById('yfCvdSelect');
+  var mainEl = document.querySelector('main');
+  var footerEl = document.querySelector('footer.site-footer');
+  var cvdLabels = {
+    normal: '正常视觉',
+    protanopia: '红色盲 Protanopia',
+    deuteranopia: '绿色盲 Deuteranopia',
+    tritanopia: '蓝色盲 Tritanopia',
+    achromatopsia: '全色盲 Achromatopsia'
+  };
+  if (cvdSelect) {
+    function applyCvdMode(mode) {
+      var valid = (mode === 'protanopia' || mode === 'deuteranopia' || mode === 'tritanopia' || mode === 'achromatopsia')
+        ? mode
+        : 'normal';
+      root.dataset.cvd = valid;
+      var filterVal = valid === 'normal' ? 'none' : 'url(#yf-cvd-' + valid + ')';
+      if (mainEl) mainEl.style.filter = filterVal;
+      if (footerEl) footerEl.style.filter = filterVal;
+      announce('已切换色觉仿真模式：' + (cvdLabels[valid] || valid));
+    }
+    root.dataset.cvd = cvdSelect.value || 'normal';
+    cvdSelect.addEventListener('change', function () {
+      applyCvdMode(cvdSelect.value);
     });
   }
 
@@ -6104,6 +6325,7 @@ dialog.yf-dialog button:focus-visible,
 </style>
 </head>
 <body>
+{cvd_svg_defs_html}
 <header class="topbar">
   <div class="topbar-inner">
     <a class="brand-link" href="#top"><span class="brand-mark">{mark}</span><span>{esc_brand}</span></a>
@@ -6114,6 +6336,13 @@ dialog.yf-dialog button:focus-visible,
       <a class="nav-link" href="#tokens-code">04 多端令牌源码</a>
       <button type="button" class="btn" id="yfThemeToggle" aria-pressed="false">切换深色</button>
       <button type="button" class="btn" id="yfContrastToggle" aria-pressed="false">高对比</button>
+      <select id="yfCvdSelect" class="btn cvd-select" aria-label="色觉无障碍仿真模式">
+        <option value="normal">正常视觉</option>
+        <option value="protanopia">红色盲 Protanopia</option>
+        <option value="deuteranopia">绿色盲 Deuteranopia</option>
+        <option value="tritanopia">蓝色盲 Tritanopia</option>
+        <option value="achromatopsia">全色盲 Achromatopsia</option>
+      </select>
     </nav>
   </div>
 </header>
@@ -6152,6 +6381,9 @@ dialog.yf-dialog button:focus-visible,
         </tbody>
       </table>
     </div>
+    <h3 style="margin-top:24px;">色觉缺陷（Brettel-Viénot CVD）语义色可分性实测</h3>
+    <p class="meta-sub" style="margin-bottom:8px;">以下 4 组语义状态色与 CIE L*a*b* 色差 ΔE 均由 Brettel-Viénot 线性锥体模型实时演算，顶栏下拉框可即时切换全页仿真。</p>
+    <div class="cvd-grid">{cvd_cards_html}</div>
   </section>
 
   <section id="scale" class="ds-section">
@@ -6337,6 +6569,18 @@ def export_design_system_docs(
         font_style=font_style,
     )
     matrix_rows = _build_dual_contrast_matrix(bundle)
+    if accent_hex is None and ref_img is None:
+        cvd_audit = palette.audit_palette_cvd(palette_name)
+    else:
+        cvd_audit = palette.audit_palette_cvd(
+            {
+                "pass": palette.format_hex(bundle["light_vars"]["--pass-fg"]),
+                "warn": palette.format_hex(bundle["light_vars"]["--warn-fg"]),
+                "fail": palette.format_hex(bundle["light_vars"]["--fail-fg"]),
+                "info": palette.format_hex(bundle["light_vars"]["--info-fg"]),
+                "accent": palette.format_hex(bundle["light_pal"]["accent"]),
+            }
+        )
     code_sources = {
         "css": Path(tokens_res["files"]["tokens_css"]).read_text(encoding="utf-8"),
         "tailwind": Path(tokens_res["files"]["tailwind_css"]).read_text(encoding="utf-8"),
@@ -6347,7 +6591,7 @@ def export_design_system_docs(
     }
     docs_html_path = target_dir / "design-system-docs.html"
     docs_html_path.write_text(
-        _render_design_system_docs_html(bundle, brand_name, code_sources, matrix_rows),
+        _render_design_system_docs_html(bundle, brand_name, code_sources, matrix_rows, cvd_audit=cvd_audit),
         encoding="utf-8",
     )
 
@@ -6361,7 +6605,820 @@ def export_design_system_docs(
         "files": files,
         "wcag_checks": bundle["wcag_checks"],
         "contrast_matrix": matrix_rows,
+        "cvd_audit": cvd_audit,
     }
+
+
+WEB_COMPONENT_TAGS: tuple[str, ...] = (
+    "yf-button",
+    "yf-badge",
+    "yf-card",
+    "yf-alert",
+    "yf-tabs",
+    "yf-dialog",
+)
+
+
+def _build_web_components_js(bundle: dict[str, Any]) -> str:
+    """生成零框架、零外链原生 Web Components（6 个 WAI-ARIA APG Custom Elements + Shadow DOM）。"""
+    lv = bundle["light_vars"]
+    fb_bg = palette.nudge_away_from_tailwind(lv["--bg"])
+    fb_surface = palette.nudge_away_from_tailwind(lv["--surface"])
+    fb_surface_alt = palette.nudge_away_from_tailwind(lv["--surface-alt"])
+    fb_fg = palette.nudge_away_from_tailwind(lv["--fg"])
+    fb_fg_sec = palette.nudge_away_from_tailwind(lv["--fg-sec"])
+    fb_fg_muted = palette.nudge_away_from_tailwind(lv["--fg-muted"])
+    fb_border = palette.nudge_away_from_tailwind(lv["--border"])
+    fb_border_strong = palette.nudge_away_from_tailwind(lv["--border-strong"])
+    fb_accent = palette.nudge_away_from_tailwind(lv["--accent"])
+    fb_accent_btn_bg = palette.nudge_away_from_tailwind(lv["--accent-btn-bg"])
+    fb_accent_btn_fg = palette.nudge_away_from_tailwind(lv["--accent-btn-fg"])
+    fb_accent_soft = palette.nudge_away_from_tailwind(lv["--accent-soft"])
+    fb_accent_soft_fg = palette.nudge_away_from_tailwind(lv.get("--accent-soft-fg", lv["--accent"]))
+    fb_accent_border = palette.nudge_away_from_tailwind(lv["--accent-border"])
+    fb_pass_bg = palette.nudge_away_from_tailwind(lv["--pass-bg"])
+    fb_pass_fg = palette.nudge_away_from_tailwind(lv["--pass-fg"])
+    fb_warn_bg = palette.nudge_away_from_tailwind(lv["--warn-bg"])
+    fb_warn_fg = palette.nudge_away_from_tailwind(lv["--warn-fg"])
+    fb_fail_bg = palette.nudge_away_from_tailwind(lv["--fail-bg"])
+    fb_fail_fg = palette.nudge_away_from_tailwind(lv["--fail-fg"])
+    fb_info_bg = palette.nudge_away_from_tailwind(lv["--info-bg"])
+    fb_info_fg = palette.nudge_away_from_tailwind(lv["--info-fg"])
+    fb_focus = palette.nudge_away_from_tailwind(lv["--focus-ring"])
+
+    return f"""/* Generated by yf-design ui_kit.py — 零框架原生 Web Components (Shadow DOM + WAI-ARIA APG) */
+(function () {{
+  'use strict';
+
+  var REDUCED_MOTION_CSS =
+    '@media (prefers-reduced-motion: reduce) {{' +
+    ' *, *::before, *::after {{' +
+    ' animation-duration: 0.01ms !important;' +
+    ' animation-iteration-count: 1 !important;' +
+    ' transition-duration: 0.01ms !important;' +
+    ' scroll-behavior: auto !important;' +
+    ' }}' +
+    '}}';
+
+  /* 1. <yf-button variant="primary|secondary|ghost|danger" size="sm|md|lg" disabled> */
+  class YfButton extends HTMLElement {{
+    static get observedAttributes() {{
+      return ['variant', 'size', 'disabled', 'type', 'aria-label'];
+    }}
+    constructor() {{
+      super();
+      this.attachShadow({{ mode: 'open', delegatesFocus: true }});
+      this.shadowRoot.innerHTML =
+        '<style>' +
+        ':host {{ display: inline-block; vertical-align: middle; }}' +
+        'button {{' +
+        ' display: inline-flex; align-items: center; justify-content: center; gap: 8px;' +
+        ' min-height: 44px; min-width: 44px; padding: 10px 18px;' +
+        ' border-radius: var(--radius-md, 10px);' +
+        ' border: 1px solid var(--border-strong, {fb_border_strong});' +
+        ' background: var(--surface, {fb_surface});' +
+        ' color: var(--fg, {fb_fg});' +
+        ' font-family: var(--font-body, system-ui, sans-serif);' +
+        ' font-size: 0.9375rem; font-weight: 600; line-height: 1.2;' +
+        ' cursor: pointer; white-space: nowrap;' +
+        ' transition: background 0.16s ease, border-color 0.16s ease, transform 0.16s ease;' +
+        '}}' +
+        'button:hover:not(:disabled) {{ background: var(--surface-alt, {fb_surface_alt}); }}' +
+        'button:focus-visible {{ outline: 3px solid var(--focus-ring, {fb_focus}); outline-offset: 2px; }}' +
+        'button.v-primary {{ background: var(--accent-btn-bg, {fb_accent_btn_bg}); color: var(--accent-btn-fg, {fb_accent_btn_fg}); border-color: var(--accent-btn-bg, {fb_accent_btn_bg}); }}' +
+        'button.v-primary:hover:not(:disabled) {{ filter: brightness(0.95); background: var(--accent-btn-bg, {fb_accent_btn_bg}); }}' +
+        'button.v-secondary {{ background: var(--surface, {fb_surface}); color: var(--fg, {fb_fg}); border-color: var(--border-strong, {fb_border_strong}); }}' +
+        'button.v-ghost {{ background: transparent; color: var(--fg, {fb_fg}); border-color: transparent; }}' +
+        'button.v-ghost:hover:not(:disabled) {{ background: var(--surface-alt, {fb_surface_alt}); }}' +
+        'button.v-danger {{ background: var(--fail-bg, {fb_fail_bg}); color: var(--fail-fg, {fb_fail_fg}); border-color: var(--fail-fg, {fb_fail_fg}); }}' +
+        'button.s-sm {{ min-height: 44px; padding: 8px 14px; font-size: 0.875rem; }}' +
+        'button.s-md {{ min-height: 44px; padding: 10px 18px; font-size: 0.9375rem; }}' +
+        'button.s-lg {{ min-height: 48px; padding: 12px 22px; font-size: 1rem; }}' +
+        'button:disabled {{ background: var(--surface-alt, {fb_surface_alt}); color: var(--fg-muted, {fb_fg_muted}); border-color: var(--border, {fb_border}); cursor: not-allowed; }}' +
+        REDUCED_MOTION_CSS +
+        '</style>' +
+        '<button part="button" type="button"><slot></slot></button>';
+      this._btn = this.shadowRoot.querySelector('button');
+    }}
+    connectedCallback() {{
+      this._sync();
+    }}
+    attributeChangedCallback() {{
+      this._sync();
+    }}
+    focus() {{
+      if (this._btn) this._btn.focus();
+    }}
+    _sync() {{
+      if (!this._btn) return;
+      var v = (this.getAttribute('variant') || 'secondary').toLowerCase();
+      if (v !== 'primary' && v !== 'secondary' && v !== 'ghost' && v !== 'danger') v = 'secondary';
+      var s = (this.getAttribute('size') || 'md').toLowerCase();
+      if (s !== 'sm' && s !== 'md' && s !== 'lg') s = 'md';
+      this._btn.className = 'v-' + v + ' s-' + s;
+      this._btn.disabled = this.hasAttribute('disabled');
+      this._btn.type = this.getAttribute('type') || 'button';
+      var ariaLabel = this.getAttribute('aria-label');
+      if (ariaLabel) this._btn.setAttribute('aria-label', ariaLabel);
+      else this._btn.removeAttribute('aria-label');
+    }}
+  }}
+
+  /* 2. <yf-badge tone="neutral|accent|pass|warn|fail|info"> */
+  class YfBadge extends HTMLElement {{
+    static get observedAttributes() {{
+      return ['tone'];
+    }}
+    constructor() {{
+      super();
+      this.attachShadow({{ mode: 'open' }});
+      this.shadowRoot.innerHTML =
+        '<style>' +
+        ':host {{ display: inline-flex; vertical-align: middle; }}' +
+        'span {{' +
+        ' display: inline-flex; align-items: center; gap: 6px;' +
+        ' padding: 4px 11px; border-radius: var(--radius-pill, 999px);' +
+        ' font-family: var(--font-body, system-ui, sans-serif);' +
+        ' font-size: 0.8125rem; font-weight: 600; line-height: 1.4; white-space: nowrap;' +
+        ' border: 1px solid transparent;' +
+        '}}' +
+        'span.t-neutral {{ background: var(--surface-alt, {fb_surface_alt}); color: var(--fg-sec, {fb_fg_sec}); border-color: var(--border, {fb_border}); }}' +
+        'span.t-accent {{ background: var(--accent-soft, {fb_accent_soft}); color: var(--accent-soft-fg, {fb_accent_soft_fg}); border-color: var(--accent-border, {fb_accent_border}); }}' +
+        'span.t-pass {{ background: var(--pass-bg, {fb_pass_bg}); color: var(--pass-fg, {fb_pass_fg}); }}' +
+        'span.t-warn {{ background: var(--warn-bg, {fb_warn_bg}); color: var(--warn-fg, {fb_warn_fg}); }}' +
+        'span.t-fail {{ background: var(--fail-bg, {fb_fail_bg}); color: var(--fail-fg, {fb_fail_fg}); }}' +
+        'span.t-info {{ background: var(--info-bg, {fb_info_bg}); color: var(--info-fg, {fb_info_fg}); }}' +
+        REDUCED_MOTION_CSS +
+        '</style>' +
+        '<span part="badge" class="t-neutral"><slot></slot></span>';
+      this._el = this.shadowRoot.querySelector('span');
+    }}
+    connectedCallback() {{
+      this._sync();
+    }}
+    attributeChangedCallback() {{
+      this._sync();
+    }}
+    _sync() {{
+      if (!this._el) return;
+      var t = (this.getAttribute('tone') || 'neutral').toLowerCase();
+      if (['neutral', 'accent', 'pass', 'warn', 'fail', 'info'].indexOf(t) === -1) t = 'neutral';
+      this._el.className = 't-' + t;
+    }}
+  }}
+
+  /* 3. <yf-card eyebrow="..." heading="..."> */
+  class YfCard extends HTMLElement {{
+    static get observedAttributes() {{
+      return ['eyebrow', 'heading'];
+    }}
+    constructor() {{
+      super();
+      this.attachShadow({{ mode: 'open' }});
+      this.shadowRoot.innerHTML =
+        '<style>' +
+        ':host {{ display: block; min-width: 0; }}' +
+        '.card {{' +
+        ' display: flex; flex-direction: column; gap: 14px; height: 100%; box-sizing: border-box;' +
+        ' padding: 20px; border-radius: var(--radius-lg, 16px);' +
+        ' border: 1px solid var(--border, {fb_border});' +
+        ' background: var(--surface, {fb_surface});' +
+        ' color: var(--fg, {fb_fg});' +
+        ' box-shadow: var(--elevation-sm, none);' +
+        '}}' +
+        '.card-header {{ display: flex; flex-direction: column; gap: 4px; }}' +
+        '.eyebrow {{ font-size: 0.75rem; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--accent, {fb_accent}); }}' +
+        '.heading {{ font-family: var(--font-display, Georgia, serif); font-size: 1.1875rem; font-weight: 700; line-height: 1.3; color: var(--fg, {fb_fg}); }}' +
+        '.card-body {{ color: var(--fg-sec, {fb_fg_sec}); font-size: 0.9375rem; line-height: 1.6; }}' +
+        '.card-footer {{ margin-top: auto; padding-top: 12px; border-top: 1px solid var(--border, {fb_border}); display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }}' +
+        '.hidden {{ display: none; }}' +
+        REDUCED_MOTION_CSS +
+        '</style>' +
+        '<article class="card" part="card">' +
+        '  <div class="card-header" part="header">' +
+        '    <span class="eyebrow hidden" part="eyebrow"></span>' +
+        '    <div class="heading hidden" part="heading"></div>' +
+        '    <slot name="header"></slot>' +
+        '  </div>' +
+        '  <div class="card-body" part="body"><slot></slot></div>' +
+        '  <div class="card-footer hidden" part="footer"><slot name="footer"></slot></div>' +
+        '</article>';
+      this._eyebrowEl = this.shadowRoot.querySelector('.eyebrow');
+      this._headingEl = this.shadowRoot.querySelector('.heading');
+      this._footerWrap = this.shadowRoot.querySelector('.card-footer');
+      this._footerSlot = this.shadowRoot.querySelector('slot[name="footer"]');
+      this._footerSlot.addEventListener('slotchange', () => this._syncSlots());
+    }}
+    connectedCallback() {{
+      this._sync();
+      this._syncSlots();
+    }}
+    attributeChangedCallback() {{
+      this._sync();
+    }}
+    _sync() {{
+      var eb = this.getAttribute('eyebrow') || '';
+      var hd = this.getAttribute('heading') || '';
+      this._eyebrowEl.textContent = eb;
+      this._eyebrowEl.classList.toggle('hidden', !eb);
+      this._headingEl.textContent = hd;
+      this._headingEl.classList.toggle('hidden', !hd);
+    }}
+    _syncSlots() {{
+      var hasFooter = this._footerSlot && this._footerSlot.assignedNodes().length > 0;
+      this._footerWrap.classList.toggle('hidden', !hasFooter);
+    }}
+  }}
+
+  /* 4. <yf-alert tone="info|pass|warn|fail" heading="..."> */
+  class YfAlert extends HTMLElement {{
+    static get observedAttributes() {{
+      return ['tone', 'heading'];
+    }}
+    constructor() {{
+      super();
+      this.attachShadow({{ mode: 'open' }});
+      this.shadowRoot.innerHTML =
+        '<style>' +
+        ':host {{ display: block; min-width: 0; }}' +
+        '.alert {{' +
+        ' display: flex; align-items: flex-start; gap: 12px; padding: 14px 16px;' +
+        ' border-radius: var(--radius-md, 10px); border: 1px solid var(--border, {fb_border});' +
+        ' border-left: 4px solid var(--info-fg, {fb_info_fg});' +
+        ' background: var(--info-bg, {fb_info_bg}); color: var(--info-fg, {fb_info_fg});' +
+        ' font-family: var(--font-body, system-ui, sans-serif); font-size: 0.9375rem; line-height: 1.5;' +
+        '}}' +
+        '.alert.t-info {{ background: var(--info-bg, {fb_info_bg}); color: var(--info-fg, {fb_info_fg}); border-left-color: var(--info-fg, {fb_info_fg}); }}' +
+        '.alert.t-pass {{ background: var(--pass-bg, {fb_pass_bg}); color: var(--pass-fg, {fb_pass_fg}); border-left-color: var(--pass-fg, {fb_pass_fg}); }}' +
+        '.alert.t-warn {{ background: var(--warn-bg, {fb_warn_bg}); color: var(--warn-fg, {fb_warn_fg}); border-left-color: var(--warn-fg, {fb_warn_fg}); }}' +
+        '.alert.t-fail {{ background: var(--fail-bg, {fb_fail_bg}); color: var(--fail-fg, {fb_fail_fg}); border-left-color: var(--fail-fg, {fb_fail_fg}); }}' +
+        '.icon {{ flex: 0 0 auto; width: 20px; height: 20px; margin-top: 2px; display: inline-flex; align-items: center; justify-content: center; }}' +
+        '.body {{ min-width: 0; flex: 1; }}' +
+        '.title {{ font-weight: 700; margin-bottom: 2px; }}' +
+        '.hidden {{ display: none; }}' +
+        REDUCED_MOTION_CSS +
+        '</style>' +
+        '<div class="alert t-info" part="alert" role="status">' +
+        '  <span class="icon" part="icon" aria-hidden="true"></span>' +
+        '  <div class="body" part="content">' +
+        '    <div class="title hidden" part="title"></div>' +
+        '    <slot></slot>' +
+        '  </div>' +
+        '</div>';
+      this._box = this.shadowRoot.querySelector('.alert');
+      this._icon = this.shadowRoot.querySelector('.icon');
+      this._title = this.shadowRoot.querySelector('.title');
+    }}
+    connectedCallback() {{
+      this._sync();
+    }}
+    attributeChangedCallback() {{
+      this._sync();
+    }}
+    _sync() {{
+      var t = (this.getAttribute('tone') || 'info').toLowerCase();
+      if (['info', 'pass', 'warn', 'fail'].indexOf(t) === -1) t = 'info';
+      this._box.className = 'alert t-' + t;
+      this._box.setAttribute('role', (t === 'fail' || t === 'warn') ? 'alert' : 'status');
+      var icons = {{
+        info: '<svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><circle cx="10" cy="10" r="8"/><line x1="10" y1="9" x2="10" y2="14"/><circle cx="10" cy="6" r="0.8" fill="currentColor"/></svg>',
+        pass: '<svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><circle cx="10" cy="10" r="8"/><path d="M6.5 10.2l2.3 2.3 4.7-5"/></svg>',
+        warn: '<svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 3l7.5 13H2.5L10 3z"/><line x1="10" y1="8.5" x2="10" y2="12"/><circle cx="10" cy="14.2" r="0.7" fill="currentColor"/></svg>',
+        fail: '<svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><circle cx="10" cy="10" r="8"/><line x1="7" y1="7" x2="13" y2="13"/><line x1="13" y1="7" x2="7" y2="13"/></svg>'
+      }};
+      this._icon.innerHTML = icons[t] || icons.info;
+      var hd = this.getAttribute('heading') || '';
+      this._title.textContent = hd;
+      this._title.classList.toggle('hidden', !hd);
+    }}
+  }}
+
+  /* 5. <yf-tabs>：自动从 <div slot="panel" data-label="..."> 生成 WAI-ARIA tablist，支持方向键/Home/End */
+  class YfTabs extends HTMLElement {{
+    constructor() {{
+      super();
+      this.attachShadow({{ mode: 'open' }});
+      this.shadowRoot.innerHTML =
+        '<style>' +
+        ':host {{ display: block; min-width: 0; }}' +
+        '.tablist {{' +
+        ' display: flex; flex-wrap: wrap; gap: 6px;' +
+        ' border-bottom: 1px solid var(--border, {fb_border});' +
+        ' padding-bottom: 8px; margin-bottom: 14px;' +
+        '}}' +
+        '.tab {{' +
+        ' display: inline-flex; align-items: center; justify-content: center;' +
+        ' min-height: 44px; min-width: 44px; padding: 8px 14px;' +
+        ' border-radius: var(--radius-md, 10px); border: 1px solid transparent;' +
+        ' background: transparent; color: var(--fg-sec, {fb_fg_sec});' +
+        ' font-family: var(--font-body, system-ui, sans-serif);' +
+        ' font-size: 0.9375rem; font-weight: 600; cursor: pointer;' +
+        ' transition: background 0.15s ease, color 0.15s ease;' +
+        '}}' +
+        '.tab:hover {{ background: var(--surface-alt, {fb_surface_alt}); color: var(--fg, {fb_fg}); }}' +
+        '.tab:focus-visible {{ outline: 3px solid var(--focus-ring, {fb_focus}); outline-offset: 2px; }}' +
+        '.tab[aria-selected="true"] {{' +
+        ' background: var(--accent-soft, {fb_accent_soft});' +
+        ' color: var(--accent-soft-fg, {fb_accent_soft_fg});' +
+        ' border-color: var(--accent-border, {fb_accent_border});' +
+        '}}' +
+        '.panels {{' +
+        ' padding: 16px; border-radius: var(--radius-md, 10px);' +
+        ' background: var(--surface-alt, {fb_surface_alt});' +
+        ' border: 1px solid var(--border, {fb_border});' +
+        ' color: var(--fg, {fb_fg});' +
+        '}}' +
+        REDUCED_MOTION_CSS +
+        '</style>' +
+        '<div class="tablist" role="tablist" part="tablist"></div>' +
+        '<div class="panels" part="panels"><slot name="panel"></slot></div>';
+      this._tablist = this.shadowRoot.querySelector('.tablist');
+      this._slot = this.shadowRoot.querySelector('slot[name="panel"]');
+      this._activeIndex = 0;
+      this._slot.addEventListener('slotchange', () => this._rebuild());
+    }}
+    connectedCallback() {{
+      var label = this.getAttribute('aria-label') || '选项卡导航';
+      this._tablist.setAttribute('aria-label', label);
+      this._rebuild();
+    }}
+    get activeIndex() {{
+      return this._activeIndex;
+    }}
+    _getPanels() {{
+      var assigned = this._slot ? this._slot.assignedElements({{ flatten: true }}) : [];
+      if (assigned.length > 0) return assigned;
+      return Array.prototype.slice.call(this.querySelectorAll('[slot="panel"]'));
+    }}
+    _rebuild() {{
+      var panels = this._getPanels();
+      this._tablist.innerHTML = '';
+      if (this._activeIndex >= panels.length) this._activeIndex = 0;
+      panels.forEach((panel, idx) => {{
+        var label = panel.getAttribute('data-label') || ('选项 ' + (idx + 1));
+        panel.setAttribute('role', 'tabpanel');
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'tab';
+        btn.setAttribute('role', 'tab');
+        btn.setAttribute('part', 'tab');
+        btn.textContent = label;
+        btn.addEventListener('click', () => this.select(idx, false));
+        btn.addEventListener('keydown', (ev) => {{
+          if (ev.key === 'ArrowRight') {{
+            ev.preventDefault();
+            this.select((idx + 1) % panels.length, true);
+          }} else if (ev.key === 'ArrowLeft') {{
+            ev.preventDefault();
+            this.select((idx - 1 + panels.length) % panels.length, true);
+          }} else if (ev.key === 'Home') {{
+            ev.preventDefault();
+            this.select(0, true);
+          }} else if (ev.key === 'End') {{
+            ev.preventDefault();
+            this.select(panels.length - 1, true);
+          }}
+        }});
+        this._tablist.appendChild(btn);
+      }});
+      this._applyActive(false, false);
+    }}
+    select(index, shouldFocus) {{
+      var panels = this._getPanels();
+      if (!panels.length) return;
+      var next = Math.max(0, Math.min(index, panels.length - 1));
+      this._activeIndex = next;
+      this._applyActive(Boolean(shouldFocus), true);
+    }}
+    _applyActive(shouldFocus, emitEvent) {{
+      var panels = this._getPanels();
+      var tabs = Array.prototype.slice.call(this._tablist.querySelectorAll('[role="tab"]'));
+      tabs.forEach((btn, i) => {{
+        var sel = i === this._activeIndex;
+        btn.setAttribute('aria-selected', sel ? 'true' : 'false');
+        btn.tabIndex = sel ? 0 : -1;
+      }});
+      panels.forEach((panel, i) => {{
+        panel.hidden = i !== this._activeIndex;
+      }});
+      if (shouldFocus && tabs[this._activeIndex]) {{
+        tabs[this._activeIndex].focus();
+      }}
+      if (emitEvent && panels[this._activeIndex]) {{
+        var label = panels[this._activeIndex].getAttribute('data-label') || '';
+        this.dispatchEvent(new CustomEvent('yf-tab-change', {{
+          bubbles: true,
+          composed: true,
+          detail: {{ index: this._activeIndex, label: label }}
+        }}));
+      }}
+    }}
+  }}
+
+  /* 6. <yf-dialog heading="...">：封装原生 <dialog>，支持 .open()/.close()、Esc 关闭与焦点归还 */
+  class YfDialog extends HTMLElement {{
+    static get observedAttributes() {{
+      return ['heading'];
+    }}
+    constructor() {{
+      super();
+      this.attachShadow({{ mode: 'open' }});
+      this.shadowRoot.innerHTML =
+        '<style>' +
+        ':host {{ display: contents; }}' +
+        'dialog {{' +
+        ' max-width: min(92vw, 620px); width: 100%; padding: 0;' +
+        ' border: 1px solid var(--border-strong, {fb_border_strong});' +
+        ' border-radius: var(--radius-lg, 16px);' +
+        ' background: var(--surface, {fb_surface}); color: var(--fg, {fb_fg});' +
+        ' box-shadow: var(--elevation-lg, none);' +
+        '}}' +
+        'dialog::backdrop {{ background: rgba(16, 15, 14, 0.62); }}' +
+        '.head {{' +
+        ' display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;' +
+        ' padding: 16px 20px; border-bottom: 1px solid var(--border, {fb_border});' +
+        '}}' +
+        '.title {{ margin: 0; font-family: var(--font-display, Georgia, serif); font-size: 1.1875rem; font-weight: 700; color: var(--fg, {fb_fg}); }}' +
+        '.close-btn {{' +
+        ' display: inline-flex; align-items: center; justify-content: center;' +
+        ' min-height: 44px; min-width: 44px; padding: 8px 16px;' +
+        ' border-radius: var(--radius-md, 10px); border: 1px solid var(--border-strong, {fb_border_strong});' +
+        ' background: var(--surface-alt, {fb_surface_alt}); color: var(--fg, {fb_fg});' +
+        ' font-family: var(--font-body, system-ui, sans-serif); font-size: 0.9375rem; font-weight: 600;' +
+        ' cursor: pointer;' +
+        '}}' +
+        '.close-btn:focus, .close-btn:focus-visible {{ outline: 3px solid var(--focus-ring, {fb_focus}); outline-offset: 3px; }}' +
+        '.body {{ padding: 20px; max-height: 75vh; overflow-y: auto; color: var(--fg-sec, {fb_fg_sec}); line-height: 1.6; }}' +
+        REDUCED_MOTION_CSS +
+        '</style>' +
+        '<dialog part="dialog" aria-labelledby="dlgTitle">' +
+        '  <div class="head" part="header">' +
+        '    <div id="dlgTitle" class="title" part="title">对话框</div>' +
+        '    <button type="button" class="close-btn" part="close-button">关闭</button>' +
+        '  </div>' +
+        '  <div class="body" part="body"><slot></slot></div>' +
+        '</dialog>';
+      this._dialog = this.shadowRoot.querySelector('dialog');
+      this._titleEl = this.shadowRoot.querySelector('#dlgTitle');
+      this._closeBtn = this.shadowRoot.querySelector('.close-btn');
+      this._lastTrigger = null;
+
+      this._closeBtn.addEventListener('click', () => this.close());
+      this._dialog.addEventListener('cancel', () => {{
+        setTimeout(() => this._restoreFocus(), 0);
+      }});
+      this._dialog.addEventListener('close', () => {{
+        this._restoreFocus();
+        this.dispatchEvent(new CustomEvent('yf-dialog-close', {{ bubbles: true, composed: true }}));
+      }});
+    }}
+    connectedCallback() {{
+      this._sync();
+    }}
+    attributeChangedCallback() {{
+      this._sync();
+    }}
+    _sync() {{
+      if (this._titleEl) {{
+        this._titleEl.textContent = this.getAttribute('heading') || '对话框';
+      }}
+    }}
+    get isOpen() {{
+      return Boolean(this._dialog && this._dialog.open);
+    }}
+    open() {{
+      if (!this._dialog || this._dialog.open) return;
+      this._lastTrigger = document.activeElement;
+      if (typeof this._dialog.showModal === 'function') {{
+        this._dialog.showModal();
+      }} else {{
+        this._dialog.setAttribute('open', '');
+      }}
+      if (this._closeBtn && typeof this._closeBtn.focus === 'function') {{
+        this._closeBtn.focus();
+      }}
+      this.dispatchEvent(new CustomEvent('yf-dialog-open', {{ bubbles: true, composed: true }}));
+    }}
+    close() {{
+      if (!this._dialog || !this._dialog.open) return;
+      this._dialog.close();
+      this._restoreFocus();
+    }}
+    _restoreFocus() {{
+      var trigger = this._lastTrigger;
+      this._lastTrigger = null;
+      if (trigger && typeof trigger.focus === 'function') {{
+        trigger.focus();
+      }}
+    }}
+  }}
+
+  var registry = [
+    ['yf-button', YfButton],
+    ['yf-badge', YfBadge],
+    ['yf-card', YfCard],
+    ['yf-alert', YfAlert],
+    ['yf-tabs', YfTabs],
+    ['yf-dialog', YfDialog]
+  ];
+  registry.forEach(function (entry) {{
+    if (!customElements.get(entry[0])) {{
+      customElements.define(entry[0], entry[1]);
+    }}
+  }});
+}})();
+"""
+
+
+def _render_web_components_preview_html(
+    bundle: dict[str, Any],
+    brand_name: str,
+    components_js: str,
+) -> str:
+    """渲染单文件零外链、支持 file:// 双击离线运行的 Web Components 交互演示页（wc-preview.html）。"""
+    esc_brand = html.escape(brand_name)
+    esc_source = html.escape(bundle["source"])
+    mark = html.escape(brand_name[:1] if brand_name else "Y")
+    safe_components_js = components_js.replace("</script>", "<\\/script>")
+
+    wc_css = """
+.container {
+  max-width: 1120px;
+  padding: 0 20px;
+}
+.topbar-inner {
+  max-width: 1120px;
+  padding: 12px 20px;
+}
+.wc-hero {
+  padding: 40px 0 28px;
+  border-bottom: 1px solid var(--border);
+}
+.wc-hero h1 {
+  font-size: clamp(1.75rem, 3.2vw, 2.5rem);
+}
+.wc-section {
+  padding: 32px 0;
+  border-bottom: 1px solid var(--border);
+}
+.wc-section:last-of-type {
+  border-bottom: none;
+}
+.wc-section h2 {
+  font-size: clamp(1.375rem, 2.2vw, 1.75rem);
+}
+.wc-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
+}
+.wc-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  margin-bottom: 14px;
+}
+.wc-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.wc-status {
+  margin: 12px 0 0;
+  font-size: 0.875rem;
+  color: var(--fg-sec);
+}
+@media (max-width: 780px) {
+  .wc-grid-2 {
+    grid-template-columns: 1fr;
+  }
+}
+@media (max-width: 680px) {
+  .topbar {
+    position: static;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+"""
+
+    preview_js = (
+        safe_components_js
+        + "\n"
+        + _THEME_TOGGLE_JS
+        + """
+(function () {
+  var openBtn = document.getElementById('openWcDialog');
+  var dlg = document.getElementById('demoWcDialog');
+  var statusEl = document.getElementById('wcInteractionStatus');
+  if (openBtn && dlg) {
+    openBtn.addEventListener('click', function () {
+      dlg.open();
+      if (statusEl) statusEl.textContent = '已打开原生 <yf-dialog> 模态框，可按 Esc 或点击关闭按钮归还焦点。';
+    });
+  }
+  var tabs = document.getElementById('demoWcTabs');
+  if (tabs) {
+    tabs.addEventListener('yf-tab-change', function (ev) {
+      var detail = ev.detail || {};
+      if (statusEl) {
+        statusEl.textContent = '当前激活选项卡：#' + ((detail.index || 0) + 1) + ' ' + (detail.label || '');
+      }
+    });
+  }
+})();
+"""
+    )
+
+    return f"""<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{esc_brand} — 零框架原生 Web Components 组件库演示</title>
+<style>
+{_shared_base_css(bundle)}
+{wc_css}
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="topbar-inner">
+    <a class="brand-link" href="#top"><span class="brand-mark">{mark}</span><span>{esc_brand}</span></a>
+    <nav class="nav-group" aria-label="组件库演示导航">
+      <a class="nav-link" href="#wc-actions">按钮与标签</a>
+      <a class="nav-link" href="#wc-feedback">卡片与提示</a>
+      <a class="nav-link" href="#wc-interactive">选项卡与模态框</a>
+      <button type="button" class="btn" id="yfThemeToggle" aria-pressed="false">切换深色</button>
+    </nav>
+  </div>
+</header>
+
+<main id="top" class="container">
+  <section class="wc-hero">
+    <span class="eyebrow">Custom Elements · Shadow DOM · WAI-ARIA APG</span>
+    <h1>{esc_brand} 零框架原生 Web Components 组件库</h1>
+    <p>基于 <strong>{esc_source}</strong> OKLCH 双模式令牌构建，零外部依赖、零构建步骤，全部 6 个 Custom Elements 通过 CSS Custom Properties 自动继承宿主浅色/深色主题。</p>
+  </section>
+
+  <section id="wc-actions" class="wc-section">
+    <span class="eyebrow">01 Buttons &amp; Semantic Badges</span>
+    <h2>按钮梯队与语义状态胶囊</h2>
+    <div class="wc-grid-2">
+      <article class="card">
+        <h3>&lt;yf-button&gt; 变体与尺寸</h3>
+        <p>内置 44×44px 触控热区、清晰 :focus-visible 焦点环与禁用态保护。</p>
+        <div class="wc-row">
+          <yf-button variant="primary" size="sm">紧凑 sm</yf-button>
+          <yf-button variant="primary" size="md">主要 md</yf-button>
+          <yf-button variant="primary" size="lg">大号 lg</yf-button>
+        </div>
+        <div class="wc-row" style="margin-bottom:0;">
+          <yf-button variant="secondary">次级按钮</yf-button>
+          <yf-button variant="ghost">幽灵按钮</yf-button>
+          <yf-button variant="danger">危险操作</yf-button>
+          <yf-button variant="secondary" disabled>禁用态</yf-button>
+        </div>
+      </article>
+
+      <article class="card">
+        <h3>&lt;yf-badge&gt; 语义状态胶囊</h3>
+        <p>覆盖 6 种语义色阶，在浅色与深色模式下均满足 WCAG AA 与 APCA Lc 对比度。</p>
+        <div class="wc-row" style="margin-bottom:0;">
+          <yf-badge tone="neutral">中性 Neutral</yf-badge>
+          <yf-badge tone="accent">强调 Accent</yf-badge>
+          <yf-badge tone="pass">通过 Pass</yf-badge>
+          <yf-badge tone="warn">警告 Warn</yf-badge>
+          <yf-badge tone="fail">错误 Fail</yf-badge>
+          <yf-badge tone="info">信息 Info</yf-badge>
+        </div>
+      </article>
+    </div>
+  </section>
+
+  <section id="wc-feedback" class="wc-section">
+    <span class="eyebrow">02 Cards &amp; Semantic Alerts</span>
+    <h2>具名插槽卡片与语义提示条</h2>
+    <div class="wc-grid-2">
+      <div class="wc-stack">
+        <h3>&lt;yf-card&gt; 容器插槽</h3>
+        <yf-card eyebrow="SHADOW DOM" heading="零构建跨框架复用卡片">
+          <p style="margin:0;">支持 eyebrow / heading 属性与具名 footer 插槽，可直接嵌入任意原生 HTML、React、Vue 或静态文档站点。</p>
+          <div slot="footer">
+            <yf-badge tone="pass">OKLCH 令牌</yf-badge>
+            <yf-badge tone="info">::part 可扩展</yf-badge>
+          </div>
+        </yf-card>
+      </div>
+
+      <div class="wc-stack">
+        <h3>&lt;yf-alert&gt; 四态语义提示</h3>
+        <yf-alert tone="info" heading="系统同步说明">令牌通过 CSS Custom Properties 实时穿透 Shadow DOM，无需重新挂载节点。</yf-alert>
+        <yf-alert tone="pass" heading="无障碍审计通过">全部组件均符合 WAI-ARIA APG 键盘交互与 APCA Lc 对比度规范。</yf-alert>
+        <yf-alert tone="warn" heading="窄屏布局提示">320px 视口下请保持操作区可折行，避免固定像素宽导致横向溢出。</yf-alert>
+        <yf-alert tone="fail" heading="阻断告警示例">当检测到必填参数缺失时，role="alert" 将即时向读屏器播报错误。</yf-alert>
+      </div>
+    </div>
+  </section>
+
+  <section id="wc-interactive" class="wc-section">
+    <span class="eyebrow">03 Tabs &amp; Native Dialog</span>
+    <h2>键盘漫游选项卡与原生模态框</h2>
+    <div class="wc-grid-2">
+      <article class="card">
+        <h3>&lt;yf-tabs&gt; 无障碍选项卡</h3>
+        <p>支持点击切换与左右方向键 / Home / End 键盘漫游，并派发 yf-tab-change 事件。</p>
+        <yf-tabs id="demoWcTabs" aria-label="组件特性切换">
+          <div slot="panel" data-label="令牌继承">
+            Shadow DOM 内部样式通过 var(--bg)、var(--surface) 与 var(--accent) 自动响应宿主 :root[data-theme="dark"] 切换。
+          </div>
+          <div slot="panel" data-label="键盘漫游">
+            按下 ArrowLeft / ArrowRight 可在标签间循环切换，Home / End 分别直达首尾标签并同步焦点。
+          </div>
+          <div slot="panel" data-label="零构建交付">
+            只需引入 tokens.css 与 yf-components.js 即可在任何现代浏览器中直接使用全部 6 个自定义标签。
+          </div>
+        </yf-tabs>
+      </article>
+
+      <article class="card">
+        <h3>&lt;yf-dialog&gt; 原生模态框</h3>
+        <p>内部封装原生 &lt;dialog&gt;，打开时自动聚焦关闭按钮并绘制 3px 焦点环，关闭或按 Esc 自动归还焦点。</p>
+        <div class="wc-row">
+          <yf-button id="openWcDialog" variant="primary">打开原生模态框</yf-button>
+        </div>
+        <p id="wcInteractionStatus" class="wc-status" role="status" aria-live="polite">当前激活选项卡：#1 令牌继承</p>
+      </article>
+    </div>
+  </section>
+</main>
+
+<yf-dialog id="demoWcDialog" heading="原生 Web Components 模态框验证">
+  <p style="margin:0;">该模态框由 &lt;yf-dialog&gt; 内部的原生 &lt;dialog&gt; 通过 showModal() 挂载至顶层。按 Esc 或点击右上角关闭按钮即可关闭并将焦点归还至触发按钮。</p>
+</yf-dialog>
+
+<footer class="site-footer">
+  <div class="container">{esc_brand} · 零框架原生 Web Components 组件库（Shadow DOM · WAI-ARIA APG · 零外链离线运行）</div>
+</footer>
+<script>{preview_js}</script>
+</body>
+</html>
+"""
+
+
+def export_web_components(
+    out_dir: Path | str,
+    *,
+    palette_name: str = "warm-editorial",
+    accent_hex: str | None = None,
+    brand_name: str = "yf-design",
+) -> dict[str, Any]:
+    """导出零框架原生 Web Components 组件库（tokens.css、yf-components.js、wc-preview.html、wc_manifest.json）。"""
+    target_dir = Path(out_dir).resolve()
+    target_dir.mkdir(parents=True, exist_ok=True)
+    bundle = _resolve_dual_theme(
+        palette_name=palette_name,
+        accent_hex=accent_hex,
+    )
+
+    tokens_css_path = target_dir / "tokens.css"
+    components_js_path = target_dir / "yf-components.js"
+    preview_html_path = target_dir / "wc-preview.html"
+    manifest_json_path = target_dir / "wc_manifest.json"
+
+    tokens_css = _build_tokens_css(bundle)
+    components_js = _build_web_components_js(bundle)
+    preview_html = _render_web_components_preview_html(bundle, brand_name, components_js)
+
+    tokens_css_path.write_text(tokens_css, encoding="utf-8")
+    components_js_path.write_text(components_js, encoding="utf-8")
+    preview_html_path.write_text(preview_html, encoding="utf-8")
+
+    files_map = {
+        "tokens_css": str(tokens_css_path),
+        "yf_components_js": str(components_js_path),
+        "wc_preview_html": str(preview_html_path),
+        "wc_manifest_json": str(manifest_json_path),
+    }
+    manifest_payload: dict[str, Any] = {
+        "ok": True,
+        "brand": brand_name,
+        "palette": bundle["source"],
+        "components": list(WEB_COMPONENT_TAGS),
+        "files": files_map,
+    }
+    manifest_json_path.write_text(
+        json.dumps(manifest_payload, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    return manifest_payload
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -6408,6 +7465,13 @@ def main(argv: list[str] | None = None) -> int:
     p_docs.add_argument("--font-style", help="字体预设名")
     p_docs.add_argument("--brand", default="清禾设计系统", help="品牌或系统名称")
     p_docs.add_argument("--json", action="store_true", help="以 JSON 格式输出结果")
+
+    p_wc = sub.add_parser("web-components", help="导出零框架原生 Web Components（Shadow DOM）组件库与离线演示页")
+    p_wc.add_argument("--out-dir", type=Path, required=True, help="输出目录")
+    p_wc.add_argument("--palette", default="warm-editorial", help="预设色板名")
+    p_wc.add_argument("--accent", help="自定义品牌强调色 #RRGGBB")
+    p_wc.add_argument("--brand", default="yf-design", help="品牌或系统名称")
+    p_wc.add_argument("--json", action="store_true", help="以 JSON 格式输出结果")
 
     p_scf = sub.add_parser("scaffold", help="生成反 AI 味离线双模式 UI 页面骨架")
     p_scf.add_argument("template", choices=UI_TEMPLATES, help="页面骨架模板名")
@@ -6505,6 +7569,13 @@ def main(argv: list[str] | None = None) -> int:
             accent_hex=args.accent,
             reference_image=args.reference_image,
             font_style=args.font_style,
+            brand_name=args.brand,
+        )
+    elif args.cmd == "web-components":
+        res = export_web_components(
+            args.out_dir,
+            palette_name=args.palette,
+            accent_hex=args.accent,
             brand_name=args.brand,
         )
     elif args.cmd == "scaffold":
