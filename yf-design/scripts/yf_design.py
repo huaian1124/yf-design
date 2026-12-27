@@ -1,4 +1,4 @@
-"""yf-design v5.12.0 统一薄总入口（零重依赖、毫秒级启动、38 项子命令透明透传 + 一键 11 阶段全栈 bundle 与 showcase）。"""
+"""yf-design v5.13.0 统一薄总入口（零重依赖、毫秒级启动、39 项子命令透明透传 + 一键 11 阶段全栈 bundle 与 showcase）。"""
 from __future__ import annotations
 
 import argparse
@@ -50,6 +50,7 @@ COMMAND_GROUPS: tuple[tuple[str, tuple[tuple[str, str, str], ...]], ...] = (
             ("factory", "poster_factory.py", "5 模板海报、商品实拍直出（product-flow）与 6 渠道商业传播一键套件（campaign）"),
             ("studio", "poster_studio.py", "单文件离线海报可视化调参工作台与参考图抽色闭环"),
             ("cutout", "image_to_psd.py", "离线抠图去色溢、内容感知智能裁切（--smart-crop）、商业摄影调色（--grade）与 16 位蒙版 PSD"),
+            ("mockup", "mockup_engine.py", "5 套 3D 透视棚拍样机（render）、1:1 物理毫米包装刀版图（dieline）与纯标准库 EAN-13/Code128 矢量条形码"),
             ("cards", "social_cards.py", "商业社媒多页视觉卡片套组（小红书/IG/方卡/长信息图 4 风格 + PNG/PDF/分层 PSD）"),
         ),
     ),

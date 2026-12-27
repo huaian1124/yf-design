@@ -1,4 +1,4 @@
-# 构建、6 渠道传播套件、CMYK 墨量印前体检、分组 PSD、社媒卡片与学术展板（v5.10.0）
+# 构建、6 渠道传播套件、3D 透视样机与包装刀版图、CMYK 墨量体检、社媒卡片与学术展板（v5.13.0）
 
 ## 商业社媒多页视觉卡片与长信息图（`scripts/social_cards.py` / `yf_design.py cards`）
 
@@ -10,6 +10,7 @@
 - **5 模板工厂与商图直嵌（`scripts/poster_factory.py`）**：一键生成 `event-poster`、`academic-poster`、`product-launch`、`social-cover`、`recruit-poster`，内联 `brand_kit.py` 品牌 SVG、`qr_svg.py` 矢量二维码及可选 `viz_editorial` 14 类矢量商图（`chart_spec`/`data_path`），挂载 `data-yf-layer`/`data-yf-edit`，支持 `--platforms` 批量出图、`--psd-grouped` 真 Photoshop 图层组文件夹（`lsct`）与 `--bleed-mm 3 --crop-marks` 印前出血裁切 PDF/PNG（含四角裁切线、十字套准标与 OKLCH 色标条）。
 - **商品实拍一键直出闭环（`poster_factory.py product-flow`）**：传入商品实拍原图 → 离线 GrabCut + `PyMatting` 去色溢抠图 → 自动抽色 → 工作室双层物理阴影实景合成 → 一步交付 2K 新品海报 + 真分组 PSD + 3mm 出血印前 PDF + 配套小红书 3:4 轮播卡片套组。
 - **6 渠道商业传播一键套件（`poster_factory.py campaign`）与 CMYK TAC 印前体检（`poster.py --check-tac`）**：`campaign` 从单张原图出发，串联商业调色 → 统一 OKLCH 视觉 DNA → 4 组内容感知智能裁切 → 批量交付 6 渠道协调资产（2K 主海报+分组 PSD+3mm 印前+CMYK 总墨量热力检查、小红书 3:4 套卡、公众号 `1800×766` 头图、B 站/YouTube `1920×1080` 封面、1:1 方卡、9:16 手机开屏）+ 3×2 总览拼图 `campaign_overview.png` 与 `campaign_manifest.json`；`--check-tac` 基于 RGB→CMYK GCR 数值近似估算总墨量（默认上限 `300%`）并输出超墨品红热力图（商业胶印大货前仍须以印厂目标 ICC 及 RIP 打样为准）。
+- **零 Blender 3D 透视商业样机、1:1 物理毫米包装刀版图与纯标准库条形码（`scripts/mockup_engine.py` / `yf_design.py mockup`）**：`render` 内置 5 套 OpenCV `warpPerspective` 棚拍样机（`poster-frame` 挂框 / `laptop-desk` 笔记本 / `phone-stand` 手机 / `packaging-box` 3D 礼盒 / `tote-studio` 帆布袋）并支持 `custom_quad` 自定义底图；`barcode` 纯标准库生成 ISO EAN-13（校验位自算）与 Code 128B 矢量 SVG；`dieline` 参数化产出 `tuck-box` 彩盒与 `bottle-label` 瓶贴 5 工业分层 1:1 毫米 SVG + 单页 PDF（含 Cut/Crease/Bleed、内嵌徽标与 EAN-13，工业模切公差须由包材厂按纸张克重终审）。
 - **参考图一键套色与外部主题**：传 `--reference-image <参考图>` 自动调用 `extract_palette.py` 提取 OKLCH 主题并做 WCAG 对比度校正，落盘 `extracted_theme.json` 并透传全链路（HTML/PNG/JPG/PDF/PSD）；或直接传 `--theme <theme.json>` 套用外部主题。
 - **单文件离线调参工作台（`scripts/poster_studio.py`）**：`poster_factory.py studio` 或 `build --with-studio` 生成零外链 `poster_studio.html`，支持 5 模板与 6 画幅实时预览、浏览器端拖入参考图 Canvas OKLCH 即时抽色与 WCAG 读数、10 套策展色板、浅/深模式与灰度审阅，以及一键导出 `poster_spec.json` + `theme.json` 回灌 `poster_factory.py build`。
 - **手写源稿与样式持久化**：手写项目可从 [starter.html](../assets/starter.html) 起步，唯一根元素标 `data-yf-poster`，可改字字段标 `data-yf-edit="字段名"`；离线 `href`/`xlink:href` 仅允许页内片段，`theme.json` 含 `bg`/`ink`/`accent`（3/6 位 hex）与 `polarity`（`light`/`dark`）。浏览器点「保存改稿 HTML」可下载独立源稿并保留配色与字体；重建时 `--theme` / `--palette` / `--font-style` 按优先级覆盖保存设置。
@@ -43,9 +44,12 @@ python -X utf8 "<技能目录>/scripts/academic_poster.py" poster poster_spec.js
 python -X utf8 "<技能目录>/scripts/academic_poster.py" poster --from-md manuscript.md --preset a0-portrait --out dist/a0_poster
 python -X utf8 "<技能目录>/scripts/academic_poster.py" ga ga_spec.json --preset elsevier --out dist/ga_elsevier --visual-audit
 
-# 4. 商业社媒多页视觉卡片套组（小红书/IG/方卡/公众号长信息图 + PNG/PDF/分层 PSD）
+# 4. 商业社媒多页视觉卡片套组（小红书/IG/方卡/公众号长信息图 + PNG/PDF/分层 PSD）与 3D 透视样机/包装刀版图/条形码
 python -X utf8 "<技能目录>/scripts/social_cards.py" init deck_spec.json --format xiaohongshu --style editorial-magazine
 python -X utf8 "<技能目录>/scripts/social_cards.py" build deck_spec.json --out-dir dist/xhs --palette warm-editorial --psd --json
+python -X utf8 "<技能目录>/scripts/mockup_engine.py" render poster.png --scene poster-frame --out dist/frame_mockup.png --json
+python -X utf8 "<技能目录>/scripts/mockup_engine.py" dieline --type tuck-box --brand "青瓷工坊" --out-dir dist/dieline --json
+python -X utf8 "<技能目录>/scripts/mockup_engine.py" barcode 690123456789 --symbology ean13 --out dist/ean13.svg --json
 ```
 
 尺寸别名：`2k-portrait`（`1620x2160`）、`2k-square`（`2048x2048`）、`2k-landscape`（`2560x1440`）、`a4`（`210x297mm`）、`a3`（`297x420mm`）。多尺寸 `--sizes` 复用单次 Chromium 进程；PNG/JPG/PSD 用像素，PDF 可用毫米。
