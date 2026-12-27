@@ -34,7 +34,7 @@ class V5140PrismaForestTests(unittest.TestCase):
         """测试 1：prisma_flow 单轨系统综述图导出 PNG + SVG + PDF，验证 arithmetic_check.ok == True 与像素非空。"""
         self.assertIn("prisma_flow", figure_clinical_omics.CLINICAL_OMICS_PANEL_TYPES)
         self.assertIn("forest_meta", figure_clinical_omics.CLINICAL_OMICS_PANEL_TYPES)
-        self.assertEqual(len(figure_clinical_omics.CLINICAL_OMICS_PANEL_TYPES), 8)
+        self.assertGreaterEqual(len(figure_clinical_omics.CLINICAL_OMICS_PANEL_TYPES), 8)
 
         spec = {
             "type": "prisma_flow",

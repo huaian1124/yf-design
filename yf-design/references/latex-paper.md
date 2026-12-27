@@ -1,6 +1,6 @@
-# LaTeX 论文（含国内 6 校与国际顶刊 3 模板）与 GB/T 7714 双引擎编译规范（v5.14.0）
+# LaTeX 论文（16 模板含国内 6 校、国际 3 顶刊、国自然 NSFC 与学术简历）编译规范（v5.18.0）
 
-## 14 套内置零 Tailwind OKLCH 模板（100% 离线兼容 Tectonic）
+## 16 套内置零 Tailwind OKLCH 模板（100% 离线兼容 Tectonic）
 
 | 模板名 | 适用场景 | 特性说明 |
 | --- | --- | --- |
@@ -18,6 +18,8 @@
 | `springer-nature` | Springer Nature 国际期刊 | A4 10.5pt、左对齐刊类微标与主色竖线浅底摘要块、`fancyhdr` 运行页眉、纯离线 Tectonic 一步编译 |
 | `elsevier` | Elsevier 国际期刊 | A4 10pt（支持 `columns: 2`）、上下双细线摘要框、`highlights` 亮点清单与刊名底栏、纯离线 Tectonic 一步编译 |
 | `neurips` | NeurIPS 国际顶会预印本 | Letter 5.5in×9.0in 经典版心、上粗 4pt/下细 1pt 标题双横线、居中缩进摘要与预印本页脚、纯离线 Tectonic 编译 |
+| `nsfc-proposal` | 国家自然科学基金正文参考版式 | 借鉴 `NSFC-LaTex`：`ctexart`、浅蓝层级标题 `（一）`/`1.`/`(1)`、楷体填写提纲提示、三线表与 GB/T 7714（正式申报前请核对当年官方 Word 模板） |
+| `academic-cv` | 单源中英双语学术简历 | 借鉴 `rendercv`/`Awesome-CV`：模块化教育/任职/基金/论文自动加粗本人姓名、联络栏，同步兼容 `pdf_builder.py` 导出 HTML/PDF |
 
 > 高校模板均由 `scripts/thesis_presets.py` + `scripts/gbt7714.py` 驱动，基于离线缓存完备的 `ctexart`+`\ctexset`+`amsmath`+零宏包依赖 `thebibliography`（同时写出 `references.bib` 备份），无需额外宏包即可通过 Tectonic 纯离线真编译；XeLaTeX 分支自动按需执行 `bibtex` + 多遍编译。
 

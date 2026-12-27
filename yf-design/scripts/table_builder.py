@@ -30,8 +30,14 @@ _TEX_ESC_MAP: dict[str, str] = {
     "}": r"\}",
     "~": r"\textasciitilde{}",
     "^": r"\textasciicircum{}",
+    "≥": r"$\ge$",
+    "≤": r"$\le$",
+    "±": r"$\pm$",
+    "×": r"$\times$",
+    "≠": r"$\neq$",
+    "≈": r"$\approx$",
 }
-_TEX_ESC_RE = re.compile(r"[\\&%$#_{}~^]")
+_TEX_ESC_RE = re.compile(r"[\\&%$#_{}~^≥≤±×≠≈]")
 
 
 def _display_width(text: Any) -> float:
@@ -434,11 +440,30 @@ def export_academic_table(
         def esc(s: Any) -> str:
             return _TEX_ESC_RE.sub(lambda m: _TEX_ESC_MAP[m.group(0)], str(s))
 
-        col_spec = []
-        for idx in range(len(headers)):
+        def _vis_cjk_units(text: Any) -> float:
+            s_val = str(text or "")
+            return sum(1.0 if ord(ch) > 127 else 0.55 for ch in s_val)
+
+        n_cols = len(headers)
+        col_max_units: list[float] = []
+        col_is_num: list[bool] = []
+        for idx in range(n_cols):
             col_vals = [r[idx] for r in rows if idx < len(r)]
             is_num = bool(col_vals) and all(isinstance(v, (int, float)) or re.fullmatch(r"[-+]?\d+(?:\.\d+)?%?", str(v).strip()) for v in col_vals)
-            col_spec.append("r" if is_num else "l")
+            col_is_num.append(is_num)
+            max_u = max([_vis_cjk_units(headers[idx])] + [_vis_cjk_units(v) for v in col_vals])
+            col_max_units.append(max(3.0, max_u))
+
+        use_fixed_p = (sum(col_max_units) > 36.0) or any(u > 16.0 for u in col_max_units)
+        if use_fixed_p:
+            total_w = 0.92
+            min_w = min(0.14, (total_w - 0.04) / max(1, n_cols))
+            rem_w = max(0.0, total_w - min_w * n_cols)
+            u_sum = sum(col_max_units) or 1.0
+            col_spec = [f"p{{{min_w + rem_w * (u / u_sum):.3f}\\linewidth}}" for u in col_max_units]
+        else:
+            col_spec = ["r" if is_num else "l" for is_num in col_is_num]
+
         body = [" & ".join(esc(v) for v in r) + r" \\" for r in rows]
         header_lines: list[str] = []
         if groups:
@@ -464,6 +489,13 @@ def export_academic_table(
             r"  \centering",
             f"  \\caption{{{esc(caption or '实验结果对比')}}}",
             f"  \\label{{{label}}}",
+        ]
+        if use_fixed_p:
+            lines.extend([
+                r"  \small",
+                r"  \renewcommand{\arraystretch}{1.28}",
+            ])
+        lines.extend([
             f"  \\begin{{tabular}}{{{''.join(col_spec)}}}",
             r"    \toprule",
             *header_lines,
@@ -471,7 +503,7 @@ def export_academic_table(
             *["    " + b for b in body],
             r"    \bottomrule",
             r"  \end{tabular}",
-        ]
+        ])
         if note:
             lines.append(f"  \\par\\smallskip\\footnotesize\\textit{{注：{esc(note)}}}")
         lines.append(r"\end{table}")

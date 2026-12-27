@@ -6,6 +6,8 @@ import csv
 import itertools
 import json
 import math
+import re
+import sys
 import warnings as py_warnings
 from pathlib import Path
 from typing import Any
@@ -1632,7 +1634,935 @@ def format_stats_markdown(result: dict[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
+_TABLE1_MISSING_TOKENS = frozenset({"", "na", "n/a", "nan", "null", "none", ".", "-"})
+
+
+def _t1_is_missing(val: Any) -> bool:
+    if val is None:
+        return True
+    if isinstance(val, bool):
+        return False
+    if isinstance(val, (int, float)):
+        return not math.isfinite(float(val))
+    s = str(val).strip().lower()
+    return s in _TABLE1_MISSING_TOKENS
+
+
+def _t1_try_float(val: Any) -> float | None:
+    if val is None or isinstance(val, bool):
+        return None
+    if isinstance(val, (int, float)):
+        fv = float(val)
+        return fv if math.isfinite(fv) else None
+    s = str(val).strip()
+    if not s or s.lower() in _TABLE1_MISSING_TOKENS or s.lower() in ("true", "false"):
+        return None
+    try:
+        fv = float(s)
+    except ValueError:
+        return None
+    return fv if math.isfinite(fv) else None
+
+
+def _t1_format_p(p: float | None, p_decimals: int = 3) -> str:
+    if p is None or not math.isfinite(float(p)):
+        return "N/A"
+    pv = float(p)
+    if pv < 0.001:
+        return "<0.001"
+    return f"{pv:.{p_decimals}f}"
+
+
+def _t1_escape_latex(text: str) -> str:
+    s = str(text)
+    s = s.replace("\\", r"\textbackslash{}")
+    s = s.replace("&", r"\&")
+    s = s.replace("%", r"\%")
+    s = s.replace("$", r"\$")
+    s = s.replace("#", r"\#")
+    s = s.replace("_", r"\_")
+    s = s.replace("{", r"\{")
+    s = s.replace("}", r"\}")
+    s = s.replace("~", r"\textasciitilde{}")
+    s = s.replace("^", r"\textasciicircum{}")
+    s = s.replace("±", r"$\pm$")
+    s = s.replace("<", r"$<$")
+    s = s.replace(">", r"$>$")
+    return s
+
+
+def _t1_continuous_smd(group_arrays: list[np.ndarray]) -> float | None:
+    valid = [arr for arr in group_arrays if arr.size >= 1]
+    if len(valid) < 2:
+        return None
+    max_smd: float | None = None
+    for a, b in itertools.combinations(valid, 2):
+        m1, m2 = float(np.mean(a)), float(np.mean(b))
+        s1 = float(np.std(a, ddof=1)) if a.size >= 2 else 0.0
+        s2 = float(np.std(b, ddof=1)) if b.size >= 2 else 0.0
+        denom = math.sqrt((s1 * s1 + s2 * s2) / 2.0)
+        if denom > 1e-12:
+            d = abs(m1 - m2) / denom
+        elif abs(m1 - m2) <= 1e-12:
+            d = 0.0
+        else:
+            continue
+        if max_smd is None or d > max_smd:
+            max_smd = d
+    return max_smd
+
+
+def _t1_categorical_smd(counts_matrix: np.ndarray) -> float | None:
+    """计算分类变量（二分类或多分类）两两配对最大 SMD。"""
+    # counts_matrix shape: (n_levels, n_groups)
+    n_levels, n_groups = counts_matrix.shape
+    if n_levels < 2 or n_groups < 2:
+        return None
+    col_totals = counts_matrix.sum(axis=0).astype(float)
+    valid_cols = [idx for idx in range(n_groups) if col_totals[idx] > 0]
+    if len(valid_cols) < 2:
+        return None
+    max_smd: float | None = None
+    level_indices = [0] if n_levels == 2 else list(range(n_levels))
+    for i, j in itertools.combinations(valid_cols, 2):
+        pair_max = 0.0
+        for k in level_indices:
+            p1 = float(counts_matrix[k, i]) / col_totals[i]
+            p2 = float(counts_matrix[k, j]) / col_totals[j]
+            denom = math.sqrt((p1 * (1.0 - p1) + p2 * (1.0 - p2)) / 2.0)
+            if denom > 1e-12:
+                d = abs(p1 - p2) / denom
+            elif abs(p1 - p2) <= 1e-12:
+                d = 0.0
+            else:
+                d = 0.0
+            if d > pair_max:
+                pair_max = d
+        if max_smd is None or pair_max > max_smd:
+            max_smd = pair_max
+    return max_smd
+
+
+def _write_table1_docx(
+    docx_path: Path,
+    *,
+    title: str,
+    headers: list[str],
+    display_rows: list[dict[str, Any]],
+    footnote: str,
+) -> None:
+    from docx import Document
+    from docx.enum.table import WD_TABLE_ALIGNMENT
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+    from docx.shared import Cm, Pt, RGBColor
+
+    def _set_cell_borders(cell, *, top=None, bottom=None) -> None:
+        tc_pr = cell._tc.get_or_add_tcPr()
+        for existing in list(tc_pr.findall(qn("w:tcBorders"))):
+            tc_pr.remove(existing)
+        tc_borders = OxmlElement("w:tcBorders")
+        for edge, cfg in (("top", top), ("bottom", bottom), ("left", None), ("right", None)):
+            el = OxmlElement(f"w:{edge}")
+            if cfg is None:
+                el.set(qn("w:val"), "nil")
+            else:
+                el.set(qn("w:val"), "single")
+                el.set(qn("w:sz"), str(cfg["sz"]))
+                el.set(qn("w:space"), "0")
+                el.set(qn("w:color"), cfg["color"])
+            tc_borders.append(el)
+        tc_pr.append(tc_borders)
+
+    def _set_cell_width_dxa(cell, width_cm: float) -> None:
+        cell.width = Cm(width_cm)
+        tc_pr = cell._tc.get_or_add_tcPr()
+        for existing in list(tc_pr.findall(qn("w:tcW"))):
+            tc_pr.remove(existing)
+        tc_w = OxmlElement("w:tcW")
+        tc_w.set(qn("w:w"), str(int(round(width_cm * 566.929))))
+        tc_w.set(qn("w:type"), "dxa")
+        tc_pr.append(tc_w)
+
+    def _set_run_font(run, *, size_pt: float, bold: bool = False, italic: bool = False, color_hex: str = "1F2937") -> None:
+        run.font.name = "Calibri"
+        run.font.size = Pt(size_pt)
+        run.bold = bold
+        run.italic = italic
+        run.font.color.rgb = RGBColor.from_string(color_hex)
+        r_pr = run._r.get_or_add_rPr()
+        r_fonts = r_pr.find(qn("w:rFonts"))
+        if r_fonts is None:
+            r_fonts = OxmlElement("w:rFonts")
+            r_pr.insert(0, r_fonts)
+        r_fonts.set(qn("w:ascii"), "Calibri")
+        r_fonts.set(qn("w:hAnsi"), "Calibri")
+        r_fonts.set(qn("w:eastAsia"), "Microsoft YaHei")
+
+    doc = Document()
+    # A4 宽版心：左右 1.25cm、上下 1.8cm，可用宽度 18.5cm
+    for sec in doc.sections:
+        sec.page_width = Cm(21.0)
+        sec.page_height = Cm(29.7)
+        sec.left_margin = Cm(1.25)
+        sec.right_margin = Cm(1.25)
+        sec.top_margin = Cm(1.8)
+        sec.bottom_margin = Cm(1.8)
+    avail_cm = 18.5
+
+    title_p = doc.add_paragraph()
+    title_p.paragraph_format.space_before = Pt(0)
+    title_p.paragraph_format.space_after = Pt(5)
+    title_r = title_p.add_run(title)
+    _set_run_font(title_r, size_pt=11.0, bold=True, color_hex="111827")
+
+    n_cols = len(headers)
+    n_rows = 1 + len(display_rows)
+    table = doc.add_table(rows=n_rows, cols=n_cols)
+    table.alignment = WD_TABLE_ALIGNMENT.CENTER
+    table.autofit = False
+
+    # 按列语义分配固定列宽，总和严格等于页面可用宽度 18.5cm
+    base_weights: list[float] = []
+    for c_idx, h_text in enumerate(headers):
+        h_low = str(h_text).strip().lower()
+        if c_idx == 0:
+            base_weights.append(4.90)
+        elif h_low == "missing":
+            base_weights.append(1.25)
+        elif h_low == "overall":
+            base_weights.append(2.45)
+        elif h_low == "p-value":
+            base_weights.append(1.30)
+        elif h_low == "smd":
+            base_weights.append(1.15)
+        elif h_low == "test":
+            base_weights.append(2.45)
+        else:
+            base_weights.append(2.50)
+    w_sum = sum(base_weights) or 1.0
+    col_widths_cm = [avail_cm * (w / w_sum) for w in base_weights]
+
+    # 清除整表默认网格边框，设 fixed 布局、整表宽与紧凑单元格内边距
+    tbl_pr = table._tbl.tblPr
+    for tag in ("w:tblBorders", "w:tblLayout", "w:tblW", "w:tblCellMar"):
+        for existing in list(tbl_pr.findall(qn(tag))):
+            tbl_pr.remove(existing)
+
+    tbl_w = OxmlElement("w:tblW")
+    tbl_w.set(qn("w:w"), str(int(round(avail_cm * 566.929))))
+    tbl_w.set(qn("w:type"), "dxa")
+    tbl_pr.append(tbl_w)
+
+    tbl_layout = OxmlElement("w:tblLayout")
+    tbl_layout.set(qn("w:type"), "fixed")
+    tbl_pr.append(tbl_layout)
+
+    tbl_cell_mar = OxmlElement("w:tblCellMar")
+    for side, dxa_val in (("top", "40"), ("bottom", "40"), ("left", "55"), ("right", "55")):
+        m_el = OxmlElement(f"w:{side}")
+        m_el.set(qn("w:w"), dxa_val)
+        m_el.set(qn("w:type"), "dxa")
+        tbl_cell_mar.append(m_el)
+    tbl_pr.append(tbl_cell_mar)
+
+    tbl_borders = OxmlElement("w:tblBorders")
+    for edge in ("top", "left", "bottom", "right", "insideH", "insideV"):
+        el = OxmlElement(f"w:{edge}")
+        el.set(qn("w:val"), "nil")
+        tbl_borders.append(el)
+    tbl_pr.append(tbl_borders)
+
+    # 同步 w:tblGrid 列宽确保 Word / LibreOffice 严格按固定列宽渲染
+    tbl_grid = table._tbl.tblGrid
+    if tbl_grid is not None:
+        for existing_gc in list(tbl_grid.findall(qn("w:gridCol"))):
+            tbl_grid.remove(existing_gc)
+        for w_cm in col_widths_cm:
+            gc = OxmlElement("w:gridCol")
+            gc.set(qn("w:w"), str(int(round(w_cm * 566.929))))
+            tbl_grid.append(gc)
+    for c_idx, w_cm in enumerate(col_widths_cm):
+        table.columns[c_idx].width = Cm(w_cm)
+
+    top_rule = {"sz": 12, "color": "111827"}     # 1.5pt
+    mid_rule = {"sz": 6, "color": "374151"}      # 0.75pt
+    bot_rule = {"sz": 12, "color": "111827"}     # 1.5pt
+
+    # 表头行
+    hdr_cells = table.rows[0].cells
+    for c_idx, h_text in enumerate(headers):
+        cell = hdr_cells[c_idx]
+        _set_cell_width_dxa(cell, col_widths_cm[c_idx])
+        cell.text = ""
+        p = cell.paragraphs[0]
+        h_low = str(h_text).strip().lower()
+        p.alignment = WD_ALIGN_PARAGRAPH.LEFT if (c_idx == 0 or h_low == "test") else WD_ALIGN_PARAGRAPH.CENTER
+        p.paragraph_format.space_before = Pt(2)
+        p.paragraph_format.space_after = Pt(2)
+        run = p.add_run(str(h_text))
+        _set_run_font(run, size_pt=8.5, bold=True, color_hex="111827")
+        _set_cell_borders(cell, top=top_rule, bottom=mid_rule)
+
+    # 数据行
+    for r_idx, row_item in enumerate(display_rows):
+        cells = table.rows[r_idx + 1].cells
+        is_last = r_idx == (len(display_rows) - 1)
+        is_sub = bool(row_item.get("is_subrow"))
+        row_vals = row_item["cells"]
+        for c_idx, val in enumerate(row_vals):
+            cell = cells[c_idx]
+            _set_cell_width_dxa(cell, col_widths_cm[c_idx])
+            cell.text = ""
+            p = cell.paragraphs[0]
+            h_low = str(headers[c_idx]).strip().lower() if c_idx < len(headers) else ""
+            p.alignment = WD_ALIGN_PARAGRAPH.LEFT if (c_idx == 0 or h_low == "test") else WD_ALIGN_PARAGRAPH.CENTER
+            p.paragraph_format.space_before = Pt(1.5)
+            p.paragraph_format.space_after = Pt(1.5)
+            p.paragraph_format.first_line_indent = Pt(0)
+            txt = str(val)
+            if c_idx == 0 and is_sub:
+                p.alignment = WD_ALIGN_PARAGRAPH.LEFT
+                p.paragraph_format.left_indent = Pt(12)
+                txt = txt.lstrip()
+            run = p.add_run(txt)
+            _set_run_font(
+                run,
+                size_pt=8.5,
+                bold=(c_idx == 0 and not is_sub and row_item.get("kind") != "n"),
+                color_hex="1F2937",
+            )
+            _set_cell_borders(cell, top=None, bottom=bot_rule if is_last else None)
+
+    note_p = doc.add_paragraph()
+    note_p.paragraph_format.space_before = Pt(5)
+    note_p.paragraph_format.space_after = Pt(0)
+    note_r = note_p.add_run(footnote)
+    _set_run_font(note_r, size_pt=8.0, italic=True, color_hex="4B5563")
+
+    docx_path.parent.mkdir(parents=True, exist_ok=True)
+    doc.save(str(docx_path))
+
+
+def _write_table1_xlsx(
+    xlsx_path: Path,
+    *,
+    title: str,
+    headers: list[str],
+    display_rows: list[dict[str, Any]],
+    footnote: str,
+) -> None:
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+    from openpyxl.utils import get_column_letter
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Table 1"
+    ws.views.sheetView[0].showGridLines = False
+
+    n_cols = len(headers)
+    ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=n_cols)
+    title_cell = ws.cell(row=1, column=1, value=title)
+    title_cell.font = Font(name="Arial", size=12, bold=True, color="111827")
+    title_cell.alignment = Alignment(horizontal="left", vertical="center")
+    ws.row_dimensions[1].height = 24
+
+    top_side = Side(style="medium", color="1E3A5F")
+    mid_side = Side(style="thin", color="334155")
+    bot_side = Side(style="medium", color="1E3A5F")
+    hdr_fill = PatternFill(start_color="EDF2F7", end_color="EDF2F7", fill_type="solid")
+    hdr_border = Border(top=top_side, bottom=mid_side)
+    bot_border = Border(bottom=bot_side)
+
+    header_row_idx = 3
+    ws.row_dimensions[header_row_idx].height = 22
+    for c_idx, h_text in enumerate(headers, start=1):
+        cell = ws.cell(row=header_row_idx, column=c_idx, value=str(h_text))
+        cell.font = Font(name="Arial", size=10, bold=True, color="0F172A")
+        cell.fill = hdr_fill
+        cell.border = hdr_border
+        cell.alignment = Alignment(horizontal="left" if c_idx == 1 else "center", vertical="center")
+
+    start_data_row = header_row_idx + 1
+    for r_offset, row_item in enumerate(display_rows):
+        r_idx = start_data_row + r_offset
+        is_last = r_offset == (len(display_rows) - 1)
+        is_sub = bool(row_item.get("is_subrow"))
+        ws.row_dimensions[r_idx].height = 19
+        for c_idx, val in enumerate(row_item["cells"], start=1):
+            txt = str(val)
+            if c_idx == 1 and is_sub:
+                txt = txt.lstrip()
+            cell = ws.cell(row=r_idx, column=c_idx, value=txt)
+            cell.font = Font(
+                name="Arial",
+                size=10,
+                bold=(c_idx == 1 and not is_sub and row_item.get("kind") != "n"),
+                color="1F2937",
+            )
+            if c_idx == 1:
+                cell.alignment = Alignment(horizontal="left", vertical="center", indent=2 if is_sub else 0)
+            else:
+                cell.alignment = Alignment(horizontal="center", vertical="center")
+            if is_last:
+                cell.border = bot_border
+
+    note_row_idx = start_data_row + len(display_rows) + 1
+    ws.merge_cells(start_row=note_row_idx, start_column=1, end_row=note_row_idx, end_column=n_cols)
+    note_cell = ws.cell(row=note_row_idx, column=1, value=footnote)
+    note_cell.font = Font(name="Arial", size=9, italic=True, color="4B5563")
+    note_cell.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
+    ws.row_dimensions[note_row_idx].height = 28
+
+    # 自动列宽
+    for c_idx in range(1, n_cols + 1):
+        max_len = len(str(headers[c_idx - 1]))
+        for row_item in display_rows:
+            s = str(row_item["cells"][c_idx - 1])
+            vis_len = sum(2 if ord(ch) > 127 else 1 for ch in s)
+            if vis_len > max_len:
+                max_len = vis_len
+        ws.column_dimensions[get_column_letter(c_idx)].width = min(44, max(11, max_len + 4))
+
+    xlsx_path.parent.mkdir(parents=True, exist_ok=True)
+    wb.save(str(xlsx_path))
+
+
+def build_table1(
+    csv_or_rows: Path | str | list[dict[str, Any]],
+    group_col: str,
+    *,
+    continuous_cols: list[str] | None = None,
+    categorical_cols: list[str] | None = None,
+    nonnormal_cols: str | list[str] | set[str] = "auto",
+    smd: bool = True,
+    show_missing: bool = True,
+    decimals: int = 1,
+    p_decimals: int = 3,
+    title: str = "Baseline Characteristics (Table 1)",
+    out_dir: Path | str | None = None,
+) -> dict[str, Any]:
+    """构建临床/社科基线特征表（Table 1，对标 tableone），支持 Shapiro-Wilk 自动偏态分流、SMD 与四端三线表直出。"""
+    if isinstance(csv_or_rows, (str, Path)):
+        p = Path(csv_or_rows)
+        if not p.is_file():
+            raise ValueError(f"找不到输入 CSV 文件：{p}")
+        with p.open("r", encoding="utf-8-sig", newline="") as fh:
+            reader = csv.DictReader(fh)
+            fieldnames = list(reader.fieldnames or [])
+            rows = list(reader)
+    elif isinstance(csv_or_rows, list):
+        rows = [r for r in csv_or_rows if isinstance(r, dict)]
+        fieldnames = []
+        seen_cols: set[str] = set()
+        for r in rows:
+            for k in r.keys():
+                if k not in seen_cols:
+                    seen_cols.add(k)
+                    fieldnames.append(k)
+    else:
+        raise ValueError("csv_or_rows 必须为 CSV 路径或 list[dict] 行记录")
+
+    if not rows:
+        raise ValueError("输入数据为空，无法生成 Table 1")
+    if group_col not in fieldnames:
+        raise ValueError(f"分组列 {group_col!r} 不存在于数据列中：{fieldnames}")
+
+    # 过滤有效分组记录并保留分组出现顺序
+    valid_rows: list[dict[str, Any]] = []
+    group_names: list[str] = []
+    seen_groups: set[str] = set()
+    for r in rows:
+        gv = r.get(group_col)
+        if _t1_is_missing(gv):
+            continue
+        gs = str(gv).strip()
+        if gs not in seen_groups:
+            seen_groups.add(gs)
+            group_names.append(gs)
+        valid_rows.append(r)
+
+    if len(group_names) < 2:
+        raise ValueError(f"有效分组数必须 >= 2，当前分组列 {group_col!r} 仅检测到 {len(group_names)} 组")
+
+    overall_n = len(valid_rows)
+    grouped_rows: dict[str, list[dict[str, Any]]] = {g: [] for g in group_names}
+    for r in valid_rows:
+        grouped_rows[str(r.get(group_col)).strip()].append(r)
+
+    # 自动变量分型
+    if continuous_cols is None and categorical_cols is None:
+        cont_list: list[str] = []
+        cat_list: list[str] = []
+        for col in fieldnames:
+            if col == group_col:
+                continue
+            non_missing = [r.get(col) for r in valid_rows if not _t1_is_missing(r.get(col))]
+            if not non_missing:
+                continue
+            parsed_nums = [_t1_try_float(v) for v in non_missing]
+            if all(v is not None for v in parsed_nums):
+                num_vals = [float(v) for v in parsed_nums if v is not None]
+                unique_nums = set(num_vals)
+                has_float = any(abs(v - round(v)) > 1e-9 for v in num_vals)
+                if len(unique_nums) > 5 or has_float:
+                    cont_list.append(col)
+                else:
+                    cat_list.append(col)
+            else:
+                str_vals = [str(v).strip() for v in non_missing]
+                if len(str_vals) >= 10 and (len(set(str_vals)) / len(str_vals)) > 0.80:
+                    continue
+                cat_list.append(col)
+    else:
+        cont_list = list(continuous_cols or [])
+        cat_list = list(categorical_cols or [])
+        for col in cont_list + cat_list:
+            if col not in fieldnames:
+                raise ValueError(f"指定变量列 {col!r} 不存在于数据列中")
+
+    # 保持原始列序
+    ordered_vars: list[tuple[str, str]] = []
+    cont_set = set(cont_list)
+    cat_set = set(cat_list)
+    for col in fieldnames:
+        if col in cont_set:
+            ordered_vars.append((col, "continuous"))
+        elif col in cat_set:
+            ordered_vars.append((col, "categorical"))
+
+    # 解析 nonnormal_cols
+    nonnormal_mode = "explicit"
+    explicit_nonnormal: set[str] = set()
+    if isinstance(nonnormal_cols, str):
+        nm = nonnormal_cols.strip().lower()
+        if nm == "auto":
+            nonnormal_mode = "auto"
+        elif nm in ("none", ""):
+            nonnormal_mode = "none"
+        else:
+            explicit_nonnormal = {c.strip() for c in nonnormal_cols.split(",") if c.strip()}
+    else:
+        explicit_nonnormal = {str(c).strip() for c in nonnormal_cols}
+
+    headers: list[str] = ["Characteristic"]
+    if show_missing:
+        headers.append("Missing")
+    headers.append("Overall")
+    headers.extend(group_names)
+    headers.append("p-value")
+    if smd:
+        headers.append("SMD")
+    headers.append("Test")
+
+    def _make_cells(
+        label: str,
+        missing_str: str,
+        overall_str: str,
+        group_strs: list[str],
+        p_str: str,
+        smd_str: str,
+        test_str: str,
+    ) -> list[str]:
+        cells = [label]
+        if show_missing:
+            cells.append(missing_str)
+        cells.append(overall_str)
+        cells.extend(group_strs)
+        cells.append(p_str)
+        if smd:
+            cells.append(smd_str)
+        cells.append(test_str)
+        return cells
+
+    display_rows: list[dict[str, Any]] = []
+    variables_meta: dict[str, dict[str, Any]] = {}
+    imbalanced_vars: list[str] = []
+
+    # 首行：样本量 n
+    n_group_strs = [str(len(grouped_rows[g])) for g in group_names]
+    display_rows.append({
+        "variable": "n",
+        "level": None,
+        "is_subrow": False,
+        "kind": "n",
+        "nonnormal": False,
+        "missing": 0,
+        "overall": str(overall_n),
+        "groups": {g: str(len(grouped_rows[g])) for g in group_names},
+        "p_value": None,
+        "p_formatted": "",
+        "test": "",
+        "smd": None,
+        "smd_formatted": "",
+        "cells": _make_cells("n", "", str(overall_n), n_group_strs, "", "", ""),
+    })
+
+    for col, vkind in ordered_vars:
+        if vkind == "continuous":
+            all_vals = [v for v in (_t1_try_float(r.get(col)) for r in valid_rows) if v is not None]
+            missing_cnt = overall_n - len(all_vals)
+            all_arr = np.asarray(all_vals, dtype=float)
+            grp_arrs = [
+                np.asarray(
+                    [v for v in (_t1_try_float(r.get(col)) for r in grouped_rows[g]) if v is not None],
+                    dtype=float,
+                )
+                for g in group_names
+            ]
+
+            # Shapiro-Wilk 正态性检测
+            is_nonnormal = False
+            shapiro_ps: dict[str, float] = {}
+            if nonnormal_mode == "auto":
+                for g_name, g_arr in zip(group_names, grp_arrs):
+                    if 3 <= g_arr.size <= 5000 and float(np.ptp(g_arr)) > 0.0:
+                        with py_warnings.catch_warnings():
+                            py_warnings.simplefilter("ignore")
+                            _, sp = stats.shapiro(g_arr)
+                        sp_f = float(sp)
+                        shapiro_ps[g_name] = sp_f
+                        if math.isfinite(sp_f) and sp_f < 0.05:
+                            is_nonnormal = True
+            elif nonnormal_mode == "explicit":
+                is_nonnormal = col in explicit_nonnormal
+
+            def _fmt_cont(arr: np.ndarray) -> str:
+                if arr.size == 0:
+                    return "N/A"
+                if is_nonnormal:
+                    q1, med, q3 = np.percentile(arr, [25, 50, 75])
+                    return f"{med:.{decimals}f} [{q1:.{decimals}f}, {q3:.{decimals}f}]"
+                mean_v = float(np.mean(arr))
+                sd_v = float(np.std(arr, ddof=1)) if arr.size >= 2 else 0.0
+                return f"{mean_v:.{decimals}f} ± {sd_v:.{decimals}f}"
+
+            overall_str = _fmt_cont(all_arr)
+            grp_strs = [_fmt_cont(arr) for arr in grp_arrs]
+
+            valid_grp_arrs = [arr for arr in grp_arrs if arr.size >= 2]
+            p_val: float | None = None
+            if is_nonnormal:
+                if len(group_names) == 2:
+                    test_name = "Mann-Whitney U"
+                    if grp_arrs[0].size >= 1 and grp_arrs[1].size >= 1:
+                        _, pv = stats.mannwhitneyu(grp_arrs[0], grp_arrs[1], alternative="two-sided")
+                        p_val = float(pv) if math.isfinite(float(pv)) else None
+                else:
+                    test_name = "Kruskal-Wallis H"
+                    non_empty = [arr for arr in grp_arrs if arr.size >= 1]
+                    if len(non_empty) >= 2 and len({float(v) for arr in non_empty for v in arr}) > 1:
+                        _, pv = stats.kruskal(*non_empty)
+                        p_val = float(pv) if math.isfinite(float(pv)) else None
+            else:
+                if len(group_names) == 2:
+                    test_name = "Welch t-test"
+                    if len(valid_grp_arrs) == 2:
+                        with py_warnings.catch_warnings():
+                            py_warnings.simplefilter("ignore")
+                            _, pv = stats.ttest_ind(grp_arrs[0], grp_arrs[1], equal_var=False)
+                        p_val = float(pv) if math.isfinite(float(pv)) else None
+                else:
+                    test_name = "One-way ANOVA"
+                    if len(valid_grp_arrs) >= 2:
+                        with py_warnings.catch_warnings():
+                            py_warnings.simplefilter("ignore")
+                            _, pv = stats.f_oneway(*valid_grp_arrs)
+                        p_val = float(pv) if math.isfinite(float(pv)) else None
+
+            smd_val = _t1_continuous_smd(grp_arrs) if smd else None
+            smd_str = f"{smd_val:.3f}" if (smd_val is not None and math.isfinite(smd_val)) else ("N/A" if smd else "")
+            if smd_val is not None and math.isfinite(smd_val) and smd_val > 0.10:
+                imbalanced_vars.append(col)
+
+            p_str = _t1_format_p(p_val, p_decimals=p_decimals)
+            var_label = f"{col}, median [Q1, Q3]" if is_nonnormal else f"{col}, mean ± SD"
+
+            row_obj = {
+                "variable": col,
+                "level": None,
+                "is_subrow": False,
+                "kind": "continuous",
+                "nonnormal": is_nonnormal,
+                "missing": missing_cnt,
+                "overall": overall_str,
+                "groups": {g: s for g, s in zip(group_names, grp_strs)},
+                "p_value": p_val,
+                "p_formatted": p_str,
+                "test": test_name,
+                "smd": smd_val,
+                "smd_formatted": smd_str,
+                "shapiro_p": shapiro_ps,
+                "cells": _make_cells(var_label, str(missing_cnt), overall_str, grp_strs, p_str, smd_str, test_name),
+            }
+            display_rows.append(row_obj)
+            variables_meta[col] = row_obj
+        else:
+            # 分类变量
+            all_cat = [str(r.get(col)).strip() for r in valid_rows if not _t1_is_missing(r.get(col))]
+            missing_cnt = overall_n - len(all_cat)
+            levels = sorted(set(all_cat))
+            grp_cats = [
+                [str(r.get(col)).strip() for r in grouped_rows[g] if not _t1_is_missing(r.get(col))]
+                for g in group_names
+            ]
+            counts = np.zeros((len(levels), len(group_names)), dtype=int)
+            for l_idx, lvl in enumerate(levels):
+                for g_idx, g_vals in enumerate(grp_cats):
+                    counts[l_idx, g_idx] = sum(1 for v in g_vals if v == lvl)
+
+            # 过滤全零行/列后做卡方或 Fisher 精确检验
+            nonzero_rows = counts.sum(axis=1) > 0
+            nonzero_cols = counts.sum(axis=0) > 0
+            sub_tbl = counts[np.ix_(nonzero_rows, nonzero_cols)]
+            p_val = None
+            test_name = "Chi-square"
+            if sub_tbl.shape[0] >= 2 and sub_tbl.shape[1] >= 2:
+                _, chi2_p, _, expected = stats.chi2_contingency(sub_tbl)
+                if sub_tbl.shape == (2, 2) and bool(np.any(expected < 5.0)):
+                    test_name = "Fisher's exact"
+                    _, fp = stats.fisher_exact(sub_tbl)
+                    p_val = float(fp) if math.isfinite(float(fp)) else None
+                else:
+                    test_name = "Chi-square"
+                    p_val = float(chi2_p) if math.isfinite(float(chi2_p)) else None
+
+            smd_val = _t1_categorical_smd(counts) if smd else None
+            smd_str = f"{smd_val:.3f}" if (smd_val is not None and math.isfinite(smd_val)) else ("N/A" if smd else "")
+            if smd_val is not None and math.isfinite(smd_val) and smd_val > 0.10:
+                imbalanced_vars.append(col)
+
+            p_str = _t1_format_p(p_val, p_decimals=p_decimals)
+            var_label = f"{col}, n (%)"
+
+            hdr_row_obj = {
+                "variable": col,
+                "level": None,
+                "is_subrow": False,
+                "kind": "categorical",
+                "nonnormal": False,
+                "missing": missing_cnt,
+                "overall": "",
+                "groups": {g: "" for g in group_names},
+                "p_value": p_val,
+                "p_formatted": p_str,
+                "test": test_name,
+                "smd": smd_val,
+                "smd_formatted": smd_str,
+                "levels": {},
+                "cells": _make_cells(var_label, str(missing_cnt), "", [""] * len(group_names), p_str, smd_str, test_name),
+            }
+            display_rows.append(hdr_row_obj)
+
+            overall_valid_n = len(all_cat)
+            for l_idx, lvl in enumerate(levels):
+                ov_cnt = int(counts[l_idx, :].sum())
+                ov_pct = (100.0 * ov_cnt / overall_valid_n) if overall_valid_n > 0 else 0.0
+                ov_str = f"{ov_cnt} ({ov_pct:.{decimals}f}%)"
+                g_strs: list[str] = []
+                g_map: dict[str, str] = {}
+                for g_idx, g_name in enumerate(group_names):
+                    gn_valid = len(grp_cats[g_idx])
+                    cnt = int(counts[l_idx, g_idx])
+                    pct = (100.0 * cnt / gn_valid) if gn_valid > 0 else 0.0
+                    s_val = f"{cnt} ({pct:.{decimals}f}%)"
+                    g_strs.append(s_val)
+                    g_map[g_name] = s_val
+                hdr_row_obj["levels"][lvl] = {"overall": ov_str, "groups": g_map}
+                display_rows.append({
+                    "variable": col,
+                    "level": lvl,
+                    "is_subrow": True,
+                    "kind": "categorical_level",
+                    "nonnormal": False,
+                    "missing": None,
+                    "overall": ov_str,
+                    "groups": g_map,
+                    "p_value": None,
+                    "p_formatted": "",
+                    "test": "",
+                    "smd": None,
+                    "smd_formatted": "",
+                    "cells": _make_cells(f"  {lvl}", "", ov_str, g_strs, "", "", ""),
+                })
+
+            variables_meta[col] = hdr_row_obj
+
+    # 底部统计注释
+    note_parts = [
+        "Continuous variables are presented as Mean ± SD (Welch t-test / One-way ANOVA) or Median [Q1, Q3] (Mann-Whitney U / Kruskal-Wallis H, selected via Shapiro-Wilk normality check).",
+        "Categorical variables are presented as n (%) and compared using Pearson Chi-square or Fisher's exact test (when 2×2 expected count < 5).",
+    ]
+    if smd:
+        if imbalanced_vars:
+            note_parts.append(
+                f"SMD > 0.10 indicates potential baseline imbalance (observed in: {', '.join(imbalanced_vars)})."
+            )
+        else:
+            note_parts.append("All baseline variables showed SMD <= 0.10 (balanced across groups).")
+    footnote = " ".join(note_parts)
+
+    # 1. Markdown 三线表
+    col_widths = [len(h) for h in headers]
+    for r_item in display_rows:
+        for idx, c_val in enumerate(r_item["cells"]):
+            col_widths[idx] = max(col_widths[idx], len(str(c_val)))
+
+    def _md_row(cells: list[str]) -> str:
+        padded = [
+            str(c).ljust(col_widths[i]) if i == 0 else str(c).rjust(col_widths[i])
+            for i, c in enumerate(cells)
+        ]
+        return "| " + " | ".join(padded) + " |"
+
+    sep_cells = [
+        "-" * max(3, col_widths[i]) if i == 0 else ("-" * max(2, col_widths[i] - 1) + ":")
+        for i in range(len(headers))
+    ]
+    md_lines = [
+        f"### {title}",
+        "",
+        _md_row(headers),
+        "| " + " | ".join(sep_cells) + " |",
+    ]
+    for r_item in display_rows:
+        md_lines.append(_md_row(r_item["cells"]))
+    md_lines.extend(["", f"*{footnote}*", ""])
+    markdown_str = "\n".join(md_lines)
+
+    # 2. LaTeX booktabs 三线表
+    tex_caption_raw = re.sub(r"^Table\s+\d+[.:]\s*", "", str(title).strip(), flags=re.IGNORECASE).strip() or str(title).strip()
+    col_aligns = ["l"] + ["l" if str(h).strip().lower() == "test" else "c" for h in headers[1:]]
+    col_spec = "@{}" + "".join(col_aligns) + "@{}"
+    use_resizebox = len(headers) >= 10
+    tex_lines = [
+        r"% Requires: \usepackage{booktabs,graphicx}",
+        r"\begin{table}[htbp]",
+        r"\centering",
+        f"\\caption{{{_t1_escape_latex(tex_caption_raw)}}}",
+        r"{\footnotesize\setlength{\tabcolsep}{4.5pt}%",
+    ]
+    if use_resizebox:
+        tex_lines.append(r"\resizebox{\linewidth}{!}{%")
+    tex_lines.extend([
+        f"\\begin{{tabular}}{{{col_spec}}}",
+        r"\toprule",
+        " & ".join(_t1_escape_latex(h) for h in headers) + r" \\",
+        r"\midrule",
+    ])
+    for r_item in display_rows:
+        tex_cells: list[str] = []
+        for idx, c_val in enumerate(r_item["cells"]):
+            if idx == 0 and r_item.get("is_subrow"):
+                tex_cells.append(r"\quad " + _t1_escape_latex(str(c_val).lstrip()))
+            else:
+                tex_cells.append(_t1_escape_latex(str(c_val)))
+        tex_lines.append(" & ".join(tex_cells) + r" \\")
+    tex_note = _t1_escape_latex(footnote).replace("×", r"$\times$")
+    tex_lines.extend([
+        r"\bottomrule",
+        r"\end{tabular}%",
+    ])
+    if use_resizebox:
+        tex_lines.append(r"}")
+    tex_lines.extend([
+        r"}",
+        r"\par\vspace{5pt}",
+        r"\begin{minipage}{\linewidth}",
+        f"{{\\footnotesize \\textit{{Note:}} {tex_note}}}",
+        r"\end{minipage}",
+        r"\end{table}",
+        "",
+    ])
+    latex_str = "\n".join(tex_lines)
+
+    files_out: dict[str, str] = {}
+    if out_dir is not None:
+        out_path = Path(out_dir)
+        out_path.mkdir(parents=True, exist_ok=True)
+        md_file = out_path / "table1.md"
+        tex_file = out_path / "table1.tex"
+        docx_file = out_path / "table1.docx"
+        xlsx_file = out_path / "table1.xlsx"
+        md_file.write_text(markdown_str, encoding="utf-8")
+        tex_file.write_text(latex_str, encoding="utf-8")
+        _write_table1_docx(docx_file, title=title, headers=headers, display_rows=display_rows, footnote=footnote)
+        _write_table1_xlsx(xlsx_file, title=title, headers=headers, display_rows=display_rows, footnote=footnote)
+        files_out = {
+            "markdown": str(md_file),
+            "latex": str(tex_file),
+            "docx": str(docx_file),
+            "xlsx": str(xlsx_file),
+        }
+
+    return {
+        "ok": True,
+        "title": title,
+        "group_col": group_col,
+        "overall_n": overall_n,
+        "groups": [{"name": g, "n": len(grouped_rows[g])} for g in group_names],
+        "columns": headers,
+        "rows": display_rows,
+        "variables": variables_meta,
+        "imbalanced_vars": imbalanced_vars,
+        "footnote": footnote,
+        "markdown": markdown_str,
+        "latex": latex_str,
+        "files": files_out,
+    }
+
+
+def _main_table1(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(description="yf-design 临床/社科基线特征表 (Table 1) 四端导出 CLI")
+    parser.add_argument("csv", type=Path, help="输入 CSV 数据路径")
+    parser.add_argument("--group-col", required=True, type=str, help="分组列名")
+    parser.add_argument("--continuous", default=None, type=str, help="逗号分隔连续变量列名")
+    parser.add_argument("--categorical", default=None, type=str, help="逗号分隔分类变量列名")
+    parser.add_argument("--nonnormal", default="auto", type=str, help="偏态变量：auto | none | 逗号分隔列名")
+    parser.add_argument("--no-smd", action="store_true", help="不输出 SMD 列")
+    parser.add_argument("--no-missing", action="store_true", help="不输出缺失计数列")
+    parser.add_argument("--decimals", default=1, type=int, help="数值小数位数（默认 1）")
+    parser.add_argument("--p-decimals", default=3, type=int, help="p 值小数位数（默认 3）")
+    parser.add_argument("--title", default="Baseline Characteristics (Table 1)", type=str, help="表题")
+    parser.add_argument("--out-dir", default=None, type=Path, help="四端导出目录（生成 table1.md/.tex/.docx/.xlsx）")
+    parser.add_argument("--json", action="store_true", dest="as_json", help="以 JSON 格式输出结果")
+    args = parser.parse_args(argv)
+
+    cont_cols = [c.strip() for c in args.continuous.split(",") if c.strip()] if args.continuous else None
+    cat_cols = [c.strip() for c in args.categorical.split(",") if c.strip()] if args.categorical else None
+    nonnormal: str | list[str]
+    if args.nonnormal.strip().lower() in ("auto", "none"):
+        nonnormal = args.nonnormal.strip().lower()
+    else:
+        nonnormal = [c.strip() for c in args.nonnormal.split(",") if c.strip()]
+
+    res = build_table1(
+        args.csv,
+        group_col=args.group_col,
+        continuous_cols=cont_cols,
+        categorical_cols=cat_cols,
+        nonnormal_cols=nonnormal,
+        smd=not args.no_smd,
+        show_missing=not args.no_missing,
+        decimals=args.decimals,
+        p_decimals=args.p_decimals,
+        title=args.title,
+        out_dir=args.out_dir,
+    )
+    if args.as_json:
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+    else:
+        print(res["markdown"])
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    if raw_argv and raw_argv[0] == "table1":
+        return _main_table1(raw_argv[1:])
+
     parser = argparse.ArgumentParser(description="yf-design 科研统计自动检验引擎 CLI")
     parser.add_argument("--csv", type=Path, help="长表 CSV 数据路径")
     parser.add_argument("--group-col", type=str, help="CSV 分组列名")

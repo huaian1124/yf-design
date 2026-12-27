@@ -127,7 +127,7 @@ class TestV5140IntlLatexDistill(unittest.TestCase):
             return {"tex_src": tex_src, "built": built, "pages": info["pages"]}
 
     def test_01_springer_nature_template_and_tectonic_compile(self) -> None:
-        self.assertEqual(len(latex_builder.TEMPLATES), 14)
+        self.assertEqual(len(latex_builder.TEMPLATES), 16)
         spec = self._sample_intl_spec()
         res = self._assert_tectonic_compile("springer-nature", spec)
         self.assertIn("Original Research", res["tex_src"])

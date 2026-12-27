@@ -29,7 +29,18 @@ from thesis_presets import (
     strip_chapter_prefix,
 )
 
-TEMPLATES = ("cn-article", *THESIS_TEMPLATE_NAMES, "ieee", "acm", "arxiv", "springer-nature", "elsevier", "neurips")
+TEMPLATES = (
+    "cn-article",
+    *THESIS_TEMPLATE_NAMES,
+    "ieee",
+    "acm",
+    "arxiv",
+    "springer-nature",
+    "elsevier",
+    "neurips",
+    "nsfc-proposal",
+    "academic-cv",
+)
 CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 
 
@@ -107,8 +118,14 @@ _TEX_ESC_MAP: dict[str, str] = {
     "}": r"\}",
     "~": r"\textasciitilde{}",
     "^": r"\textasciicircum{}",
+    "≥": r"$\ge$",
+    "≤": r"$\le$",
+    "±": r"$\pm$",
+    "×": r"$\times$",
+    "≠": r"$\neq$",
+    "≈": r"$\approx$",
 }
-_TEX_ESC_RE = re.compile(r"[\\&%$#_{}~^]")
+_TEX_ESC_RE = re.compile(r"[\\&%$#_{}~^≥≤±×≠≈]")
 
 
 def _esc_tex(text: Any) -> str:
@@ -307,14 +324,36 @@ def _build_bib_entries(spec: dict[str, Any]) -> tuple[str, list[str]]:
 
     entries: list[str] = []
     keys: list[str] = []
+    _gbt_to_bibtex = {
+        "j": "article",
+        "c": "inproceedings",
+        "m": "book",
+        "d": "phdthesis",
+        "r": "techreport",
+        "s": "misc",
+        "p": "misc",
+        "n": "misc",
+    }
     for idx, ref in enumerate(spec.get("references", []), start=1):
         if isinstance(ref, dict):
             key = str(ref.get("key") or f"ref{idx}")
-            rtype = str(ref.get("type", "article"))
+            raw_rtype = str(ref.get("type", "article")).strip()
+            rtype = _gbt_to_bibtex.get(raw_rtype.lower(), raw_rtype or "article")
+            norm_items: dict[str, Any] = {}
+            for k, v in ref.items():
+                if k in ("key", "type") or v is None or str(v) == "":
+                    continue
+                lk = str(k).lower()
+                if lk == "authors" and "author" not in ref:
+                    norm_items["author"] = " and ".join(str(a).strip() for a in v if str(a).strip()) if isinstance(v, list) else str(v)
+                elif lk == "author" and isinstance(v, list):
+                    norm_items["author"] = " and ".join(str(a).strip() for a in v if str(a).strip())
+                else:
+                    norm_items[k] = v
             fields = [
                 f"  {k} = {{{v if str(k).lower() in ('url', 'doi') else _esc_bib_field_value(v)}}}"
-                for k, v in ref.items()
-                if k not in ("key", "type") and v is not None and str(v) != ""
+                for k, v in norm_items.items()
+                if v is not None and str(v) != ""
             ]
             entries.append(f"@{rtype}{{{key},\n" + ",\n".join(fields) + "\n}")
             keys.append(key)
@@ -324,6 +363,274 @@ def _build_bib_entries(spec: dict[str, Any]) -> tuple[str, list[str]]:
             entries.append(f"@misc{{{key},\n  title = {{{{{_esc_tex(clean)}}}}},\n  year = {{2026}}\n}}")
             keys.append(key)
     return "\n\n".join(entries) + ("\n" if entries else ""), keys
+
+
+def _esc_url_tex(url: str) -> str:
+    """对 \\href 的 URL 参数做最小安全转义，避免 %、#、花括号破坏编译。"""
+    s = str(url or "").strip()
+    return (
+        s.replace("\\", "/")
+        .replace("%", r"\%")
+        .replace("#", r"\#")
+        .replace("{", r"\{")
+        .replace("}", r"\}")
+    )
+
+
+def _resolve_cv_highlight_names(spec: dict[str, Any]) -> list[str]:
+    """解析学术简历需自动加粗的本人姓名列表（支持字符串或列表，缺省回退 name）。"""
+    raw = spec.get("highlight_author")
+    names: list[str] = []
+    if isinstance(raw, str) and raw.strip():
+        names.append(raw.strip())
+    elif isinstance(raw, (list, tuple)):
+        for item in raw:
+            s = str(item or "").strip()
+            if s and s not in names:
+                names.append(s)
+    if not names:
+        fallback = str(spec.get("name") or "").strip()
+        if fallback:
+            names.append(fallback)
+    return sorted(names, key=len, reverse=True)
+
+
+def _highlight_author_tex(authors_val: Any, highlight_names: list[str]) -> str:
+    """将论文作者列表中的本人中英文姓名自动包裹为 \\textbf{...}，其余文本安全转义。"""
+    if isinstance(authors_val, (list, tuple)):
+        raw = ", ".join(str(a).strip() for a in authors_val if str(a).strip())
+    else:
+        raw = str(authors_val or "").strip()
+    if not raw:
+        return ""
+    if not highlight_names:
+        return _esc_tex(raw)
+
+    patterns: list[str] = []
+    for nm in highlight_names:
+        esc = re.escape(nm)
+        if re.match(r"^[A-Za-z]", nm):
+            esc = r"(?<![A-Za-z])" + esc
+        if re.search(r"[A-Za-z]$", nm):
+            esc = esc + r"(?![A-Za-z])"
+        patterns.append(esc)
+    rx = re.compile("|".join(patterns))
+
+    out: list[str] = []
+    pos = 0
+    for m in rx.finditer(raw):
+        if m.start() > pos:
+            out.append(_esc_tex(raw[pos : m.start()]))
+        out.append(f"\\textbf{{{_esc_tex(m.group(0))}}}")
+        pos = m.end()
+    if pos < len(raw):
+        out.append(_esc_tex(raw[pos:]))
+    return "".join(out)
+
+
+def _render_academic_cv_body_tex(
+    spec: dict[str, Any],
+    *,
+    has_cjk: bool,
+    inline_fn: Any,
+) -> list[str]:
+    """渲染 academic-cv 模块化简历主体（教育、经历、基金、论文、荣誉、服务与技能）。"""
+    out: list[str] = []
+    custom_titles = spec.get("section_titles") if isinstance(spec.get("section_titles"), dict) else {}
+    use_bilingual = has_cjk and str(spec.get("lang") or "").strip().lower() != "en"
+
+    def _sec_title(key: str, zh: str, en: str) -> str:
+        if key in custom_titles and str(custom_titles[key]).strip():
+            return _esc_tex(custom_titles[key])
+        return _esc_tex(f"{zh} · {en}" if use_bilingual else en)
+
+    def _fmt_cv_period(raw_val: Any) -> str:
+        escaped = _esc_tex(raw_val or "")
+        return re.sub(r"\s*(?:–|—|--)\s*", r"\\,--\\,", escaped)
+
+    # 1. 教育背景 (education)
+    edu_list = spec.get("education") or []
+    if isinstance(edu_list, list) and edu_list:
+        out.append(f"\\cvsection{{{_sec_title('education', '教育背景', 'Education')}}}")
+        for item in edu_list:
+            if not isinstance(item, dict):
+                out.append(f"\\noindent {inline_fn(item)}\\par\\vspace{{2pt}}")
+                continue
+            inst = _esc_tex(item.get("institution") or item.get("school") or "")
+            deg = _esc_tex(item.get("degree") or "")
+            field = _esc_tex(item.get("field") or item.get("major") or "")
+            period = _fmt_cv_period(item.get("period") or item.get("dates") or item.get("year") or "")
+            loc = _esc_tex(item.get("location") or "")
+            head_left = f"{{\\bfseries {inst}}}" if inst else ""
+            if deg:
+                head_left = f"{head_left} --- {deg}" if head_left else f"{{\\bfseries {deg}}}"
+            if field:
+                head_left = f"{head_left}（{field}）" if use_bilingual else f"{head_left}, {field}"
+            right_parts = [p for p in (loc, period) if p]
+            head_right = f"{{\\small\\color{{yfMuted}} {' | '.join(right_parts)}}}" if right_parts else ""
+            out.append(f"\\noindent {head_left}\\hfill {head_right}\\par")
+            meta_bits: list[str] = []
+            if item.get("advisor"):
+                lbl = "导师：" if use_bilingual else "Advisor: "
+                meta_bits.append(f"{lbl}{_esc_tex(item['advisor'])}")
+            if item.get("gpa"):
+                meta_bits.append(f"GPA: {_esc_tex(item['gpa'])}")
+            if item.get("thesis"):
+                lbl = "学位论文：" if use_bilingual else "Thesis: "
+                meta_bits.append(f"{lbl}{_esc_tex(item['thesis'])}")
+            if meta_bits:
+                out.append(f"\\noindent{{\\small\\color{{yfMuted}} {' ； '.join(meta_bits) if use_bilingual else ' · '.join(meta_bits)}}}\\par")
+            details = item.get("details") or item.get("highlights") or []
+            if isinstance(details, list) and details:
+                items_str = "\n".join(f"  \\item {inline_fn(d)}" for d in details if str(d).strip())
+                if items_str:
+                    out.append("\\begin{itemize}\\setlength{\\itemsep}{1pt}\\setlength{\\parskip}{0pt}\\setlength{\\topsep}{2pt}\\small\n" + items_str + "\n\\end{itemize}")
+            out.append("\\vspace{3pt}")
+
+    # 2. 工作与学术任职 (experience / appointments)
+    exp_list = spec.get("experience") or spec.get("appointments") or []
+    if isinstance(exp_list, list) and exp_list:
+        out.append(f"\\cvsection{{{_sec_title('experience', '学术任职与研究经历', 'Academic Appointments & Experience')}}}")
+        for item in exp_list:
+            if not isinstance(item, dict):
+                out.append(f"\\noindent {inline_fn(item)}\\par\\vspace{{2pt}}")
+                continue
+            role = _esc_tex(item.get("role") or item.get("title") or item.get("position") or "")
+            org = _esc_tex(item.get("organization") or item.get("institution") or item.get("company") or "")
+            period = _fmt_cv_period(item.get("period") or item.get("dates") or "")
+            loc = _esc_tex(item.get("location") or "")
+            head_left = f"{{\\bfseries {role}}}" if role else ""
+            if org:
+                head_left = f"{head_left}, {org}" if head_left else f"{{\\bfseries {org}}}"
+            right_parts = [p for p in (loc, period) if p]
+            head_right = f"{{\\small\\color{{yfMuted}} {' | '.join(right_parts)}}}" if right_parts else ""
+            out.append(f"\\noindent {head_left}\\hfill {head_right}\\par")
+            if item.get("summary"):
+                out.append(f"\\noindent{{\\small {inline_fn(item['summary'])}}}\\par")
+            bullets = item.get("highlights") or item.get("bullets") or []
+            if isinstance(bullets, list) and bullets:
+                items_str = "\n".join(f"  \\item {inline_fn(b)}" for b in bullets if str(b).strip())
+                if items_str:
+                    out.append("\\begin{itemize}\\setlength{\\itemsep}{1pt}\\setlength{\\parskip}{0pt}\\setlength{\\topsep}{2pt}\\small\n" + items_str + "\n\\end{itemize}")
+            out.append("\\vspace{3pt}")
+
+    # 3. 科研基金与项目 (grants / funding)
+    grants_list = spec.get("grants") or spec.get("funding") or []
+    if isinstance(grants_list, list) and grants_list:
+        out.append(f"\\cvsection{{{_sec_title('grants', '科研基金与项目', 'Grants & Funding')}}}")
+        for item in grants_list:
+            if not isinstance(item, dict):
+                out.append(f"\\noindent {inline_fn(item)}\\par\\vspace{{2pt}}")
+                continue
+            gtitle = _esc_tex(item.get("title") or item.get("name") or "")
+            funder = _esc_tex(item.get("funder") or item.get("agency") or item.get("sponsor") or "")
+            role = _esc_tex(item.get("role") or "")
+            amount = _esc_tex(item.get("amount") or item.get("budget") or "")
+            period = _fmt_cv_period(item.get("period") or item.get("dates") or item.get("year") or "")
+            gid = _esc_tex(item.get("grant_id") or item.get("number") or "")
+            head_left = f"{{\\bfseries {gtitle}}}" if gtitle else ""
+            if gid:
+                head_left += f" {{\\small\\color{{yfMuted}} ({gid})}}"
+            out.append(f"\\noindent {head_left}\\hfill {{\\small\\color{{yfMuted}} {period}}}\\par")
+            sub_bits = [x for x in (funder, role, amount) if x]
+            if sub_bits:
+                out.append(f"\\noindent{{\\small\\color{{yfMuted}} {' · '.join(sub_bits)}}}\\par")
+            out.append("\\vspace{2.5pt}")
+
+    # 4. 代表性学术论文 (publications)
+    pubs_list = spec.get("publications") or []
+    if isinstance(pubs_list, list) and pubs_list:
+        highlight_names = _resolve_cv_highlight_names(spec)
+        out.append(f"\\cvsection{{{_sec_title('publications', '代表性学术论文', 'Selected Publications')}}}")
+        for idx, pub in enumerate(pubs_list, start=1):
+            if not isinstance(pub, dict):
+                pub_txt = _highlight_author_tex(pub, highlight_names)
+                out.append(
+                    f"{{\\noindent\\hangindent=1.9em\\hangafter=1\\makebox[1.9em][l]{{\\small\\bfseries\\color{{yfAccentDark}} [{idx}]}}{{\\small {pub_txt}}}\\par}}\\vspace{{2.5pt}}"
+                )
+                continue
+            authors_tex = _highlight_author_tex(pub.get("authors") or "", highlight_names)
+            year = _esc_tex(pub.get("year") or "")
+            ptitle = _esc_tex(pub.get("title") or "")
+            venue = _esc_tex(pub.get("venue") or pub.get("journal") or pub.get("booktitle") or "")
+            tag = _esc_tex(pub.get("tag") or pub.get("badge") or "")
+            doi_raw = str(pub.get("doi") or "").strip()
+            url_raw = str(pub.get("url") or "").strip()
+            note = _esc_tex(pub.get("note") or "")
+
+            parts: list[str] = []
+            if authors_tex:
+                parts.append(authors_tex + (f" ({year})." if year else "."))
+            elif year:
+                parts.append(f"({year}).")
+            if ptitle:
+                parts.append(f"``{ptitle}.''" if not CJK_RE.search(ptitle) else f"《{ptitle}》.")
+            if venue:
+                parts.append(f"\\textit{{\\textbf{{{venue}}}}}.")
+            if tag:
+                parts.append(f"\\colorbox{{yfAccentSoft}}{{\\footnotesize\\bfseries\\color{{yfAccentDark}} {tag}}}")
+            if doi_raw:
+                doi_url = doi_raw if doi_raw.startswith(("http://", "https://")) else f"https://doi.org/{doi_raw}"
+                parts.append(f"\\href{{{_esc_url_tex(doi_url)}}}{{\\footnotesize DOI: {_esc_tex(doi_raw)}}}")
+            elif url_raw:
+                parts.append(f"\\href{{{_esc_url_tex(url_raw)}}}{{\\footnotesize [Link]}}")
+            if note:
+                parts.append(f"{{\\footnotesize\\color{{yfMuted}} ({note})}}")
+            out.append(
+                f"{{\\noindent\\hangindent=1.9em\\hangafter=1\\makebox[1.9em][l]{{\\small\\bfseries\\color{{yfAccentDark}} [{idx}]}}{{\\small {' '.join(parts)}}}\\par}}\\vspace{{3pt}}"
+            )
+
+    # 5. 荣誉奖励 (honors / awards)
+    honors_list = spec.get("honors") or spec.get("awards") or []
+    if isinstance(honors_list, list) and honors_list:
+        out.append(f"\\cvsection{{{_sec_title('honors', '荣誉与奖励', 'Honors & Awards')}}}")
+        for item in honors_list:
+            if not isinstance(item, dict):
+                out.append(f"\\noindent{{\\small {inline_fn(item)}}}\\par\\vspace{{1.5pt}}")
+                continue
+            htitle = _esc_tex(item.get("title") or item.get("name") or "")
+            issuer = _esc_tex(item.get("issuer") or item.get("organization") or "")
+            year = _fmt_cv_period(item.get("year") or item.get("date") or "")
+            note = _esc_tex(item.get("note") or "")
+            left = f"{{\\bfseries {htitle}}}" if htitle else ""
+            if issuer:
+                left = f"{left} --- {issuer}" if left else issuer
+            if note:
+                left = f"{left} ({note})"
+            out.append(f"\\noindent{{\\small {left}}}\\hfill {{\\small\\color{{yfMuted}} {year}}}\\par\\vspace{{1.5pt}}")
+
+    # 6. 学术服务与技能 (service & skills)
+    service_list = spec.get("service") or []
+    skills_raw = spec.get("skills")
+    if (isinstance(service_list, list) and service_list) or skills_raw:
+        out.append(f"\\cvsection{{{_sec_title('service_skills', '学术服务与专业技能', 'Academic Service & Skills')}}}")
+        if isinstance(service_list, list) and service_list:
+            for item in service_list:
+                if isinstance(item, dict):
+                    role = _esc_tex(item.get("role") or "")
+                    venue = _esc_tex(item.get("venue") or item.get("organization") or "")
+                    period = _fmt_cv_period(item.get("period") or item.get("year") or "")
+                    left = f"{{\\bfseries {role}}}: {venue}" if role and venue else (f"{{\\bfseries {role}}}" if role else venue)
+                    out.append(f"\\noindent{{\\small {left}}}\\hfill {{\\small\\color{{yfMuted}} {period}}}\\par\\vspace{{1.5pt}}")
+                else:
+                    out.append(f"\\noindent{{\\small {inline_fn(item)}}}\\par\\vspace{{1.5pt}}")
+        if isinstance(skills_raw, dict):
+            for cat, vals in skills_raw.items():
+                val_str = ", ".join(_esc_tex(v) for v in vals) if isinstance(vals, list) else _esc_tex(vals)
+                out.append(f"\\noindent{{\\small \\textbf{{{_esc_tex(cat)}}}: {val_str}}}\\par\\vspace{{1.5pt}}")
+        elif isinstance(skills_raw, list):
+            for item in skills_raw:
+                if isinstance(item, dict):
+                    cat = _esc_tex(item.get("category") or item.get("name") or "")
+                    vals = item.get("items") or item.get("values") or []
+                    val_str = ", ".join(_esc_tex(v) for v in vals) if isinstance(vals, list) else _esc_tex(vals)
+                    out.append(f"\\noindent{{\\small \\textbf{{{cat}}}: {val_str}}}\\par\\vspace{{1.5pt}}")
+                else:
+                    out.append(f"\\noindent{{\\small {inline_fn(item)}}}\\par\\vspace{{1.5pt}}")
+        elif isinstance(skills_raw, str) and skills_raw.strip():
+            out.append(f"\\noindent{{\\small {inline_fn(skills_raw)}}}\\par\\vspace{{1.5pt}}")
+
+    return out
 
 
 def generate_latex_project(
@@ -395,7 +702,10 @@ def generate_latex_project(
     if bib_style_mode == "author-year":
         cite_superscript = False
     use_gbt_bib = bool(spec.get("references")) and (
-        is_thesis or bib_style_mode == "author-year" or str(spec.get("bib_format") or "").strip().lower() == "gbt7714"
+        is_thesis
+        or tpl == "nsfc-proposal"
+        or bib_style_mode == "author-year"
+        or str(spec.get("bib_format") or "").strip().lower() == "gbt7714"
     )
     bib_info = (
         gbt7714.format_bibliography(spec.get("references", []), style=bib_style_mode)
@@ -595,6 +905,75 @@ def generate_latex_project(
             + "}\n"
             + "\\hypersetup{colorlinks=true,linkcolor=yfAccentDark,citecolor=yfAccentDark,urlcolor=yfAccentDark}\n"
             + "\\captionsetup{font=small,labelfont=bf}\n"
+        )
+    elif tpl == "nsfc-proposal":
+        nsfc_grant = _esc_tex(spec.get("grant_type") or "面上项目")
+        raw_nsfc_code = str(spec.get("discipline_code") or "").strip()
+        short_nsfc_code = re.sub(r"[（(].*?[）)]", "", raw_nsfc_code).strip() or raw_nsfc_code
+        nsfc_code_hdr = _esc_tex(short_nsfc_code)
+        nsfc_hdr_left = f"国家自然科学基金 · {nsfc_grant}（{nsfc_code_hdr}）" if nsfc_code_hdr else f"国家自然科学基金 · {nsfc_grant}"
+        nsfc_hdr_right = _esc_tex(_smart_short_title(raw_title, max_len=18))
+        preamble = (
+            "\\documentclass[12pt,a4paper]{ctexart}\n"
+            "\\usepackage[top=2.5cm,bottom=2.5cm,left=2.8cm,right=2.6cm,headheight=14pt]{geometry}\n"
+            "\\usepackage{amsmath,amssymb,booktabs,graphicx,xcolor,hyperref,caption,fancyhdr,setspace}\n"
+            "\\input{yf-colors.tex}\n"
+            "\\linespread{1.35}\n"
+            "\\definecolor{nsfcBlue}{HTML}{1F5B99}\n"
+            "\\definecolor{nsfcTip}{HTML}{4A6B8A}\n"
+            "\\definecolor{nsfcTint}{HTML}{F3F7FB}\n"
+            "\\ctexset{\n"
+            "  section = {name = {（,）}, number = \\chinese{section}, format = \\raggedright\\heiti\\zihao{4}\\color{nsfcBlue}, beforeskip=12pt, afterskip=6pt},\n"
+            "  subsection = {name = {,.\\ }, number = \\arabic{subsection}, format = \\raggedright\\heiti\\zihao{-4}\\color{nsfcBlue}, beforeskip=8pt, afterskip=4pt},\n"
+            "  subsubsection = {name = {(,)\\ }, number = \\arabic{subsubsection}, format = \\raggedright\\heiti\\zihao{-4}\\color{yfInk}, beforeskip=6pt, afterskip=3pt}\n"
+            "}\n"
+            "\\pagestyle{fancy}\n"
+            "\\fancyhf{}\n"
+            f"\\fancyhead[L]{{\\footnotesize\\color{{nsfcTip}}{nsfc_hdr_left}}}\n"
+            f"\\fancyhead[R]{{\\footnotesize\\color{{nsfcTip}}{nsfc_hdr_right}}}\n"
+            "\\fancyfoot[C]{\\footnotesize\\thepage}\n"
+            "\\renewcommand{\\headrulewidth}{0.4pt}\n"
+            "\\renewcommand{\\footrulewidth}{0pt}\n"
+            "\\fancypagestyle{nsfcfirst}{%\n"
+            "  \\fancyhf{}%\n"
+            "  \\renewcommand{\\headrulewidth}{0pt}%\n"
+            "  \\renewcommand{\\footrulewidth}{0pt}%\n"
+            "  \\fancyfoot[C]{\\footnotesize\\thepage}%\n"
+            "}\n"
+            "\\hypersetup{colorlinks=true,linkcolor=nsfcBlue,citecolor=nsfcBlue,urlcolor=nsfcBlue}\n"
+            "\\captionsetup{font=small,labelfont=bf}\n"
+            "\\newcommand{\\nsfcguide}[1]{%\n"
+            "  \\par\\vspace{2pt}\\noindent\n"
+            "  {\\color{nsfcBlue}\\vrule width 2.2pt}%\n"
+            "  \\colorbox{nsfcTint}{%\n"
+            "    \\parbox{\\dimexpr\\linewidth-2.2pt-2\\fboxsep\\relax}{%\n"
+            "      {\\kaishu\\small\\color{nsfcTip}#1}%\n"
+            "    }%\n"
+            "  }\\par\\vspace{6pt}%\n"
+            "}\n"
+        )
+    elif tpl == "academic-cv":
+        cv_updated = _esc_tex(spec.get("updated") or spec.get("date") or "")
+        cv_foot_l = f"\\fancyfoot[L]{{\\footnotesize\\color{{yfMuted}}{cv_updated}}}\n" if cv_updated else ""
+        preamble = (
+            "\\documentclass[10pt,a4paper]{article}\n"
+            + cjk_pkg
+            + "\\usepackage[top=1.55cm,bottom=1.65cm,left=1.75cm,right=1.75cm,headheight=12pt]{geometry}\n"
+            + "\\usepackage{amsmath,amssymb,booktabs,graphicx,xcolor,hyperref,caption,fancyhdr,setspace}\n"
+            + "\\input{yf-colors.tex}\n"
+            + "\\setlength{\\parindent}{0pt}\n"
+            + "\\setlength{\\parskip}{2pt}\n"
+            + "\\pagestyle{fancy}\n"
+            + "\\fancyhf{}\n"
+            + "\\renewcommand{\\headrulewidth}{0pt}\n"
+            + "\\renewcommand{\\footrulewidth}{0pt}\n"
+            + cv_foot_l
+            + "\\fancyfoot[C]{\\footnotesize\\color{yfMuted}Page \\thepage}\n"
+            + "\\hypersetup{colorlinks=true,linkcolor=yfAccentDark,citecolor=yfAccentDark,urlcolor=yfAccentDark}\n"
+            + "\\captionsetup{font=small,labelfont=bf}\n"
+            + "\\newcommand{\\cvsection}[1]{%\n"
+            + "  \\par\\vspace{6pt}{\\large\\bfseries\\color{yfAccentDark}#1}\\par\\vspace{1.5pt}{\\color{yfAccent}\\hrule height 0.75pt}\\vspace{5pt}%\n"
+            + "}\n"
         )
     else:  # arxiv
         preamble = (
@@ -813,15 +1192,33 @@ def generate_latex_project(
             chapter_idx += 1
         if sec.get("heading"):
             raw_heading = str(sec["heading"])
+            orig_heading = raw_heading
             if level == 1 and thesis_meta and thesis_meta["formal_thesis_mode"]:
                 raw_heading = strip_chapter_prefix(raw_heading)
                 if chapter_idx > 1:
                     sections_tex.append("\\clearpage\n")
+            elif tpl == "nsfc-proposal" and level == 1:
+                cleaned_nsfc = re.sub(r"^(?:（[一二三四五六七八九十]+）|\([一二三四五六七八九十]+\))\s*", "", raw_heading).strip()
+                if cleaned_nsfc:
+                    raw_heading = cleaned_nsfc
             elif level in (2, 3):
                 cleaned_h = re.sub(r"^\d+(?:\.\d+)+\s*", "", raw_heading).strip()
+                if tpl == "nsfc-proposal" and cleaned_h == raw_heading:
+                    cleaned_h = re.sub(r"^(?:\d+\.\s*|\(\d+\)\s*|（\d+）\s*)", "", raw_heading).strip()
                 if cleaned_h:
                     raw_heading = cleaned_h
-            sections_tex.append(f"\\{cmd}{{{_esc_tex(raw_heading)}}}\n")
+            if tpl == "academic-cv" and level == 1:
+                sections_tex.append(f"\\cvsection{{{_esc_tex(raw_heading)}}}\n")
+            else:
+                sections_tex.append(f"\\{cmd}{{{_esc_tex(raw_heading)}}}\n")
+            if tpl == "nsfc-proposal":
+                raw_guide = sec.get("guide_prompt")
+                if not raw_guide and isinstance(spec.get("guide_prompts"), dict):
+                    raw_guide = spec["guide_prompts"].get(orig_heading) or spec["guide_prompts"].get(raw_heading)
+                if raw_guide and str(raw_guide).strip():
+                    guide_lines = [ln.strip() for ln in str(raw_guide).splitlines() if ln.strip()]
+                    guide_tex = " \\par ".join(_inline(ln) for ln in guide_lines)
+                    sections_tex.append(f"\\nsfcguide{{{guide_tex}}}\n")
 
         blocks = sec.get("blocks")
         if isinstance(blocks, list) and blocks:
@@ -957,7 +1354,7 @@ def generate_latex_project(
                 bib_lines.append("\\end{thebibliography}}")
                 cite_block = "\n".join(bib_lines) + "\n"
     elif use_gbt_bib and bib_info is not None and bib_info.get("items"):
-        cite_block = gbt7714.format_latex_bibliography(bib_info)
+        cite_block = gbt7714.format_latex_bibliography(bib_info, page_break=(tpl != "nsfc-proposal"))
     elif bib_keys:
         bib_style = "IEEEtran" if tpl == "ieee" else "plain"
         nocite_line = "" if has_explicit_cite else "\\nocite{*}\n"
@@ -1177,6 +1574,102 @@ def generate_latex_project(
                 kw_sep = "\\par\\medskip" if nips_abs else ""
                 doc_lines.append(f"{kw_sep}\\noindent{{\\footnotesize\\textbf{{Keywords: }}{nips_kw}}}")
             doc_lines.extend(["\\end{quote}", "\\vspace{6pt}"])
+    elif tpl == "nsfc-proposal":
+        nsfc_grant = _esc_tex(spec.get("grant_type") or "面上项目")
+        nsfc_code = _esc_tex(spec.get("discipline_code") or "")
+        nsfc_authors = "、".join(_esc_tex(a) for a in authors_list) if authors_list else "申请人"
+        meta_rows: list[tuple[str, str]] = [
+            ("资助类别", nsfc_grant),
+        ]
+        if nsfc_code:
+            meta_rows.append(("申请代码", nsfc_code))
+        meta_rows.append(("申 请 人", nsfc_authors))
+        if affil:
+            meta_rows.append(("依托单位", affil))
+        if spec.get("date"):
+            meta_rows.append(("申报日期", date_str))
+        meta_tbl = " \\\\[0.25em]\n".join(
+            f"      \\textbf{{\\color{{nsfcBlue}}{k}：}} & {v}" for k, v in meta_rows
+        )
+        nsfc_tag_r = f"{nsfc_grant} · {nsfc_code}" if nsfc_code else nsfc_grant
+        doc_lines.extend([
+            "\\begin{document}",
+            "\\thispagestyle{nsfcfirst}",
+            f"{{\\noindent\\small\\heiti\\color{{nsfcBlue}}国家自然科学基金申请书正文\\hfill\\normalfont\\color{{nsfcTip}}{nsfc_tag_r}\\par}}",
+            "\\vspace{3pt}{\\color{nsfcBlue}\\hrule height 1.4pt}\\vspace{10pt}",
+            f"\\begin{{center}}\\parbox{{0.96\\linewidth}}{{\\centering\\heiti\\zihao{{3}}\\linespread{{1.3}}\\selectfont\\color{{yfInk}} {title}}}\\end{{center}}",
+            f"\\vspace{{4pt}}{{\\centering\\normalsize\\color{{nsfcTip}} {subtitle}\\par}}" if subtitle else "",
+            "\\vspace{8pt}\\noindent",
+            "{\\color{nsfcBlue}\\vrule width 2.8pt}%",
+            "\\colorbox{nsfcTint}{%",
+            "  \\parbox{\\dimexpr\\linewidth-2.8pt-2\\fboxsep\\relax}{%",
+            "    \\small",
+            "    \\begin{tabular}{@{}r@{\\hspace{0.6em}}l@{}}",
+            meta_tbl,
+            "    \\end{tabular}%",
+            "  }%",
+            "}\\par\\vspace{6pt}",
+            "{\\noindent\\footnotesize\\kaishu\\color{nsfcTip}提示：参考国自然申请书正文版式，正式提交前请核对当年基金委官方最新 Word 模板与提纲要求。\\par}",
+            "\\vspace{4pt}{\\color{nsfcBlue}\\hrule height 0.6pt}\\vspace{8pt}",
+        ])
+        if abstract:
+            doc_lines.extend([
+                "\\noindent{\\heiti\\color{nsfcBlue}项目摘要：}" + abstract + "\\par\\vspace{4pt}",
+                f"\\noindent{{\\heiti\\color{{nsfcBlue}}关键词：}}{keywords}\\par\\vspace{{6pt}}" if keywords else "",
+            ])
+    elif tpl == "academic-cv":
+        cv_name = _esc_tex(spec.get("name") or spec.get("title") or "Academic CV")
+        cv_pos = _esc_tex(spec.get("position") or spec.get("subtitle") or "")
+        cv_contact = spec.get("contact") if isinstance(spec.get("contact"), dict) else {}
+        contact_bits: list[str] = []
+        if cv_contact.get("email"):
+            em = str(cv_contact["email"]).strip()
+            contact_bits.append(f"\\textbf{{Email:}} \\href{{mailto:{_esc_url_tex(em)}}}{{{_esc_tex(em)}}}")
+        if cv_contact.get("orcid"):
+            orc = str(cv_contact["orcid"]).strip()
+            orc_url = orc if orc.startswith(("http://", "https://")) else f"https://orcid.org/{orc}"
+            contact_bits.append(f"\\textbf{{ORCID:}} \\href{{{_esc_url_tex(orc_url)}}}{{{_esc_tex(orc)}}}")
+        if cv_contact.get("github"):
+            gh = str(cv_contact["github"]).strip()
+            gh_url = gh if gh.startswith(("http://", "https://")) else f"https://github.com/{gh.lstrip('@')}"
+            contact_bits.append(f"\\textbf{{GitHub:}} \\href{{{_esc_url_tex(gh_url)}}}{{{_esc_tex(gh)}}}")
+        if cv_contact.get("scholar"):
+            sc = str(cv_contact["scholar"]).strip()
+            if sc.startswith(("http://", "https://")):
+                contact_bits.append(f"\\textbf{{Scholar:}} \\href{{{_esc_url_tex(sc)}}}{{Google Scholar}}")
+            else:
+                contact_bits.append(f"\\textbf{{Scholar:}} {_esc_tex(sc)}")
+        if cv_contact.get("website"):
+            wb = str(cv_contact["website"]).strip()
+            wb_url = wb if wb.startswith(("http://", "https://")) else f"https://{wb}"
+            wb_lbl = re.sub(r"^https?://", "", wb).rstrip("/")
+            contact_bits.append(f"\\textbf{{Web:}} \\href{{{_esc_url_tex(wb_url)}}}{{{_esc_tex(wb_lbl)}}}")
+        if cv_contact.get("phone"):
+            contact_bits.append(f"\\textbf{{Tel:}} {_esc_tex(cv_contact['phone'])}")
+        if cv_contact.get("location"):
+            contact_bits.append(_esc_tex(cv_contact["location"]))
+
+        doc_lines.extend([
+            "\\begin{document}",
+            f"{{\\centering\\fontsize{{20pt}}{{24pt}}\\selectfont\\bfseries\\color{{yfInk}} {cv_name}\\par}}",
+            f"\\vspace{{3pt}}{{\\centering\\normalsize\\color{{yfAccentDark}} {cv_pos}\\par}}" if cv_pos else "",
+            f"\\vspace{{2pt}}{{\\centering\\small\\color{{yfMuted}} {affil}\\par}}" if affil else "",
+            (
+                "\\vspace{4pt}{\\centering\\footnotesize\\color{yfInk} "
+                + " \\;\\textbar\\; ".join(contact_bits)
+                + "\\par}"
+            ) if contact_bits else "",
+            "\\vspace{5pt}{\\color{yfAccent}\\hrule height 1.1pt}\\vspace{6pt}",
+        ])
+        ri_raw = spec.get("research_interests")
+        summary_raw = spec.get("summary") or spec.get("abstract")
+        if ri_raw:
+            ri_txt = " · ".join(_esc_tex(x) for x in ri_raw) if isinstance(ri_raw, list) else _inline(ri_raw)
+            ri_lbl = "研究方向：" if (has_cjk and str(spec.get("lang") or "").strip().lower() != "en") else "Research Interests: "
+            doc_lines.append(f"\\noindent{{\\small\\textbf{{\\color{{yfAccentDark}}{ri_lbl}}}{ri_txt}}}\\par\\vspace{{3pt}}")
+        if summary_raw:
+            doc_lines.append(f"\\noindent{{\\small\\color{{yfInk}}{_inline(summary_raw)}}}\\par\\vspace{{4pt}}")
+        doc_lines.extend(_render_academic_cv_body_tex(spec, has_cjk=has_cjk, inline_fn=_inline))
     else:
         doc_lines.extend([
             f"\\title{{{title}}}",

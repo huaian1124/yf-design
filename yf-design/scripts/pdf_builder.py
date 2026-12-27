@@ -611,6 +611,532 @@ def _int_to_roman(n: int) -> str:
     return "".join(out)
 
 
+def _resolve_cv_highlight_names_html(spec: dict[str, Any]) -> list[str]:
+    """解析学术简历 HTML 需自动加粗的本人姓名列表（与 latex_builder.py 共享字段约定）。"""
+    raw = spec.get("highlight_author")
+    names: list[str] = []
+    if isinstance(raw, str) and raw.strip():
+        names.append(raw.strip())
+    elif isinstance(raw, (list, tuple)):
+        for item in raw:
+            s = str(item or "").strip()
+            if s and s not in names:
+                names.append(s)
+    if not names:
+        fallback = str(spec.get("name") or "").strip()
+        if fallback:
+            names.append(fallback)
+    return sorted(names, key=len, reverse=True)
+
+
+def _highlight_author_html(authors_val: Any, highlight_names: list[str]) -> str:
+    """将论文作者中的本人中英文姓名自动包裹为 <strong>...</strong>。"""
+    if isinstance(authors_val, (list, tuple)):
+        raw = ", ".join(str(a).strip() for a in authors_val if str(a).strip())
+    else:
+        raw = str(authors_val or "").strip()
+    if not raw:
+        return ""
+    if not highlight_names:
+        return html.escape(raw)
+
+    patterns: list[str] = []
+    for nm in highlight_names:
+        esc = re.escape(nm)
+        if re.match(r"^[A-Za-z]", nm):
+            esc = r"(?<![A-Za-z])" + esc
+        if re.search(r"[A-Za-z]$", nm):
+            esc = esc + r"(?![A-Za-z])"
+        patterns.append(esc)
+    rx = re.compile("|".join(patterns))
+
+    out: list[str] = []
+    pos = 0
+    for m in rx.finditer(raw):
+        if m.start() > pos:
+            out.append(html.escape(raw[pos : m.start()]))
+        out.append(f"<strong>{html.escape(m.group(0))}</strong>")
+        pos = m.end()
+    if pos < len(raw):
+        out.append(html.escape(raw[pos:]))
+    return "".join(out)
+
+
+def build_academic_cv_html(
+    spec: dict[str, Any],
+    *,
+    palette_name: str | None = None,
+) -> str:
+    """将单源学术简历 JSON 渲染为零 CDN、双模式/打印友好的出版级 A4 HTML（与 LaTeX academic-cv 同源）。"""
+    pal_name = palette_name or spec.get("palette") or "academic-paper"
+    theme = resolve_theme(palette_name=pal_name)
+    assert theme is not None
+
+    has_cjk = bool(re.search(r"[\u4e00-\u9fff]", json.dumps(spec, ensure_ascii=False)))
+    use_bilingual = has_cjk and str(spec.get("lang") or "").strip().lower() != "en"
+    custom_titles = spec.get("section_titles") if isinstance(spec.get("section_titles"), dict) else {}
+
+    def _sec_title(key: str, zh: str, en: str) -> str:
+        if key in custom_titles and str(custom_titles[key]).strip():
+            return html.escape(str(custom_titles[key]))
+        return html.escape(f"{zh} · {en}" if use_bilingual else en)
+
+    cv_name = html.escape(str(spec.get("name") or spec.get("title") or "Academic CV"))
+    cv_pos = html.escape(str(spec.get("position") or spec.get("subtitle") or ""))
+    cv_affil = html.escape(str(spec.get("affiliation") or ""))
+    cv_updated = _esc_css_string(str(spec.get("updated") or spec.get("date") or ""))
+
+    contact = spec.get("contact") if isinstance(spec.get("contact"), dict) else {}
+    contact_items: list[str] = []
+    if contact.get("email"):
+        em = str(contact["email"]).strip()
+        contact_items.append(f'<span><b>Email:</b> <a href="mailto:{html.escape(em)}">{html.escape(em)}</a></span>')
+    if contact.get("orcid"):
+        orc = str(contact["orcid"]).strip()
+        orc_url = orc if orc.startswith(("http://", "https://")) else f"https://orcid.org/{orc}"
+        contact_items.append(f'<span><b>ORCID:</b> <a href="{html.escape(orc_url)}">{html.escape(orc)}</a></span>')
+    if contact.get("github"):
+        gh = str(contact["github"]).strip()
+        gh_url = gh if gh.startswith(("http://", "https://")) else f"https://github.com/{gh.lstrip('@')}"
+        contact_items.append(f'<span><b>GitHub:</b> <a href="{html.escape(gh_url)}">{html.escape(gh)}</a></span>')
+    if contact.get("scholar"):
+        sc = str(contact["scholar"]).strip()
+        if sc.startswith(("http://", "https://")):
+            contact_items.append(f'<span><b>Scholar:</b> <a href="{html.escape(sc)}">Google Scholar</a></span>')
+        else:
+            contact_items.append(f"<span><b>Scholar:</b> {html.escape(sc)}</span>")
+    if contact.get("website"):
+        wb = str(contact["website"]).strip()
+        wb_url = wb if wb.startswith(("http://", "https://")) else f"https://{wb}"
+        wb_lbl = re.sub(r"^https?://", "", wb).rstrip("/")
+        contact_items.append(f'<span><b>Web:</b> <a href="{html.escape(wb_url)}">{html.escape(wb_lbl)}</a></span>')
+    if contact.get("phone"):
+        contact_items.append(f"<span><b>Tel:</b> {html.escape(str(contact['phone']))}</span>")
+    if contact.get("location"):
+        contact_items.append(f"<span>{html.escape(str(contact['location']))}</span>")
+
+    blocks: list[str] = []
+    hdr_html = [f'<header class="cv-header"><h1>{cv_name}</h1>']
+    if cv_pos:
+        hdr_html.append(f'<div class="cv-position">{cv_pos}</div>')
+    if cv_affil:
+        hdr_html.append(f'<div class="cv-affil">{cv_affil}</div>')
+    if contact_items:
+        hdr_html.append('<div class="cv-contact">' + ' <span class="sep">&middot;</span> '.join(contact_items) + "</div>")
+    hdr_html.append("</header>")
+    blocks.append("\n".join(hdr_html))
+
+    ri_raw = spec.get("research_interests")
+    summary_raw = spec.get("summary") or spec.get("abstract")
+    if ri_raw or summary_raw:
+        intro_parts: list[str] = ['<section class="cv-intro">']
+        if ri_raw:
+            ri_txt = " · ".join(html.escape(str(x)) for x in ri_raw) if isinstance(ri_raw, list) else html.escape(str(ri_raw))
+            ri_lbl = "研究方向：" if use_bilingual else "Research Interests: "
+            intro_parts.append(f'<p class="cv-interests"><strong>{ri_lbl}</strong>{ri_txt}</p>')
+        if summary_raw:
+            intro_parts.append(f'<p class="cv-summary">{html.escape(str(summary_raw))}</p>')
+        intro_parts.append("</section>")
+        blocks.append("\n".join(intro_parts))
+
+    edu_list = spec.get("education") or []
+    if isinstance(edu_list, list) and edu_list:
+        sec_parts = [f'<section class="cv-sec"><h2>{_sec_title("education", "教育背景", "Education")}</h2>']
+        for item in edu_list:
+            if not isinstance(item, dict):
+                sec_parts.append(f"<p>{html.escape(str(item))}</p>")
+                continue
+            inst = html.escape(str(item.get("institution") or item.get("school") or ""))
+            deg = html.escape(str(item.get("degree") or ""))
+            field = html.escape(str(item.get("field") or item.get("major") or ""))
+            period = html.escape(str(item.get("period") or item.get("dates") or item.get("year") or ""))
+            loc = html.escape(str(item.get("location") or ""))
+            left = f"<strong>{inst}</strong>" if inst else ""
+            if deg:
+                left = f"{left} — {deg}" if left else f"<strong>{deg}</strong>"
+            if field:
+                left = f"{left}（{field}）" if use_bilingual else f"{left}, {field}"
+            right = " | ".join(x for x in (loc, period) if x)
+            sec_parts.append(f'<div class="cv-entry"><div class="cv-row"><span class="cv-left">{left}</span><span class="cv-right">{right}</span></div>')
+            meta_bits: list[str] = []
+            if item.get("advisor"):
+                meta_bits.append(("导师：" if use_bilingual else "Advisor: ") + html.escape(str(item["advisor"])))
+            if item.get("gpa"):
+                meta_bits.append("GPA: " + html.escape(str(item["gpa"])))
+            if item.get("thesis"):
+                meta_bits.append(("学位论文：" if use_bilingual else "Thesis: ") + html.escape(str(item["thesis"])))
+            if meta_bits:
+                sec_parts.append(f'<div class="cv-meta">{" · ".join(meta_bits)}</div>')
+            details = item.get("details") or item.get("highlights") or []
+            if isinstance(details, list) and details:
+                lis = "".join(f"<li>{html.escape(str(d))}</li>" for d in details if str(d).strip())
+                if lis:
+                    sec_parts.append(f'<ul class="cv-list">{lis}</ul>')
+            sec_parts.append("</div>")
+        sec_parts.append("</section>")
+        blocks.append("\n".join(sec_parts))
+
+    exp_list = spec.get("experience") or spec.get("appointments") or []
+    if isinstance(exp_list, list) and exp_list:
+        sec_parts = [f'<section class="cv-sec"><h2>{_sec_title("experience", "学术任职与研究经历", "Academic Appointments & Experience")}</h2>']
+        for item in exp_list:
+            if not isinstance(item, dict):
+                sec_parts.append(f"<p>{html.escape(str(item))}</p>")
+                continue
+            role = html.escape(str(item.get("role") or item.get("title") or item.get("position") or ""))
+            org = html.escape(str(item.get("organization") or item.get("institution") or item.get("company") or ""))
+            period = html.escape(str(item.get("period") or item.get("dates") or ""))
+            loc = html.escape(str(item.get("location") or ""))
+            left = f"<strong>{role}</strong>" if role else ""
+            if org:
+                left = f"{left}, {org}" if left else f"<strong>{org}</strong>"
+            right = " | ".join(x for x in (loc, period) if x)
+            sec_parts.append(f'<div class="cv-entry"><div class="cv-row"><span class="cv-left">{left}</span><span class="cv-right">{right}</span></div>')
+            if item.get("summary"):
+                sec_parts.append(f'<div class="cv-meta">{html.escape(str(item["summary"]))}</div>')
+            bullets = item.get("highlights") or item.get("bullets") or []
+            if isinstance(bullets, list) and bullets:
+                lis = "".join(f"<li>{html.escape(str(b))}</li>" for b in bullets if str(b).strip())
+                if lis:
+                    sec_parts.append(f'<ul class="cv-list">{lis}</ul>')
+            sec_parts.append("</div>")
+        sec_parts.append("</section>")
+        blocks.append("\n".join(sec_parts))
+
+    grants_list = spec.get("grants") or spec.get("funding") or []
+    if isinstance(grants_list, list) and grants_list:
+        sec_parts = [f'<section class="cv-sec"><h2>{_sec_title("grants", "科研基金与项目", "Grants & Funding")}</h2>']
+        for item in grants_list:
+            if not isinstance(item, dict):
+                sec_parts.append(f"<p>{html.escape(str(item))}</p>")
+                continue
+            gtitle = html.escape(str(item.get("title") or item.get("name") or ""))
+            funder = html.escape(str(item.get("funder") or item.get("agency") or item.get("sponsor") or ""))
+            role = html.escape(str(item.get("role") or ""))
+            amount = html.escape(str(item.get("amount") or item.get("budget") or ""))
+            period = html.escape(str(item.get("period") or item.get("dates") or item.get("year") or ""))
+            gid = html.escape(str(item.get("grant_id") or item.get("number") or ""))
+            left = f"<strong>{gtitle}</strong>" + (f' <span class="cv-meta-inline">({gid})</span>' if gid else "")
+            sec_parts.append(f'<div class="cv-entry"><div class="cv-row"><span class="cv-left">{left}</span><span class="cv-right">{period}</span></div>')
+            sub_bits = [x for x in (funder, role, amount) if x]
+            if sub_bits:
+                sec_parts.append(f'<div class="cv-meta">{" · ".join(sub_bits)}</div>')
+            sec_parts.append("</div>")
+        sec_parts.append("</section>")
+        blocks.append("\n".join(sec_parts))
+
+    pubs_list = spec.get("publications") or []
+    if isinstance(pubs_list, list) and pubs_list:
+        highlight_names = _resolve_cv_highlight_names_html(spec)
+        sec_parts = [f'<section class="cv-sec"><h2>{_sec_title("publications", "代表性学术论文", "Selected Publications")}</h2>']
+        for idx, pub in enumerate(pubs_list, start=1):
+            if not isinstance(pub, dict):
+                pub_html = _highlight_author_html(pub, highlight_names)
+                sec_parts.append(f'<div class="cv-pub"><span class="cv-pub-idx">[{idx}]</span> <span class="cv-pub-body pub-authors">{pub_html}</span></div>')
+                continue
+            authors_html = _highlight_author_html(pub.get("authors") or "", highlight_names)
+            year = html.escape(str(pub.get("year") or ""))
+            raw_ptitle = str(pub.get("title") or "")
+            ptitle = html.escape(raw_ptitle)
+            venue = html.escape(str(pub.get("venue") or pub.get("journal") or pub.get("booktitle") or ""))
+            tag = html.escape(str(pub.get("tag") or pub.get("badge") or ""))
+            doi_raw = str(pub.get("doi") or "").strip()
+            url_raw = str(pub.get("url") or "").strip()
+            note = html.escape(str(pub.get("note") or ""))
+
+            parts: list[str] = []
+            if authors_html:
+                parts.append(f'<span class="pub-authors">{authors_html}</span>' + (f" ({year})." if year else "."))
+            elif year:
+                parts.append(f"({year}).")
+            if ptitle:
+                parts.append(f"《{ptitle}》." if re.search(r"[\u4e00-\u9fff]", raw_ptitle) else f"&ldquo;{ptitle}.&rdquo;")
+            if venue:
+                parts.append(f"<em><strong>{venue}</strong></em>.")
+            if tag:
+                parts.append(f'<span class="cv-badge">{tag}</span>')
+            if doi_raw:
+                doi_url = doi_raw if doi_raw.startswith(("http://", "https://")) else f"https://doi.org/{doi_raw}"
+                parts.append(f'<a class="cv-doi" href="{html.escape(doi_url)}">DOI: {html.escape(doi_raw)}</a>')
+            elif url_raw:
+                parts.append(f'<a class="cv-doi" href="{html.escape(url_raw)}">[Link]</a>')
+            if note:
+                parts.append(f'<span class="cv-meta-inline">({note})</span>')
+            sec_parts.append(f'<div class="cv-pub"><span class="cv-pub-idx">[{idx}]</span> <span class="cv-pub-body">{" ".join(parts)}</span></div>')
+        sec_parts.append("</section>")
+        blocks.append("\n".join(sec_parts))
+
+    honors_list = spec.get("honors") or spec.get("awards") or []
+    if isinstance(honors_list, list) and honors_list:
+        sec_parts = [f'<section class="cv-sec"><h2>{_sec_title("honors", "荣誉与奖励", "Honors & Awards")}</h2>']
+        for item in honors_list:
+            if not isinstance(item, dict):
+                sec_parts.append(f'<div class="cv-row"><span>{html.escape(str(item))}</span></div>')
+                continue
+            htitle = html.escape(str(item.get("title") or item.get("name") or ""))
+            issuer = html.escape(str(item.get("issuer") or item.get("organization") or ""))
+            year = html.escape(str(item.get("year") or item.get("date") or ""))
+            note = html.escape(str(item.get("note") or ""))
+            left = f"<strong>{htitle}</strong>" + (f" — {issuer}" if issuer else "") + (f" ({note})" if note else "")
+            sec_parts.append(f'<div class="cv-row cv-compact"><span class="cv-left">{left}</span><span class="cv-right">{year}</span></div>')
+        sec_parts.append("</section>")
+        blocks.append("\n".join(sec_parts))
+
+    service_list = spec.get("service") or []
+    skills_raw = spec.get("skills")
+    if (isinstance(service_list, list) and service_list) or skills_raw:
+        sec_parts = [f'<section class="cv-sec"><h2>{_sec_title("service_skills", "学术服务与专业技能", "Academic Service & Skills")}</h2>']
+        if isinstance(service_list, list):
+            for item in service_list:
+                if isinstance(item, dict):
+                    role = html.escape(str(item.get("role") or ""))
+                    venue = html.escape(str(item.get("venue") or item.get("organization") or ""))
+                    period = html.escape(str(item.get("period") or item.get("year") or ""))
+                    left = f"<strong>{role}</strong>: {venue}" if role and venue else (f"<strong>{role}</strong>" if role else venue)
+                    sec_parts.append(f'<div class="cv-row cv-compact"><span class="cv-left">{left}</span><span class="cv-right">{period}</span></div>')
+                else:
+                    sec_parts.append(f'<div class="cv-compact">{html.escape(str(item))}</div>')
+        if isinstance(skills_raw, dict):
+            for cat, vals in skills_raw.items():
+                val_str = ", ".join(html.escape(str(v)) for v in vals) if isinstance(vals, list) else html.escape(str(vals))
+                sec_parts.append(f'<div class="cv-compact"><strong>{html.escape(str(cat))}:</strong> {val_str}</div>')
+        elif isinstance(skills_raw, list):
+            for item in skills_raw:
+                if isinstance(item, dict):
+                    cat = html.escape(str(item.get("category") or item.get("name") or ""))
+                    vals = item.get("items") or item.get("values") or []
+                    val_str = ", ".join(html.escape(str(v)) for v in vals) if isinstance(vals, list) else html.escape(str(vals))
+                    sec_parts.append(f'<div class="cv-compact"><strong>{cat}:</strong> {val_str}</div>')
+                else:
+                    sec_parts.append(f'<div class="cv-compact">{html.escape(str(item))}</div>')
+        elif isinstance(skills_raw, str) and skills_raw.strip():
+            sec_parts.append(f'<div class="cv-compact">{html.escape(skills_raw)}</div>')
+        sec_parts.append("</section>")
+        blocks.append("\n".join(sec_parts))
+
+    for sec in spec.get("sections", []):
+        if not isinstance(sec, dict):
+            continue
+        sec_parts = ['<section class="cv-sec">']
+        if sec.get("heading"):
+            sec_parts.append(f'<h2>{html.escape(str(sec["heading"]))}</h2>')
+        for p in sec.get("paragraphs", []):
+            sec_parts.append(f"<p>{html.escape(str(p))}</p>")
+        if sec.get("bullets"):
+            lis = "".join(f"<li>{html.escape(str(b))}</li>" for b in sec["bullets"])
+            sec_parts.append(f'<ul class="cv-list">{lis}</ul>')
+        sec_parts.append("</section>")
+        blocks.append("\n".join(sec_parts))
+
+    accent = theme["accent"]
+    accent_dark = theme["accent_scale"]["700"]
+    accent_soft = theme["accent_scale"]["100"]
+    ink = theme["ink"]
+    bg = theme["bg"]
+    muted = theme["semantic"]["text_secondary"]
+    border = theme["semantic"]["border_subtle"]
+    foot_l_css = f'content: "{cv_updated}"; font-size: 8.5pt; color: {muted};' if cv_updated else 'content: "";'
+
+    return f"""<!DOCTYPE html>
+<html lang="{'zh-CN' if has_cjk else 'en'}">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>{cv_name} — Academic CV</title>
+<style>
+  :root {{
+    --cv-bg: {bg};
+    --cv-surface: #FFFFFF;
+    --cv-ink: {ink};
+    --cv-muted: {muted};
+    --cv-accent: {accent};
+    --cv-accent-dark: {accent_dark};
+    --cv-accent-soft: {accent_soft};
+    --cv-border: {border};
+  }}
+  @media (prefers-color-scheme: dark) {{
+    :root {{
+      --cv-bg: #12151B;
+      --cv-surface: #181C24;
+      --cv-ink: #E6EAF0;
+      --cv-muted: #A3AEC0;
+      --cv-accent: {accent};
+      --cv-accent-dark: #93C5FD;
+      --cv-accent-soft: #1E293B;
+      --cv-border: #2C3545;
+    }}
+    .pub-authors strong {{
+      color: #FFFFFF;
+    }}
+  }}
+  @page {{
+    size: A4;
+    margin: 14mm 16mm 15mm 16mm;
+    @bottom-left {{ {foot_l_css} }}
+    @bottom-center {{
+      content: "Page " counter(page) " / " counter(pages);
+      font-size: 8.5pt;
+      color: {muted};
+    }}
+  }}
+  * {{ box-sizing: border-box; }}
+  body {{
+    margin: 0;
+    padding: 0;
+    background: var(--cv-bg);
+    color: var(--cv-ink);
+    font-family: "Noto Serif SC", "Source Han Serif SC", "Songti SC", "Georgia", "Times New Roman", "PingFang SC", "Microsoft YaHei", serif;
+    font-size: 9.8pt;
+    line-height: 1.45;
+  }}
+  .cv-page {{
+    max-width: 210mm;
+    margin: 0 auto;
+    padding: 14mm 16mm;
+    background: var(--cv-surface);
+  }}
+  .cv-header {{
+    text-align: center;
+    padding-bottom: 8pt;
+    border-bottom: 1.4pt solid var(--cv-accent);
+    margin-bottom: 10pt;
+  }}
+  .cv-header h1 {{
+    margin: 0 0 3pt;
+    font-size: 19pt;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+    color: var(--cv-ink);
+  }}
+  .cv-position {{
+    font-size: 10.5pt;
+    color: var(--cv-accent-dark);
+    font-weight: 600;
+  }}
+  .cv-affil {{
+    font-size: 9.2pt;
+    color: var(--cv-muted);
+    margin-top: 2pt;
+  }}
+  .cv-contact {{
+    margin-top: 5pt;
+    font-size: 8.6pt;
+    color: var(--cv-ink);
+    line-height: 1.5;
+  }}
+  .cv-contact a, .cv-doi {{
+    color: var(--cv-accent-dark);
+    text-decoration: none;
+  }}
+  .cv-contact .sep {{
+    margin: 0 4pt;
+    color: var(--cv-muted);
+  }}
+  .cv-intro {{
+    margin-bottom: 8pt;
+    font-size: 9.2pt;
+  }}
+  .cv-interests, .cv-summary {{
+    margin: 2pt 0;
+  }}
+  .cv-sec {{
+    margin-top: 9pt;
+  }}
+  .cv-sec h2 {{
+    margin: 0 0 5pt;
+    padding-bottom: 2pt;
+    font-size: 11.2pt;
+    font-weight: 700;
+    color: var(--cv-accent-dark);
+    border-bottom: 0.8pt solid var(--cv-accent);
+    break-after: avoid;
+    page-break-after: avoid;
+  }}
+  .cv-entry {{
+    margin-bottom: 5.5pt;
+    break-inside: avoid;
+  }}
+  .cv-row {{
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 10pt;
+  }}
+  .cv-right {{
+    font-size: 8.8pt;
+    color: var(--cv-muted);
+    white-space: nowrap;
+  }}
+  .cv-meta, .cv-meta-inline {{
+    font-size: 8.8pt;
+    color: var(--cv-muted);
+  }}
+  .cv-list {{
+    margin: 2pt 0 0 15pt;
+    padding: 0;
+    font-size: 9.1pt;
+  }}
+  .cv-list li {{
+    margin-bottom: 1.5pt;
+  }}
+  .cv-pub {{
+    display: flex;
+    gap: 5pt;
+    margin-bottom: 4pt;
+    font-size: 9.2pt;
+    break-inside: avoid;
+  }}
+  .cv-pub-idx {{
+    font-weight: 700;
+    color: var(--cv-accent-dark);
+    min-width: 18pt;
+  }}
+  .pub-authors strong {{
+    font-family: 'Segoe UI', 'Noto Sans SC', 'Microsoft YaHei', sans-serif;
+    font-weight: 800;
+    color: #0B1220;
+    border-bottom: 1.5px solid var(--cv-accent);
+    padding-bottom: 0.5px;
+  }}
+  .cv-badge {{
+    display: inline-block;
+    padding: 0.5pt 4pt;
+    border-radius: 2pt;
+    background: var(--cv-accent-soft);
+    color: var(--cv-accent-dark);
+    font-size: 8pt;
+    font-weight: 700;
+    margin: 0 2pt;
+  }}
+  .cv-compact {{
+    font-size: 9.2pt;
+    margin-bottom: 2.5pt;
+  }}
+  @media print {{
+    :root {{
+      --cv-bg: #FFFFFF;
+      --cv-surface: #FFFFFF;
+      --cv-ink: {ink};
+      --cv-muted: {muted};
+      --cv-accent: {accent};
+      --cv-accent-dark: {accent_dark};
+      --cv-accent-soft: {accent_soft};
+      --cv-border: {border};
+    }}
+    body {{ background: #FFFFFF; }}
+    .cv-page {{ max-width: none; padding: 0; margin: 0; }}
+    .pub-authors strong {{ color: #0B1220; }}
+  }}
+</style>
+</head>
+<body>
+<main class="cv-page">
+{chr(10).join(blocks)}
+</main>
+</body>
+</html>"""
+
+
 def render_paper_html(
     spec: dict[str, Any],
     *,
@@ -624,6 +1150,8 @@ def render_paper_html(
     assert theme is not None
 
     tpl_name = str(spec.get("template") or spec.get("latex_template") or "").strip().lower()
+    if tpl_name == "academic-cv":
+        return build_academic_cv_html(spec, palette_name=pal_name)
     is_thesis = is_thesis_template(tpl_name)
     thesis_meta = resolve_thesis_meta(spec, template_name=tpl_name) if is_thesis else None
     formal_thesis = bool(thesis_meta["formal_thesis_mode"]) if thesis_meta else False
@@ -2154,10 +2682,12 @@ def build_paper_pdf(
     palette_name: str | None = None,
     base_dir: Path | None = None,
     audit_visual: bool = False,
+    template: str | None = None,
 ) -> dict[str, Any]:
     """一站式由论文 JSON 生成出版级 PDF、保存同源 HTML、执行结构审计并可选生成灰度对照图。"""
+    eff_spec = {**spec, "template": template} if template else spec
     html_text = render_paper_html(
-        spec,
+        eff_spec,
         palette_name=palette_name,
         base_dir=base_dir,
         _page_number_markers=False,
@@ -2166,7 +2696,7 @@ def build_paper_pdf(
     html_path.parent.mkdir(parents=True, exist_ok=True)
     html_path.write_text(html_text, encoding="utf-8")
 
-    tpl_name = str(spec.get("template") or spec.get("latex_template") or "").strip().lower()
+    tpl_name = str(eff_spec.get("template") or eff_spec.get("latex_template") or "").strip().lower()
     thesis_meta = resolve_thesis_meta(spec, template_name=tpl_name) if is_thesis_template(tpl_name) else None
     formal_thesis = bool(thesis_meta["formal_thesis_mode"]) if thesis_meta else False
 

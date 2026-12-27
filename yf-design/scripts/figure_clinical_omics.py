@@ -1,4 +1,4 @@
-"""顶刊 8 类临床、生信与系统综述专业科研图独立引擎（Kaplan-Meier + Risk Table、单 ax 层次聚类热图 Clustermap、PCA 95% 置信椭圆双标图、Bland-Altman 一致性图、多阶学术桑基流向图 Sankey/Alluvial、UpSet 多集合交集图、PRISMA 2020 系统综述流程图、Meta 分析森林图 Forest Plot）。"""
+"""顶刊 11 类临床、生信与系统综述专业科研图独立引擎（Kaplan-Meier + Risk Table、单 ax 层次聚类热图 Clustermap、PCA 95% 置信椭圆双标图、Bland-Altman 一致性图、多阶学术桑基流向图 Sankey/Alluvial、UpSet 多集合交集图、PRISMA 2020 系统综述流程图、Meta 分析森林图 Forest Plot、环形弦图 Chord/Circos、GWAS 曼哈顿图+QQ 嵌图、临床预测模型校准曲线+DCA 决策曲线双联图）。"""
 from __future__ import annotations
 
 import math
@@ -7,6 +7,7 @@ from typing import Any
 
 import numpy as np
 from scipy.cluster.hierarchy import dendrogram, linkage
+from scipy import stats as sp_stats
 
 import figure_advanced
 import palette
@@ -21,6 +22,9 @@ CLINICAL_OMICS_PANEL_TYPES: frozenset[str] = frozenset({
     "upset",
     "prisma_flow",
     "forest_meta",
+    "chord_circos",
+    "manhattan_qq",
+    "dca_calibration",
 })
 
 
@@ -3706,13 +3710,873 @@ def _draw_forest_meta(
     }
 
 
+def _draw_chord_circos(
+    ax,
+    panel: dict[str, Any],
+    colors: list[str],
+    theme: dict[str, Any],
+) -> dict[str, Any]:
+    """绘制对标 pyCirclize 的纯 Matplotlib 单 ax 环形弦图（支持 matrix+labels 或 flows 两种输入）。"""
+    from matplotlib.patches import PathPatch, Wedge
+    from matplotlib.path import Path as MplPath
+
+    raw_matrix = panel.get("matrix")
+    raw_flows = panel.get("flows") or panel.get("links")
+    labels_in = panel.get("labels")
+    groups_in = panel.get("groups")
+
+    if raw_matrix is not None:
+        mat = np.asarray(raw_matrix, dtype=float)
+        if mat.ndim != 2 or mat.shape[0] != mat.shape[1] or mat.shape[0] < 2:
+            raise ValueError("chord_circos 的 matrix 必须为至少 2×2 的方阵")
+        if np.any(~np.isfinite(mat)) or np.any(mat < 0):
+            raise ValueError("chord_circos 的 matrix 元素必须为非负有限数值")
+        n_nodes = int(mat.shape[0])
+        if labels_in is not None:
+            if len(labels_in) != n_nodes:
+                raise ValueError(f"chord_circos 的 labels 长度 ({len(labels_in)}) 与 matrix 维度 ({n_nodes}) 不一致")
+            labels = [str(x) for x in labels_in]
+        else:
+            labels = [f"Node {i + 1}" for i in range(n_nodes)]
+    elif raw_flows is not None:
+        if not isinstance(raw_flows, list) or len(raw_flows) == 0:
+            raise ValueError("chord_circos 需要非空的 flows 列表或 matrix")
+        node_order: list[str] = []
+        node_idx: dict[str, int] = {}
+        parsed_flows: list[tuple[int, int, float]] = []
+        for item in raw_flows:
+            if not isinstance(item, dict):
+                continue
+            src = str(item.get("source", "")).strip()
+            dst = str(item.get("target", "")).strip()
+            try:
+                val = float(item.get("value", 0.0))
+            except (TypeError, ValueError):
+                continue
+            if not src or not dst or not math.isfinite(val) or val <= 0:
+                continue
+            if src not in node_idx:
+                node_idx[src] = len(node_order)
+                node_order.append(src)
+            if dst not in node_idx:
+                node_idx[dst] = len(node_order)
+                node_order.append(dst)
+            parsed_flows.append((node_idx[src], node_idx[dst], val))
+        if len(node_order) < 2 or not parsed_flows:
+            raise ValueError("chord_circos 的 flows 至少需要 2 个不同节点与正流量边")
+        labels = node_order
+        n_nodes = len(labels)
+        mat = np.zeros((n_nodes, n_nodes), dtype=float)
+        for s_i, t_i, v in parsed_flows:
+            mat[s_i, t_i] += v
+    else:
+        raise ValueError("chord_circos 需要提供 matrix+labels 或 flows 参数")
+
+    total_mat = float(np.sum(mat))
+    if total_mat <= 0:
+        raise ValueError("chord_circos 流量矩阵总和必须大于 0")
+
+    is_symmetric = bool(np.allclose(mat, mat.T, atol=1e-9))
+
+    # 收集弦边列表：(src, dst, val)
+    chords: list[tuple[int, int, float]] = []
+    if is_symmetric:
+        for i in range(n_nodes):
+            for j in range(i, n_nodes):
+                if mat[i, j] > 0:
+                    chords.append((i, j, float(mat[i, j])))
+        node_totals = np.sum(mat, axis=1).astype(float)
+    else:
+        for i in range(n_nodes):
+            for j in range(n_nodes):
+                if mat[i, j] > 0:
+                    chords.append((i, j, float(mat[i, j])))
+        node_totals = (np.sum(mat, axis=1) + np.sum(mat, axis=0)).astype(float)
+
+    # 节点容量：保证所有出现在标签中的节点至少有微小可见扇区
+    cap_totals = np.where(node_totals > 0, node_totals, total_mat * 0.01)
+    cap_sum = float(np.sum(cap_totals))
+
+    gap_deg = float(panel.get("gap_deg", 4.5))
+    max_total_gap = 120.0
+    if gap_deg * n_nodes > max_total_gap:
+        gap_deg = max_total_gap / n_nodes
+    avail_deg = 360.0 - gap_deg * n_nodes
+
+    # 分配节点配色（若指定 groups，同组共享色板主色）
+    node_colors: list[str] = []
+    if isinstance(groups_in, list) and len(groups_in) == n_nodes:
+        uniq_groups: list[str] = []
+        for g in groups_in:
+            gs = str(g)
+            if gs not in uniq_groups:
+                uniq_groups.append(gs)
+        g_color_map = {g: colors[idx % len(colors)] for idx, g in enumerate(uniq_groups)}
+        node_colors = [g_color_map[str(g)] for g in groups_in]
+    else:
+        node_colors = [colors[i % len(colors)] for i in range(n_nodes)]
+
+    # 从 90° 逆时针分配外圈扇区角度
+    start_deg = float(panel.get("start_angle", 90.0))
+    sector_spans: list[tuple[float, float]] = []
+    cur_deg = start_deg
+    for i in range(n_nodes):
+        span = avail_deg * (float(cap_totals[i]) / cap_sum)
+        sector_spans.append((cur_deg, cur_deg + span))
+        cur_deg += span + gap_deg
+
+    ax.axis("off")
+    ax.set_aspect("equal")
+    ax.set_xlim(-1.58, 1.58)
+    ax.set_ylim(-1.32, 1.32)
+
+    r_outer = 0.98
+    r_inner = 0.88
+    r_chord = 0.868
+    ink = theme.get("ink", "#1F2937")
+    muted = theme.get("muted", "#6B7280")
+
+    # 绘制外圈扇区 + 易读外圈标签（节点 <= 14 采用水平排布，彻底消除 -90° 贴底与歪头阅读）
+    show_totals = bool(panel.get("show_totals", True))
+    for i in range(n_nodes):
+        t0, t1 = sector_spans[i]
+        col = node_colors[i]
+        wedge = Wedge(
+            (0.0, 0.0),
+            r_outer,
+            t0,
+            t1,
+            width=(r_outer - r_inner),
+            facecolor=col,
+            edgecolor="#FFFFFF",
+            linewidth=0.9,
+            zorder=4,
+        )
+        ax.add_patch(wedge)
+
+        mid_deg = 0.5 * (t0 + t1)
+        mid_norm = mid_deg % 360.0
+        mid_rad = math.radians(mid_deg)
+        cos_t = math.cos(mid_rad)
+        sin_t = math.sin(mid_rad)
+        lx = 1.07 * cos_t
+        ly = 1.07 * sin_t
+        lbl_txt = _sanitize(labels[i])
+        if show_totals:
+            lbl_txt = f"{lbl_txt} ({_format_compact_num(float(node_totals[i]))})"
+        if n_nodes <= 14:
+            rot = 0.0
+            if cos_t >= 0.25:
+                ha, va = "left", "center"
+            elif cos_t <= -0.25:
+                ha, va = "right", "center"
+            elif sin_t > 0.0:
+                ha, va = "center", "bottom"
+            else:
+                ha, va = "center", "top"
+            ax.text(
+                lx,
+                ly,
+                lbl_txt,
+                rotation=rot,
+                ha=ha,
+                va=va,
+                fontsize=8.2,
+                fontweight="bold",
+                color=ink,
+                zorder=5,
+            )
+        else:
+            if 90.0 < mid_norm < 270.0:
+                rot = mid_norm - 180.0
+                ha = "right"
+            else:
+                rot = mid_norm
+                ha = "left"
+            ax.text(
+                lx,
+                ly,
+                lbl_txt,
+                rotation=rot,
+                rotation_mode="anchor",
+                ha=ha,
+                va="center",
+                fontsize=8.0,
+                fontweight="bold",
+                color=ink,
+                zorder=5,
+            )
+
+    # 为每个扇区按相对角序分配子弧段，避免弦带互相拧死
+    node_incident: list[list[tuple[int, int, float, int]]] = [[] for _ in range(n_nodes)]
+    for c_idx, (s_i, t_i, val) in enumerate(chords):
+        node_incident[s_i].append((c_idx, t_i, val, 0))  # 0 = source side
+        if s_i != t_i:
+            node_incident[t_i].append((c_idx, s_i, val, 1))  # 1 = target side
+
+    sub_arcs: dict[tuple[int, int], tuple[float, float]] = {}
+    for i in range(n_nodes):
+        t0, t1 = sector_spans[i]
+        span = t1 - t0
+        inc = node_incident[i]
+        if not inc:
+            continue
+        # 按对端节点在逆时针方向上的相对位置倒序排列，并按 side 破平局，
+        # 确保任意一对双向弦 (i->j) 与 (j->i) 在两端呈镜像嵌套排列，彻底消除 X 交叉！
+        inc.sort(key=lambda item: (((item[1] - i) % n_nodes), item[3]), reverse=True)
+        tot_inc = sum(item[2] for item in inc)
+        cur = t0
+        for c_idx, _other, val, side in inc:
+            d_ang = span * (val / tot_inc) if tot_inc > 0 else 0.0
+            sub_arcs[(c_idx, side)] = (cur, cur + d_ang)
+            cur += d_ang
+
+    def _arc_points(a0_deg: float, a1_deg: float, radius: float, steps: int = 16) -> list[tuple[float, float]]:
+        angles = np.linspace(math.radians(a0_deg), math.radians(a1_deg), max(2, steps))
+        return [(radius * float(math.cos(a)), radius * float(math.sin(a))) for a in angles]
+
+    # 按流量从小到大绘制，使主流量弦带位于上层更清晰
+    chord_order = sorted(range(len(chords)), key=lambda idx: chords[idx][2])
+    for c_idx in chord_order:
+        s_i, t_i, val = chords[c_idx]
+        a0, a1 = sub_arcs[(c_idx, 0)]
+        if s_i == t_i:
+            # 自环：在扇区内分前后两半弧，经原点控制点弯曲回连
+            mid_a = 0.5 * (a0 + a1)
+            b0, b1 = mid_a, a1
+            a1 = mid_a
+        else:
+            b0, b1 = sub_arcs[(c_idx, 1)]
+
+        src_pts = _arc_points(a0, a1, r_chord, steps=max(4, int(abs(a1 - a0) / 2.0) + 2))
+        dst_pts = _arc_points(b0, b1, r_chord, steps=max(4, int(abs(b1 - b0) / 2.0) + 2))
+
+        # 按每条边自身角距独立计算径向控制点收缩比例：短弦贴近外缘无尖角，长弦优雅饱满无沙漏腰
+        def _edge_ctrl_scale(ang_u_deg: float, ang_v_deg: float) -> float:
+            du = abs((math.radians(ang_u_deg - ang_v_deg) + math.pi) % (2.0 * math.pi) - math.pi)
+            return max(0.30, 0.84 - 0.54 * (du / math.pi))
+
+        cs_1 = _edge_ctrl_scale(a1, b0)
+        cs_2 = _edge_ctrl_scale(b1, a0)
+
+        p_s0 = src_pts[0]
+        p_s1 = src_pts[-1]
+        p_t0 = dst_pts[0]
+        p_t1 = dst_pts[-1]
+        c1 = (cs_1 * p_s1[0], cs_1 * p_s1[1])
+        c2 = (cs_1 * p_t0[0], cs_1 * p_t0[1])
+        c3 = (cs_2 * p_t1[0], cs_2 * p_t1[1])
+        c4 = (cs_2 * p_s0[0], cs_2 * p_s0[1])
+
+        verts: list[tuple[float, float]] = []
+        codes: list[int] = []
+        # (a) 源弧逆时针 s0 -> s1
+        verts.append(p_s0)
+        codes.append(MplPath.MOVETO)
+        for pt in src_pts[1:]:
+            verts.append(pt)
+            codes.append(MplPath.LINETO)
+        # (b) 三次贝塞尔曲线 s1 -> t0
+        verts.extend([c1, c2, p_t0])
+        codes.extend([MplPath.CURVE4, MplPath.CURVE4, MplPath.CURVE4])
+        # (c) 目标弧逆时针 t0 -> t1
+        for pt in dst_pts[1:]:
+            verts.append(pt)
+            codes.append(MplPath.LINETO)
+        # (d) 三次贝塞尔曲线 t1 -> s0
+        verts.extend([c3, c4, p_s0])
+        codes.extend([MplPath.CURVE4, MplPath.CURVE4, MplPath.CURVE4])
+        verts.append(p_s0)
+        codes.append(MplPath.CLOSEPOLY)
+
+        patch = PathPatch(
+            MplPath(verts, codes),
+            facecolor=node_colors[s_i],
+            edgecolor="#FFFFFF",
+            linewidth=0.45,
+            alpha=0.52,
+            zorder=2,
+        )
+        ax.add_patch(patch)
+
+    title = str(panel.get("title", "")).strip()
+    if title:
+        ax.set_title(_sanitize(title), fontsize=11.0, fontweight="bold", pad=8, loc="left")
+
+    return {
+        "stats": {
+            "kind": "chord_circos",
+            "n_nodes": n_nodes,
+            "n_chords": len(chords),
+            "symmetric": is_symmetric,
+            "total_flow": float(sum(v for _, _, v in chords)),
+            "node_totals": {labels[i]: float(node_totals[i]) for i in range(n_nodes)},
+        },
+        "brackets": [],
+        "diagram_nodes": None,
+    }
+
+
+def _chr_sort_key(chr_label: str) -> tuple[int, int, str]:
+    clean = re.sub(r"^chr", "", str(chr_label).strip(), flags=re.IGNORECASE).upper()
+    if clean.isdigit():
+        return (0, int(clean), clean)
+    special = {"X": 23, "Y": 24, "XY": 25, "M": 26, "MT": 26}
+    if clean in special:
+        return (1, special[clean], clean)
+    return (2, 0, clean)
+
+
+def _draw_manhattan_qq(
+    ax,
+    panel: dict[str, Any],
+    colors: list[str],
+    theme: dict[str, Any],
+) -> dict[str, Any]:
+    """绘制 GWAS / 多组学曼哈顿图 + 右上角内嵌 λ_GC QQ 子图（单 ax 兼容）。"""
+    raw_points = panel.get("points")
+    records: list[tuple[str, float, float, str]] = []
+    if raw_points is not None:
+        if not isinstance(raw_points, list) or len(raw_points) == 0:
+            raise ValueError("manhattan_qq 的 points 不能为空")
+        for pt in raw_points:
+            if not isinstance(pt, dict):
+                continue
+            ch = str(pt.get("chr", pt.get("chromosome", ""))).strip()
+            try:
+                pos = float(pt.get("pos", pt.get("position", 0.0)))
+                pv = float(pt.get("p", pt.get("pvalue", 1.0)))
+            except (TypeError, ValueError):
+                continue
+            if not ch or not math.isfinite(pos) or not math.isfinite(pv) or pv <= 0.0 or pv > 1.0:
+                continue
+            lbl = str(pt.get("label", pt.get("gene", pt.get("snp", ""))) or "").strip()
+            records.append((ch, pos, pv, lbl))
+    else:
+        chrs = panel.get("chromosomes") or []
+        poss = panel.get("positions") or []
+        pvs = panel.get("pvalues") or []
+        lbls = panel.get("labels") or [""] * len(pvs)
+        if not chrs or not (len(chrs) == len(poss) == len(pvs)):
+            raise ValueError("manhattan_qq 需要非空且等长的 chromosomes / positions / pvalues，或 points 列表")
+        for idx in range(len(pvs)):
+            ch = str(chrs[idx]).strip()
+            try:
+                pos = float(poss[idx])
+                pv = float(pvs[idx])
+            except (TypeError, ValueError):
+                continue
+            if not ch or not math.isfinite(pos) or not math.isfinite(pv) or pv <= 0.0 or pv > 1.0:
+                continue
+            lbl = str(lbls[idx] or "").strip() if idx < len(lbls) else ""
+            records.append((ch, pos, pv, lbl))
+
+    if len(records) < 3:
+        raise ValueError("manhattan_qq 至少需要 3 个有效位点（含染色体、位置与 (0, 1] 区间内的 p 值）")
+
+    top_n = max(0, int(panel.get("top_n", 5)))
+    gw_thr = float(panel.get("gw_threshold", 5e-8))
+    sug_thr = float(panel.get("suggestive_threshold", 1e-5))
+    gw_y = -math.log10(max(gw_thr, 1e-300))
+    sug_y = -math.log10(max(sug_thr, 1e-300))
+
+    # 按染色体自然序分组并累加物理坐标
+    by_chr: dict[str, list[tuple[float, float, str]]] = {}
+    for ch, pos, pv, lbl in records:
+        by_chr.setdefault(ch, []).append((pos, pv, lbl))
+    chr_order = sorted(by_chr.keys(), key=_chr_sort_key)
+
+    chr_spans: list[float] = []
+    for ch in chr_order:
+        ps = [r[0] for r in by_chr[ch]]
+        chr_spans.append(max(ps) - min(ps))
+    total_raw_span = max(sum(chr_spans), 1.0)
+    chr_gap = max(total_raw_span * 0.018, 1.0)
+
+    cum_x = 0.0
+    chr_centers: list[float] = []
+    chr_clean_labels: list[str] = []
+    all_x: list[float] = []
+    all_y: list[float] = []
+    all_p: list[float] = []
+    all_lbl: list[str] = []
+    all_chr_idx: list[int] = []
+
+    for c_idx, ch in enumerate(chr_order):
+        pts = sorted(by_chr[ch], key=lambda item: item[0])
+        min_pos = pts[0][0]
+        max_pos = pts[-1][0]
+        span = max(max_pos - min_pos, 1.0)
+        xs_chr: list[float] = []
+        for pos, pv, lbl in pts:
+            xv = cum_x + (pos - min_pos)
+            yv = -math.log10(max(pv, 1e-300))
+            xs_chr.append(xv)
+            all_x.append(xv)
+            all_y.append(yv)
+            all_p.append(pv)
+            all_lbl.append(lbl)
+            all_chr_idx.append(c_idx)
+        chr_centers.append(0.5 * (xs_chr[0] + xs_chr[-1]))
+        chr_clean_labels.append(re.sub(r"^chr", "", ch, flags=re.IGNORECASE))
+        cum_x += span + chr_gap
+
+    x_arr = np.asarray(all_x, dtype=float)
+    y_arr = np.asarray(all_y, dtype=float)
+    p_arr = np.asarray(all_p, dtype=float)
+    c_idx_arr = np.asarray(all_chr_idx, dtype=int)
+
+    x_max = float(np.max(x_arr)) if x_arr.size else 1.0
+    x_pad = max(x_max * 0.025, 0.5)
+    y_peak = max(float(np.max(y_arr)), gw_y)
+    y_top = y_peak * 1.18 + 0.5
+
+    ink = theme.get("ink", "#1F2937")
+    muted = theme.get("muted", "#6B7280")
+    bg = theme.get("bg", "#FFFFFF")
+    c_even = colors[0]
+    c_odd = colors[1] if len(colors) > 1 else "#64748B"
+    c_hit = "#C0392B"
+
+    # 单 ax 物理隔离左右双联子轴：左 Manhattan（67%）+ 右独立 QQ（19%），永不遮挡任意显著峰
+    ax.axis("off")
+    mht_ax = ax.inset_axes([0.06, 0.14, 0.67, 0.76])
+    qq_ax = ax.inset_axes([0.79, 0.18, 0.19, 0.68])
+
+    # 分染色体双色交替散点
+    for c_idx in range(len(chr_order)):
+        mask = c_idx_arr == c_idx
+        mht_ax.scatter(
+            x_arr[mask],
+            y_arr[mask],
+            s=11,
+            color=(c_even if c_idx % 2 == 0 else c_odd),
+            alpha=0.82,
+            edgecolors="none",
+            zorder=2,
+        )
+
+    # 显著与提示参考线
+    mht_ax.axhline(gw_y, color="#C0392B", linestyle="--", linewidth=1.0, alpha=0.85, zorder=3)
+    mht_ax.axhline(sug_y, color="#5B7B9A", linestyle=":", linewidth=0.95, alpha=0.82, zorder=3)
+    mht_ax.text(
+        -x_pad * 0.4,
+        gw_y + y_top * 0.015,
+        r"$5\times 10^{-8}$",
+        fontsize=7.2,
+        color="#C0392B",
+        ha="left",
+        va="bottom",
+        zorder=4,
+    )
+    mht_ax.text(
+        -x_pad * 0.4,
+        sug_y + y_top * 0.012,
+        r"$1\times 10^{-5}$",
+        fontsize=7.0,
+        color="#5B7B9A",
+        ha="left",
+        va="bottom",
+        zorder=4,
+    )
+
+    # 显著位点加亮 + 贪心防重叠标签标注
+    gw_mask = p_arr <= gw_thr
+    sug_mask = p_arr <= sug_thr
+    n_gw = int(np.sum(gw_mask))
+    n_sug = int(np.sum(sug_mask))
+
+    if n_gw > 0:
+        mht_ax.scatter(
+            x_arr[gw_mask],
+            y_arr[gw_mask],
+            s=26,
+            color=c_hit,
+            edgecolors="#FFFFFF",
+            linewidths=0.6,
+            zorder=4,
+        )
+
+    sorted_indices = np.argsort(p_arr)
+    top_hits_meta: list[dict[str, Any]] = []
+    label_candidates: list[int] = []
+    for idx in sorted_indices:
+        i = int(idx)
+        if len(top_hits_meta) < max(top_n, 5):
+            top_hits_meta.append({
+                "chr": chr_clean_labels[all_chr_idx[i]],
+                "p": float(p_arr[i]),
+                "neg_log10_p": float(y_arr[i]),
+                "label": all_lbl[i],
+            })
+        if len(label_candidates) < top_n and (p_arr[i] <= sug_thr or len(label_candidates) < top_n):
+            if all_lbl[i]:
+                label_candidates.append(i)
+
+    # 贪心边界框防重叠偏移（归一化坐标系 [0, 1]×[0, 1]）
+    x_lo, x_hi = -x_pad, x_max + x_pad
+    x_span = max(x_hi - x_lo, 1e-9)
+    placed_boxes: list[tuple[float, float, float, float]] = []
+
+    def _overlaps(box: tuple[float, float, float, float]) -> bool:
+        bx0, by0, bx1, by1 = box
+        for ox0, oy0, ox1, oy1 in placed_boxes:
+            if not (bx1 < ox0 or bx0 > ox1 or by1 < oy0 or by0 > oy1):
+                return True
+        return False
+
+    offsets_norm = [
+        (0.0, 0.06),
+        (-0.07, 0.08),
+        (0.07, 0.08),
+        (0.0, 0.12),
+        (-0.12, 0.06),
+        (0.12, 0.06),
+        (-0.09, 0.14),
+        (0.09, 0.14),
+        (-0.16, 0.10),
+    ]
+    for i in label_candidates:
+        px, py = float(x_arr[i]), float(y_arr[i])
+        nx = (px - x_lo) / x_span
+        ny = py / y_top
+        txt = _sanitize(all_lbl[i])
+        bw = min(0.18, max(0.065, 0.011 * len(txt) + 0.02))
+        bh = 0.055
+        chosen_nx, chosen_ny = nx, min(0.93, ny + 0.06)
+        for dx, dy in offsets_norm:
+            cx = min(max(nx + dx, bw * 0.55), 0.96 - bw * 0.55)
+            cy = min(max(ny + dy, 0.08), 0.94)
+            cand_box = (cx - bw * 0.5, cy - bh * 0.5, cx + bw * 0.5, cy + bh * 0.5)
+            if not _overlaps(cand_box):
+                chosen_nx, chosen_ny = cx, cy
+                placed_boxes.append(cand_box)
+                break
+        else:
+            placed_boxes.append((chosen_nx - bw * 0.5, chosen_ny - bh * 0.5, chosen_nx + bw * 0.5, chosen_ny + bh * 0.5))
+
+        tx = x_lo + chosen_nx * x_span
+        ty = chosen_ny * y_top
+        is_ascii_gene = bool(txt) and all(ord(ch) < 128 for ch in txt)
+        mht_ax.annotate(
+            txt,
+            xy=(px, py),
+            xytext=(tx, ty),
+            fontsize=7.5,
+            fontweight="bold",
+            fontstyle=("italic" if is_ascii_gene else "normal"),
+            color=ink,
+            ha="center",
+            va="center",
+            arrowprops={"arrowstyle": "-", "color": muted, "linewidth": 0.65, "shrinkA": 2, "shrinkB": 3},
+            zorder=6,
+        )
+
+    mht_ax.set_xlim(x_lo, x_hi)
+    mht_ax.set_ylim(0.0, y_top)
+    mht_ax.set_xticks(chr_centers)
+    mht_ax.set_xticklabels(chr_clean_labels, fontsize=7.4)
+    mht_ax.set_xlabel(_sanitize(panel.get("xlabel", "Chromosome")), fontsize=9.0, color=ink)
+    mht_ax.set_ylabel(_sanitize(panel.get("ylabel", r"$-\log_{10}(p)$")), fontsize=9.0, color=ink)
+    mht_ax.spines["top"].set_visible(False)
+    mht_ax.spines["right"].set_visible(False)
+    mht_ax.grid(axis="y", linestyle="--", linewidth=0.5, alpha=0.35)
+
+    # 右侧独立 QQ 面板 + λ_GC（X/Y 轴各自按实际极值 1.12 倍定界，45° 参考线止于 min(x_hi, y_hi)）
+    p_sorted = np.sort(np.clip(p_arr, 1e-300, 1.0))
+    n_var = int(p_sorted.size)
+    obs_qq = -np.log10(p_sorted)
+    exp_qq = -np.log10((np.arange(1, n_var + 1, dtype=float) - 0.5) / n_var)
+    chi2_vals = sp_stats.chi2.ppf(1.0 - np.clip(p_arr, 1e-300, 1.0 - 1e-15), df=1)
+    lambda_gc = float(np.median(chi2_vals) / 0.4549364)
+
+    exp_max = float(np.max(exp_qq))
+    obs_max = float(np.max(obs_qq))
+    qq_x_hi = max(exp_max * 1.12, 2.5)
+    qq_y_hi = max(obs_max * 1.12, 4.0)
+    diag_hi = min(qq_x_hi, qq_y_hi)
+
+    qq_ax.set_facecolor(bg)
+    qq_ax.plot([0.0, diag_hi], [0.0, diag_hi], color="#C0392B", linestyle="--", linewidth=0.95, zorder=2)
+    qq_ax.scatter(exp_qq, obs_qq, s=8, color=c_even, alpha=0.82, edgecolors="none", zorder=3)
+    qq_ax.set_xlim(0.0, qq_x_hi)
+    qq_ax.set_ylim(0.0, qq_y_hi)
+    qq_ax.set_title("Q-Q Plot", fontsize=8.4, fontweight="bold", loc="left", pad=4, color=ink)
+    qq_ax.set_xlabel("Expected", fontsize=7.2, labelpad=2.0, color=ink)
+    qq_ax.set_ylabel("Observed", fontsize=7.2, labelpad=2.0, color=ink)
+    qq_ax.tick_params(labelsize=6.5, length=2.4, pad=1.8)
+    qq_ax.spines["top"].set_visible(False)
+    qq_ax.spines["right"].set_visible(False)
+    qq_ax.grid(True, linestyle="--", linewidth=0.45, alpha=0.30)
+    qq_ax.text(
+        0.05,
+        0.94,
+        f"$\\lambda_{{\\mathrm{{GC}}}} = {lambda_gc:.3f}$",
+        transform=qq_ax.transAxes,
+        fontsize=7.0,
+        fontweight="bold",
+        color=ink,
+        ha="left",
+        va="top",
+        bbox={"boxstyle": "round,pad=0.20", "facecolor": bg, "edgecolor": "none", "alpha": 0.88},
+    )
+
+    title = str(panel.get("title", "")).strip()
+    if title:
+        ax.set_title(_sanitize(title), fontsize=11.0, fontweight="bold", pad=8, loc="left")
+
+    return {
+        "stats": {
+            "kind": "manhattan_qq",
+            "n_variants": n_var,
+            "n_chromosomes": len(chr_order),
+            "n_gw_significant": n_gw,
+            "n_suggestive": n_sug,
+            "gw_threshold": gw_thr,
+            "suggestive_threshold": sug_thr,
+            "lambda_gc": lambda_gc,
+            "top_hits": top_hits_meta,
+        },
+        "brackets": [],
+        "diagram_nodes": None,
+    }
+
+
+def _draw_dca_calibration(
+    ax,
+    panel: dict[str, Any],
+    colors: list[str],
+    theme: dict[str, Any],
+) -> dict[str, Any]:
+    """绘制对标 dcurves 的临床预测模型校准曲线 + 决策曲线分析（DCA）双联图（单 ax 内嵌双子图）。"""
+    raw_y = panel.get("y_true")
+    raw_models = panel.get("models") or []
+    if raw_y is None or not raw_models:
+        raise ValueError("dca_calibration 需要非空的 y_true 与 models 列表")
+
+    y_true = np.asarray(raw_y, dtype=float)
+    if y_true.ndim != 1 or y_true.size < 10:
+        raise ValueError("dca_calibration 的 y_true 至少需要 10 个有效样本")
+    if not np.all(np.isin(y_true, [0.0, 1.0])):
+        raise ValueError("dca_calibration 的 y_true 必须为 0/1 二分类结局")
+
+    n_samples = int(y_true.size)
+    prevalence = float(np.mean(y_true))
+    n_bins = max(3, min(20, int(panel.get("n_bins", 10))))
+    max_threshold = min(0.95, max(0.15, float(panel.get("max_threshold", 0.80))))
+
+    parsed_models: list[tuple[str, np.ndarray, str]] = []
+    for idx, m in enumerate(raw_models[:4]):
+        if not isinstance(m, dict):
+            continue
+        name = str(m.get("name") or m.get("label") or f"Model {idx + 1}").strip()
+        probs = np.asarray(m.get("y_prob", []), dtype=float)
+        if probs.ndim != 1 or probs.size != n_samples or np.any(~np.isfinite(probs)):
+            raise ValueError(f"dca_calibration 模型 {name!r} 的 y_prob 长度须与 y_true 一致且无 NaN")
+        probs = np.clip(probs, 1e-6, 1.0 - 1e-6)
+        col = str(m.get("color") or colors[idx % len(colors)])
+        parsed_models.append((name, probs, col))
+
+    if not parsed_models:
+        raise ValueError("dca_calibration 至少需要 1 个有效预测模型")
+
+    ink = theme.get("ink", "#1F2937")
+    muted = theme.get("muted", "#6B7280")
+    bg = theme.get("bg", "#FFFFFF")
+
+    ax.axis("off")
+    ax_cal = ax.inset_axes([0.06, 0.14, 0.40, 0.74])
+    ax_dca = ax.inset_axes([0.56, 0.14, 0.41, 0.74])
+
+    # 左子图：校准曲线 Calibration Curve
+    ax_cal.plot([0.0, 1.0], [0.0, 1.0], color=muted, linestyle="--", linewidth=1.0, label="Ideal", zorder=2)
+
+    pt_grid = np.linspace(0.0, max_threshold, 160)
+    nb_all = prevalence - (1.0 - prevalence) * (pt_grid / (1.0 - pt_grid))
+    nb_none = np.zeros_like(pt_grid)
+
+    models_stats: list[dict[str, Any]] = []
+    dca_curves: list[tuple[str, str, np.ndarray, float]] = []
+
+    for m_idx, (m_name, y_prob, col) in enumerate(parsed_models):
+        # 分位数分箱避免空箱
+        quantiles = np.linspace(0.0, 1.0, n_bins + 1)
+        edges = np.unique(np.quantile(y_prob, quantiles))
+        if edges.size < 3:
+            edges = np.linspace(0.0, 1.0, n_bins + 1)
+
+        bin_pred: list[float] = []
+        bin_obs: list[float] = []
+        bin_se: list[float] = []
+        bin_cnts: list[int] = []
+
+        for b_i in range(len(edges) - 1):
+            lo, hi = float(edges[b_i]), float(edges[b_i + 1])
+            if b_i == len(edges) - 2:
+                mask = (y_prob >= lo) & (y_prob <= hi)
+            else:
+                mask = (y_prob >= lo) & (y_prob < hi)
+            cnt = int(np.sum(mask))
+            if cnt == 0:
+                continue
+            mp = float(np.mean(y_prob[mask]))
+            op = float(np.mean(y_true[mask]))
+            se = math.sqrt(max(op * (1.0 - op), 0.0) / cnt)
+            bin_pred.append(mp)
+            bin_obs.append(op)
+            bin_se.append(se)
+            bin_cnts.append(cnt)
+
+        brier = float(np.mean((y_prob - y_true) ** 2))
+        ece = float(sum((c / n_samples) * abs(o - p) for c, o, p in zip(bin_cnts, bin_obs, bin_pred)))
+        # 校准斜率（分箱加权线性斜率）
+        if len(bin_pred) >= 2 and float(np.std(bin_pred)) > 1e-8:
+            bp_arr = np.asarray(bin_pred, dtype=float)
+            bo_arr = np.asarray(bin_obs, dtype=float)
+            bw_arr = np.asarray(bin_cnts, dtype=float)
+            cal_slope = float(np.polyfit(bp_arr, bo_arr, 1, w=np.sqrt(bw_arr))[0])
+        else:
+            cal_slope = 1.0
+
+        ax_cal.errorbar(
+            bin_pred,
+            bin_obs,
+            yerr=bin_se,
+            fmt="-o",
+            color=col,
+            linewidth=1.5,
+            markersize=4.5,
+            capsize=2.2,
+            elinewidth=0.9,
+            label=f"{_sanitize(m_name)}\n  Brier={brier:.3f} · Slope={cal_slope:.2f} · ECE={ece:.3f}",
+            zorder=3 + m_idx,
+        )
+
+        # 主模型底轴极低高度地毯线指示预测概率分布（y=0..0.035）
+        if m_idx == 0:
+            rug_pts = y_prob if y_prob.size <= 250 else np.quantile(y_prob, np.linspace(0.0, 1.0, 250))
+            ax_cal.vlines(
+                rug_pts,
+                0.0,
+                0.035,
+                color=col,
+                alpha=0.34,
+                linewidth=0.65,
+                zorder=2,
+            )
+
+        # 右子图：Vickers & Elkin 净获益公式
+        nb_vals = np.empty_like(pt_grid)
+        for t_i, pt in enumerate(pt_grid):
+            pred_pos = y_prob >= pt
+            tp = float(np.sum(pred_pos & (y_true == 1.0)))
+            fp = float(np.sum(pred_pos & (y_true == 0.0)))
+            nb_vals[t_i] = (tp / n_samples) - (fp / n_samples) * (pt / (1.0 - pt))
+
+        baseline_nb = np.maximum(nb_all, nb_none)
+        gain_score = float(np.mean(np.maximum(nb_vals - baseline_nb, 0.0)))
+        max_nb = float(np.max(nb_vals))
+        dca_curves.append((m_name, col, nb_vals, gain_score))
+
+        models_stats.append({
+            "name": m_name,
+            "brier_score": brier,
+            "ece": ece,
+            "calibration_slope": cal_slope,
+            "max_net_benefit": max_nb,
+            "mean_net_benefit_gain": gain_score,
+        })
+
+    ax_cal.set_xlim(0.0, 1.0)
+    ax_cal.set_ylim(0.0, 1.02)
+    ax_cal.set_xlabel("Mean Predicted Probability", fontsize=8.5, color=ink)
+    ax_cal.set_ylabel("Observed Event Rate", fontsize=8.5, color=ink)
+    ax_cal.set_title("Calibration Curve", fontsize=9.3, fontweight="bold", loc="left", pad=5, color=ink)
+    ax_cal.text(-0.14, 1.06, "a", transform=ax_cal.transAxes, fontsize=10.5, fontweight="bold", color=ink, ha="left", va="bottom")
+    ax_cal.text(0.98, 0.055, "Error bars: ±1 SE", transform=ax_cal.transAxes, fontsize=6.8, color=muted, ha="right", va="bottom")
+    ax_cal.spines["top"].set_visible(False)
+    ax_cal.spines["right"].set_visible(False)
+    ax_cal.grid(True, linestyle="--", linewidth=0.45, alpha=0.35)
+    ax_cal.tick_params(labelsize=7.5)
+    ax_cal.legend(
+        loc="upper left",
+        fontsize=6.6,
+        frameon=True,
+        facecolor=bg,
+        framealpha=0.92,
+        edgecolor="#E5E7EB",
+        handlelength=1.4,
+        borderpad=0.35,
+        labelspacing=0.38,
+    )
+
+    # 绘制右子图 DCA
+    ax_dca.plot(pt_grid, nb_all, color=muted, linestyle="-.", linewidth=1.1, label="Treat All", zorder=2)
+    ax_dca.plot(pt_grid, nb_none, color=ink, linestyle="--", linewidth=1.0, label="Treat None", zorder=2)
+
+    best_idx = max(range(len(dca_curves)), key=lambda idx: dca_curves[idx][3])
+    for m_idx, (m_name, col, nb_vals, _gain) in enumerate(dca_curves):
+        ax_dca.plot(
+            pt_grid,
+            nb_vals,
+            color=col,
+            linewidth=1.65 if m_idx == best_idx else 1.35,
+            label=_sanitize(m_name),
+            zorder=3 + m_idx,
+        )
+
+    best_name, best_col, best_nb, _ = dca_curves[best_idx]
+    baseline_nb = np.maximum(nb_all, nb_none)
+    ax_dca.fill_between(
+        pt_grid,
+        baseline_nb,
+        best_nb,
+        where=(best_nb > baseline_nb),
+        color=best_col,
+        alpha=0.10,
+        interpolate=True,
+        zorder=1,
+    )
+
+    dca_ymax = max(prevalence * 1.15, 0.10)
+    ax_dca.set_xlim(0.0, max_threshold)
+    ax_dca.set_ylim(-0.05, dca_ymax)
+    ax_dca.set_xlabel("Threshold Probability", fontsize=8.5, color=ink)
+    ax_dca.set_ylabel("Net Benefit", fontsize=8.5, color=ink)
+    ax_dca.set_title("Decision Curve Analysis (DCA)", fontsize=9.3, fontweight="bold", loc="left", pad=5, color=ink)
+    ax_dca.text(-0.14, 1.06, "b", transform=ax_dca.transAxes, fontsize=10.5, fontweight="bold", color=ink, ha="left", va="bottom")
+    ax_dca.spines["top"].set_visible(False)
+    ax_dca.spines["right"].set_visible(False)
+    ax_dca.grid(True, linestyle="--", linewidth=0.45, alpha=0.35)
+    ax_dca.tick_params(labelsize=7.5)
+    ax_dca.legend(loc="upper right", fontsize=6.9, frameon=True, facecolor=bg, framealpha=0.90, edgecolor="#E5E7EB")
+
+    title = str(panel.get("title", "")).strip()
+    if title:
+        ax.set_title(_sanitize(title), fontsize=11.0, fontweight="bold", pad=8, loc="left")
+
+    return {
+        "stats": {
+            "kind": "dca_calibration",
+            "n_samples": n_samples,
+            "prevalence": prevalence,
+            "n_bins": n_bins,
+            "max_threshold": max_threshold,
+            "best_model": best_name,
+            "models": models_stats,
+        },
+        "brackets": [],
+        "diagram_nodes": None,
+    }
+
+
 def draw_clinical_omics_panel(
     ax,
     panel: dict[str, Any],
     colors: list[str],
     theme: dict[str, Any],
 ) -> dict[str, Any]:
-    """顶刊 8 类临床、生信与系统综述科研图统一路由入口（kaplan_meier / clustermap / pca_ellipse / bland_altman / sankey / upset / prisma_flow / forest_meta）。"""
+    """顶刊 11 类临床、生信与系统综述科研图统一路由入口（kaplan_meier / clustermap / pca_ellipse / bland_altman / sankey / upset / prisma_flow / forest_meta / chord_circos / manhattan_qq / dca_calibration）。"""
     kind = str(panel.get("type", "")).lower().strip()
     if kind == "kaplan_meier":
         return _draw_kaplan_meier(ax, panel, colors, theme)
@@ -3730,4 +4594,10 @@ def draw_clinical_omics_panel(
         return _draw_prisma_flow(ax, panel, colors, theme)
     if kind == "forest_meta":
         return _draw_forest_meta(ax, panel, colors, theme)
+    if kind == "chord_circos":
+        return _draw_chord_circos(ax, panel, colors, theme)
+    if kind == "manhattan_qq":
+        return _draw_manhattan_qq(ax, panel, colors, theme)
+    if kind == "dca_calibration":
+        return _draw_dca_calibration(ax, panel, colors, theme)
     raise ValueError(f"不支持的临床/生信科研图类型：{kind}")

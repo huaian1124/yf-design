@@ -44,7 +44,7 @@ class V440UniversityPresetsTests(unittest.TestCase):
             self.assertTrue(thesis_presets.is_thesis_template(tpl))
             self.assertTrue(thesis_presets.is_university_thesis_template(tpl))
 
-        self.assertEqual(len(latex_builder.TEMPLATES), 14)
+        self.assertEqual(len(latex_builder.TEMPLATES), 16)
 
         # 复旦大学：中文数字章号、点号分隔、左装订 3.0 cm、双语封面
         fudan = thesis_presets.resolve_thesis_meta({"title": "测试论文"}, template_name="cn-thesis-fudan")

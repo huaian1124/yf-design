@@ -245,6 +245,8 @@ def normalize_entry(raw: dict[str, Any] | str, *, fallback_key: str = "") -> dic
     if "type" not in norm:
         norm["type"] = norm["entry_type"]
 
+    if "author" not in norm and norm.get("authors"):
+        norm["author"] = norm["authors"]
     if "address" not in norm and norm.get("location"):
         norm["address"] = norm["location"]
     if "journal" not in norm and norm.get("journaltitle"):
@@ -286,21 +288,21 @@ def infer_ref_type(entry: dict[str, Any]) -> str:
     howpub = str(entry.get("howpublished") or entry.get("doc_type") or "").lower()
     explicit_online = has_online or ("online" in howpub) or ("ol" in howpub.split("/"))
 
-    if etype == "article":
+    if etype in ("article", "j"):
         return "[J/OL]" if explicit_online else "[J]"
-    if etype in ("book", "inbook", "monograph"):
+    if etype in ("book", "inbook", "monograph", "m"):
         return "[M]"
-    if etype in ("inproceedings", "conference", "incollection", "proceedings"):
+    if etype in ("inproceedings", "conference", "incollection", "proceedings", "c"):
         return "[C]"
-    if etype in ("phdthesis", "mastersthesis", "thesis"):
+    if etype in ("phdthesis", "mastersthesis", "thesis", "d"):
         return "[D]"
-    if etype in ("techreport", "report"):
+    if etype in ("techreport", "report", "r"):
         return "[R]"
-    if etype in ("standard", "std"):
+    if etype in ("standard", "std", "s"):
         return "[S]"
-    if etype == "patent":
+    if etype in ("patent", "p"):
         return "[P]"
-    if etype in ("newspaper", "news"):
+    if etype in ("newspaper", "news", "n"):
         return "[N]"
     if etype == "dataset":
         return "[DB/OL]"
@@ -959,14 +961,15 @@ def _format_latex_bib_text(text: str) -> str:
     return s
 
 
-def format_latex_bibliography(bib_result: dict[str, Any]) -> str:
+def format_latex_bibliography(bib_result: dict[str, Any], *, page_break: bool = True) -> str:
     """将 format_bibliography 结果转为零外部宏包依赖的 LaTeX 参考文献块。"""
     items = bib_result.get("items", [])
     if not items:
         return ""
+    lead_cmd = "\\clearpage" if page_break else "\\vspace{12pt}"
     if bib_result.get("style") == "author-year":
         lines = [
-            "\\clearpage",
+            lead_cmd,
             "\\phantomsection",
             "\\section*{参考文献}",
             "\\addcontentsline{toc}{section}{参考文献}",
@@ -979,7 +982,7 @@ def format_latex_bibliography(bib_result: dict[str, Any]) -> str:
         return "\n".join(lines) + "\n"
 
     lines = [
-        "\\clearpage",
+        lead_cmd,
         "\\phantomsection\\addcontentsline{toc}{section}{参考文献}",
         "{\\raggedright\\sloppy\\emergencystretch=3em",
         "\\begin{thebibliography}{99}",
