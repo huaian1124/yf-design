@@ -1,4 +1,4 @@
-"""零第三方依赖 ISO/IEC 18004 标准 QR Code 编码与矢量 SVG 生成引擎（支持 Version 1–10、EC L/M 与 OKLCH 对比度保护）。"""
+"""零第三方依赖 ISO/IEC 18004 标准 QR Code 编码与矢量 SVG 生成引擎（支持 Version 1–10、EC L/M/Q/H、中心品牌嵌标与 OKLCH 对比度保护）。"""
 from __future__ import annotations
 
 import argparse
@@ -20,29 +20,49 @@ from palette import (
     resolve_theme,
 )
 
-# ISO/IEC 18004 Version 1–10 (L, M) 容量与 Group 1 + Group 2 块划分表:
+# ISO/IEC 18004 Version 1–10 (L, M, Q, H) 容量与 Group 1 + Group 2 块划分表:
 # (version, ec_level) -> (total_data_codewords, ec_per_block, g1_blocks, g1_data_cw, g2_blocks, g2_data_cw)
 _VERSION_SPECS: dict[tuple[int, str], tuple[int, int, int, int, int, int]] = {
     (1, "L"): (19, 7, 1, 19, 0, 0),
     (1, "M"): (16, 10, 1, 16, 0, 0),
+    (1, "Q"): (13, 13, 1, 13, 0, 0),
+    (1, "H"): (9, 17, 1, 9, 0, 0),
     (2, "L"): (34, 10, 1, 34, 0, 0),
     (2, "M"): (28, 16, 1, 28, 0, 0),
+    (2, "Q"): (22, 22, 1, 22, 0, 0),
+    (2, "H"): (16, 28, 1, 16, 0, 0),
     (3, "L"): (55, 15, 1, 55, 0, 0),
     (3, "M"): (44, 26, 1, 44, 0, 0),
+    (3, "Q"): (34, 18, 2, 17, 0, 0),
+    (3, "H"): (26, 22, 2, 13, 0, 0),
     (4, "L"): (80, 20, 1, 80, 0, 0),
     (4, "M"): (64, 18, 2, 32, 0, 0),
+    (4, "Q"): (48, 26, 2, 24, 0, 0),
+    (4, "H"): (36, 16, 4, 9, 0, 0),
     (5, "L"): (108, 26, 1, 108, 0, 0),
     (5, "M"): (86, 24, 2, 43, 0, 0),
+    (5, "Q"): (62, 18, 2, 15, 2, 16),
+    (5, "H"): (46, 22, 2, 11, 2, 12),
     (6, "L"): (136, 18, 2, 68, 0, 0),
     (6, "M"): (108, 16, 4, 27, 0, 0),
+    (6, "Q"): (76, 24, 4, 19, 0, 0),
+    (6, "H"): (60, 28, 4, 15, 0, 0),
     (7, "L"): (156, 20, 2, 78, 0, 0),
     (7, "M"): (124, 18, 4, 31, 0, 0),
+    (7, "Q"): (88, 18, 2, 14, 4, 15),
+    (7, "H"): (66, 26, 4, 13, 1, 14),
     (8, "L"): (194, 24, 2, 97, 0, 0),
     (8, "M"): (154, 22, 2, 38, 2, 39),
+    (8, "Q"): (110, 22, 4, 18, 2, 19),
+    (8, "H"): (86, 26, 4, 14, 2, 15),
     (9, "L"): (232, 30, 2, 116, 0, 0),
     (9, "M"): (182, 22, 3, 36, 2, 37),
+    (9, "Q"): (132, 20, 4, 16, 4, 17),
+    (9, "H"): (100, 24, 4, 12, 4, 13),
     (10, "L"): (274, 18, 2, 68, 2, 69),
     (10, "M"): (216, 26, 4, 43, 1, 44),
+    (10, "Q"): (154, 24, 6, 19, 2, 20),
+    (10, "H"): (122, 28, 6, 15, 2, 16),
 }
 
 _ALIGNMENT_CENTERS: dict[int, tuple[int, ...]] = {
@@ -61,6 +81,8 @@ _ALIGNMENT_CENTERS: dict[int, tuple[int, ...]] = {
 _EC_FORMAT_BITS: dict[str, int] = {
     "L": 0b01,
     "M": 0b00,
+    "Q": 0b11,
+    "H": 0b10,
 }
 
 # GF(256) 指数/对数表（本原多项式 x^8 + x^4 + x^3 + x^2 + 1 = 0x11D）
@@ -302,17 +324,20 @@ def _penalty_score(matrix: list[list[bool]]) -> int:
     return penalty
 
 
-def encode_qr_matrix(data: str, *, ec_level: str = "M") -> tuple[list[list[bool]], int]:
-    """将 UTF-8 字符串按 ISO/IEC 18004 Byte mode 编码为 QR 布尔矩阵与版本号（Version 1–10）。"""
+def encode_qr_matrix(data: str, ec_level: str = "M", *, min_version: int = 1) -> tuple[list[list[bool]], int]:
+    """将 UTF-8 字符串按 ISO/IEC 18004 Byte mode 编码为 QR 布尔矩阵与版本号（Version 1–10，支持 L/M/Q/H）。"""
     if not isinstance(data, str) or not data:
         raise ValueError("QR 编码内容必须为非空字符串。")
     ec = str(ec_level or "M").strip().upper()
     if ec not in _EC_FORMAT_BITS:
-        raise ValueError(f"不支持的纠错等级 {ec_level!r}，仅支持 'L' 或 'M'。")
+        raise ValueError(f"不支持的纠错等级 {ec_level!r}，仅支持 'L'、'M'、'Q' 或 'H'。")
+    min_v = int(min_version)
+    if min_v < 1 or min_v > 10:
+        raise ValueError(f"min_version 必须在 1..10 范围内，当前为 {min_version!r}。")
 
     raw = data.encode("utf-8")
     version: int | None = None
-    for v in range(1, 11):
+    for v in range(min_v, 11):
         if len(raw) <= _max_byte_capacity(v, ec):
             version = v
             break
@@ -435,11 +460,36 @@ def generate_qr_svg(
     ec_level: str = "M",
     quiet_zone: int = 4,
     module_px: int = 8,
+    logo_style: str | None = None,
+    logo_brand: str = "",
+    logo_ratio: float = 0.22,
 ) -> dict[str, Any]:
-    """生成紧凑单 <path> 的矢量 QR Code SVG，并执行深色极性保护与 WCAG 对比度审计。"""
-    matrix, version = encode_qr_matrix(data, ec_level=ec_level)
+    """生成紧凑单 <path> 的矢量 QR Code SVG，支持 EC L/M/Q/H、安全中心品牌徽标嵌码、深色极性保护与 WCAG 对比度审计。"""
     ec = str(ec_level or "M").strip().upper()
+    if ec not in _EC_FORMAT_BITS:
+        raise ValueError(f"不支持的纠错等级 {ec_level!r}，仅支持 'L'、'M'、'Q' 或 'H'。")
     warnings: list[str] = []
+
+    logo_style_key: str | None = None
+    brand_kit_mod: Any = None
+    if logo_style is not None and str(logo_style).strip():
+        import brand_kit as _brand_kit
+
+        brand_kit_mod = _brand_kit
+        cand_style = str(logo_style).strip().lower()
+        if cand_style not in _brand_kit.SVG_STYLES:
+            raise ValueError(
+                f"未知品牌徽标风格 {logo_style!r}，可选：{', '.join(_brand_kit.SVG_STYLES)}"
+            )
+        logo_style_key = cand_style
+        if ec not in ("Q", "H"):
+            warnings.append(
+                f"ec_upgraded_for_logo: 嵌入中心品牌徽标 {logo_style_key!r} 时已自动将纠错等级从 {ec} 升级至 'H'（30% 容错）。"
+            )
+            ec = "H"
+
+    min_ver = 4 if logo_style_key is not None else 1
+    matrix, version = encode_qr_matrix(data, ec_level=ec, min_version=min_ver)
 
     qz = int(quiet_zone)
     if qz < 4:
@@ -480,14 +530,79 @@ def generate_qr_svg(
     total_modules = size + 2 * qz
     px_size = total_modules * px_scale
 
-    # 合并同行连续深色模块为紧凑单 <path> 指令
+    # 中心品牌徽标安全挖空区（严格对齐整数模块网格，遮挡面积占比严格 <= 0.14）
+    logo_embedded = False
+    logo_area_ratio = 0.0
+    cut_start = -1
+    cut_end = -1
+    logo_group_svg = ""
+    if logo_style_key is not None and brand_kit_mod is not None:
+        clamped_ratio = max(0.16, min(0.26, float(logo_ratio)))
+        box_mods = int(round(size * clamped_ratio))
+        if box_mods % 2 == 0:
+            box_mods += 1
+        box_mods = max(5, box_mods)
+        while (box_mods * box_mods) / (size * size) > 0.14 and box_mods > 5:
+            box_mods -= 2
+        cut_start = (size - box_mods) // 2
+        cut_end = cut_start + box_mods
+        logo_area_ratio = round((box_mods * box_mods) / (size * size), 4)
+        logo_embedded = True
+
+        accent_hex = _normalize_hex(theme["accent"])
+        accent_dark = _normalize_hex(theme["accent_scale"]["700"])
+        accent_soft = _normalize_hex(theme["accent_scale"]["100"])
+        border_hex = _normalize_hex(theme["semantic"]["border_subtle"])
+        badge_fill, on_accent = brand_kit_mod._pick_badge_colors(accent_hex, min_ratio=4.6)
+        badge_ring = accent_dark if on_accent == "#141210" else accent_soft
+        mono_fg = accent_dark
+        if float(check_wcag_contrast(mono_fg, accent_soft)["ratio"]) < 4.6:
+            _, mono_fg = brand_kit_mod._pick_badge_colors(accent_soft, min_ratio=4.6)
+        raw_mono = brand_kit_mod._extract_monogram(logo_brand or "YF")
+        mark_primitives = brand_kit_mod.render_mark_primitives(
+            logo_style_key,
+            raw_mono,
+            badge_fill=badge_fill,
+            badge_ring=badge_ring,
+            on_accent=on_accent,
+            accent=accent_hex,
+            accent_dark=accent_dark,
+            accent_soft=accent_soft,
+            border=border_hex,
+            ink=fg_hex,
+            mono_fg=mono_fg,
+            mono_mode=None,
+        )
+
+        plate_inset = 0.25
+        plate_x = cut_start + qz + plate_inset
+        plate_y = cut_start + qz + plate_inset
+        plate_w = box_mods - 2.0 * plate_inset
+        plate_rx = round(plate_w * 0.18, 3)
+        stroke_w = round(max(0.18, plate_w * 0.032), 3)
+        inner_pad = plate_w * 0.09
+        mark_w = plate_w - 2.0 * inner_pad
+        scale = mark_w / 120.0
+        tx = plate_x + inner_pad
+        ty = plate_y + inner_pad
+        logo_group_svg = (
+            '  <g id="qr-center-logo" shape-rendering="geometricPrecision">\n'
+            f'    <rect x="{plate_x:.3f}" y="{plate_y:.3f}" width="{plate_w:.3f}" height="{plate_w:.3f}" '
+            f'rx="{plate_rx:.3f}" fill="{bg_hex}" stroke="{accent_hex}" stroke-width="{stroke_w:.3f}"/>\n'
+            f'    <g transform="translate({tx:.4f} {ty:.4f}) scale({scale:.6f})">{mark_primitives}</g>\n'
+            "  </g>\n"
+        )
+
+    # 合并同行连续深色模块为紧凑单 <path> 指令（跳过中心徽标安全挖空区）
     path_parts: list[str] = []
     for r, row in enumerate(matrix):
+        in_cut_row = logo_embedded and (cut_start <= r < cut_end)
         c = 0
         while c < size:
-            if row[c]:
+            is_dark = row[c] and not (in_cut_row and cut_start <= c < cut_end)
+            if is_dark:
                 start = c
-                while c < size and row[c]:
+                while c < size and row[c] and not (in_cut_row and cut_start <= c < cut_end):
                     c += 1
                 run = c - start
                 path_parts.append(f"M{start + qz} {r + qz}h{run}v1h-{run}z")
@@ -502,6 +617,7 @@ def generate_qr_svg(
         f"  <title>{html.escape(data)}</title>\n"
         f'  <rect width="{total_modules}" height="{total_modules}" fill="{bg_hex}"/>\n'
         f'  <path d="{path_d}" fill="{fg_hex}"/>\n'
+        f"{logo_group_svg}"
         "</svg>\n"
     )
     out_path = Path(out_svg)
@@ -520,6 +636,9 @@ def generate_qr_svg(
         "contrast_ratio": ratio,
         "inverted_warning": inverted_warning,
         "warnings": warnings,
+        "logo_embedded": logo_embedded,
+        "logo_style": logo_style_key,
+        "logo_area_ratio": logo_area_ratio,
     }
 
 
@@ -530,9 +649,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--fg", default=None, help="可选前景色 #RRGGBB")
     parser.add_argument("--bg", default=None, help="可选背景色 #RRGGBB")
     parser.add_argument("--palette", default="warm-editorial", help="OKLCH 预设色板名")
-    parser.add_argument("--ec", choices=("L", "M"), default="M", help="纠错等级（L/M，默认 M）")
+    parser.add_argument("--ec", choices=("L", "M", "Q", "H"), default="M", help="纠错等级（L/M/Q/H，默认 M）")
     parser.add_argument("--quiet-zone", type=int, default=4, help="静区模块数（默认 4）")
     parser.add_argument("--module-px", type=int, default=8, help="单模块输出像素宽度（默认 8）")
+    parser.add_argument("--logo-style", default=None, help="可选：中心嵌入品牌徽标风格（如 golden-spiral/seal-stamp）")
+    parser.add_argument("--logo-brand", default="", help="可选：中心品牌徽标首字/品牌名")
+    parser.add_argument("--logo-ratio", type=float, default=0.22, help="中心徽标底框边长占 QR 宽比例（夹紧至 0.16–0.26）")
     parser.add_argument("--json", dest="as_json", action="store_true", help="以 JSON 格式输出结果")
     args = parser.parse_args(argv)
 
@@ -545,12 +667,16 @@ def main(argv: list[str] | None = None) -> int:
         ec_level=args.ec,
         quiet_zone=args.quiet_zone,
         module_px=args.module_px,
+        logo_style=args.logo_style,
+        logo_brand=args.logo_brand,
+        logo_ratio=args.logo_ratio,
     )
     if args.as_json:
         print(json.dumps(res, ensure_ascii=False, indent=2))
     else:
+        logo_note = f" / 徽标={res['logo_style']}" if res["logo_embedded"] else ""
         print(
-            f"已生成 QR SVG：{res['output']}（V{res['version']} / EC={res['ec_level']} / 对比度 {res['contrast_ratio']:.2f}:1）"
+            f"已生成 QR SVG：{res['output']}（V{res['version']} / EC={res['ec_level']}{logo_note} / 对比度 {res['contrast_ratio']:.2f}:1）"
         )
     return 0
 

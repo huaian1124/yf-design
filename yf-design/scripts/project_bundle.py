@@ -1437,6 +1437,7 @@ def preflight_bundle(
     expected_accent: str | None = None,
     min_image_dim: int = 120,
     write_report: bool = True,
+    baseline_dir: Path | str | None = None,
 ) -> dict[str, Any]:
     """企业级 5 维交付前门禁：Brand DNA、占位符泄漏、UI 静态+APCA Lc、PDF 完整性与位图分辨率。"""
     import os
@@ -1622,6 +1623,34 @@ def preflight_bundle(
         "low_resolution": img_low_res,
     }
 
+    checks: dict[str, Any] = {
+        "brand_dna": brand_dna,
+        "placeholder_leaks": placeholder_check,
+        "ui_apca": ui_apca_check,
+        "pdf_integrity": pdf_check,
+        "image_resolution": image_check,
+    }
+
+    # 6. 可选：目录级黄金基线视觉回归门禁（仅当显式传入 baseline_dir 时启用，不改变原 5 维门禁结构）
+    if baseline_dir is not None:
+        import visual_diff
+
+        vr_out_dir = root / "audits" / "visual_regression"
+        vr_res = visual_diff.compare_directories(
+            Path(baseline_dir),
+            root,
+            vr_out_dir,
+            palette_name=palette_name,
+        )
+        checks["visual_regression"] = vr_res
+        vr_sum = vr_res.get("summary") or {}
+        vr_failed = int(vr_sum.get("failed", 0))
+        vr_missing = int(vr_sum.get("missing", 0))
+        if vr_failed > 0 or vr_missing > 0:
+            blocking_errors.append(
+                f"[visual_regression] 目录级视觉回归门禁未通过：FAIL={vr_failed}，MISSING={vr_missing}（报告：{vr_res.get('report_html', '')}）"
+            )
+
     ok = len(blocking_errors) == 0
     score = max(0, min(100, 100 - len(blocking_errors) * 20 - len(warnings) * 5))
     report_path: str | None = None
@@ -1632,13 +1661,7 @@ def preflight_bundle(
         "out_dir": str(root),
         "blocking_errors": blocking_errors,
         "warnings": warnings,
-        "checks": {
-            "brand_dna": brand_dna,
-            "placeholder_leaks": placeholder_check,
-            "ui_apca": ui_apca_check,
-            "pdf_integrity": pdf_check,
-            "image_resolution": image_check,
-        },
+        "checks": checks,
         "report_path": None,
     }
     if write_report:
@@ -2421,6 +2444,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_pre = sub.add_parser("preflight", help="执行企业级 5 维交付前门禁审计（Brand DNA / 占位符 / UI+APCA / PDF / 分辨率）")
     p_pre.add_argument("out_dir", type=Path, help="待审计的交付输出目录")
     p_pre.add_argument("--palette", default="warm-editorial", help="共享 OKLCH 色板名（默认 warm-editorial）")
+    p_pre.add_argument("--baseline-dir", type=Path, default=None, help="可选：黄金基线图像目录，启用目录级视觉回归门禁")
     p_pre.add_argument("--strict", action="store_true", help="严格模式：存在阻断项（ok=False）时返回退出码 1")
     p_pre.add_argument("--json", dest="as_json", action="store_true", help="以 JSON 格式输出结构化结果")
 
@@ -2496,6 +2520,7 @@ def main(argv: list[str] | None = None) -> int:
             args.out_dir,
             palette_name=args.palette,
             write_report=True,
+            baseline_dir=args.baseline_dir,
         )
         if args.as_json:
             print(json.dumps(result, ensure_ascii=False, indent=2))

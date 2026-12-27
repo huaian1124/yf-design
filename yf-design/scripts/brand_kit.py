@@ -842,9 +842,12 @@ def main(argv: list[str] | None = None) -> int:
     p_qr.add_argument("--fg", default=None, help="可选前景色 #RRGGBB")
     p_qr.add_argument("--bg", default=None, help="可选背景色 #RRGGBB")
     p_qr.add_argument("--palette", default="warm-editorial", help="OKLCH 预设色板名")
-    p_qr.add_argument("--ec", choices=("L", "M"), default="M", help="纠错等级（L/M，默认 M）")
+    p_qr.add_argument("--ec", choices=("L", "M", "Q", "H"), default="M", help="纠错等级（L/M/Q/H，默认 M）")
     p_qr.add_argument("--quiet-zone", type=int, default=4, help="静区模块数（默认 4）")
     p_qr.add_argument("--module-px", type=int, default=8, help="单模块输出像素宽度（默认 8）")
+    p_qr.add_argument("--logo-style", choices=SVG_STYLES, default=None, help="可选：中心嵌入品牌徽标风格")
+    p_qr.add_argument("--logo-brand", default="", help="可选：中心品牌徽标首字/品牌名")
+    p_qr.add_argument("--logo-ratio", type=float, default=0.22, help="中心徽标底框边长占 QR 宽比例（0.16–0.26）")
 
     p_suite = sub.add_parser("suite", help="零 API 生成五变体矢量 Logo 套件（6 SVG + tokens.css + 透明 PNG/OG 卡片）")
     p_suite.add_argument("--brand", required=True, help="品牌名称（支持中英文）")
@@ -932,6 +935,9 @@ def main(argv: list[str] | None = None) -> int:
             ec_level=args.ec,
             quiet_zone=args.quiet_zone,
             module_px=args.module_px,
+            logo_style=args.logo_style,
+            logo_brand=args.logo_brand,
+            logo_ratio=args.logo_ratio,
         )
         print(json.dumps(res, ensure_ascii=False, indent=2))
     elif args.cmd == "suite":

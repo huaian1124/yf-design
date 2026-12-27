@@ -9,14 +9,27 @@
 from __future__ import annotations
 
 import argparse
+from datetime import datetime
+import html
 import json
+import os
 from pathlib import Path
+import re
+import shutil
 import sys
 from typing import Any
+from urllib.parse import quote
 
 import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+_RASTER_EXTS: frozenset[str] = frozenset({".png", ".jpg", ".jpeg", ".webp"})
+_SKIP_DIR_NAMES: frozenset[str] = frozenset({"_tmp", "__pycache__", "_visual_diffs"})
 
 # 差异热力图高对比语义色（品红硬差异 / 琥珀抗锯齿 / 浅灰无差异）
 _DIFF_MAGENTA_RGB = np.array([232.0, 28.0, 107.0], dtype=np.float32)  # #E81C6B
@@ -458,10 +471,887 @@ def compare_images(
     }
 
 
+def _scan_raster_tree(root: Path, *, exclude_dir: Path | None = None) -> dict[str, Path]:
+    """递归扫描目录内全部位图文件（忽略隐藏目录、_tmp 与输出目录本身），返回 POSIX 相对路径映射。"""
+    root_res = root.resolve()
+    excl_res = exclude_dir.resolve() if exclude_dir is not None else None
+    found: dict[str, Path] = {}
+    if not root_res.is_dir():
+        return found
+
+    for dirpath, dirnames, filenames in os.walk(root_res):
+        cur = Path(dirpath).resolve()
+        kept_dirs: list[str] = []
+        for d in sorted(dirnames):
+            if d.startswith(".") or d in _SKIP_DIR_NAMES:
+                continue
+            cand = (cur / d).resolve()
+            if excl_res is not None and (cand == excl_res or excl_res in cand.parents):
+                continue
+            kept_dirs.append(d)
+        dirnames[:] = kept_dirs
+
+        for fname in sorted(filenames):
+            if fname.startswith("."):
+                continue
+            fpath = cur / fname
+            if fpath.suffix.lower() not in _RASTER_EXTS:
+                continue
+            rel = fpath.relative_to(root_res).as_posix()
+            found[rel] = fpath
+    return found
+
+
+def _safe_item_slug(idx: int, rel_path: str) -> str:
+    stem = re.sub(r"[^A-Za-z0-9._-]+", "_", rel_path).strip("._-")
+    if not stem:
+        stem = "image"
+    return f"{idx:03d}_{stem[:48]}"
+
+
+def _css_var_lines(mapping: dict[str, str], indent: str = "  ") -> str:
+    return "\n".join(f"{indent}{k}: {v};" for k, v in mapping.items())
+
+
+def _render_regression_report_html(
+    *,
+    title: str,
+    baseline_dir: Path,
+    current_dir: Path,
+    summary: dict[str, Any],
+    items: list[dict[str, Any]],
+    palette_name: str,
+    delta_e_threshold: float,
+    max_diff_ratio: float,
+) -> str:
+    """生成零 CDN、浅/深双模式、全无障碍且通过 ui_audit 零误差门禁的交互式视觉回归测试套件看板。"""
+    import palette as palette_mod
+
+    theme = palette_mod.resolve_theme(palette_name=palette_name) or palette_mod.build_poster_palette()
+    tokens = palette_mod.build_semantic_tokens(theme["accent"])
+    light_vars = dict(palette_mod.build_mode_vars(tokens["light"], is_dark=False))
+    dark_vars = dict(palette_mod.build_mode_vars(tokens["dark"], is_dark=True))
+
+    # AAA (>=7:1) 且红绿色盲可分（protanopia/deuteranopia ΔE >= 8.0）的语义状态色，零 Tailwind 脏色
+    light_vars.update({
+        "--pass-bg": "#E3F3F7",
+        "--pass-fg": "#0A4A63",
+        "--fail-bg": "#FCEAE7",
+        "--fail-fg": "#8C1D18",
+        "--added-bg": "#EAEBF9",
+        "--added-fg": "#262A78",
+        "--missing-bg": "#FBF1DF",
+        "--missing-fg": "#6E3B07",
+    })
+    dark_vars.update({
+        "--pass-bg": "#0D2C36",
+        "--pass-fg": "#A8E6F7",
+        "--fail-bg": "#3D1715",
+        "--fail-fg": "#FFC2BC",
+        "--added-bg": "#1A1E40",
+        "--added-fg": "#C5CCFF",
+        "--missing-bg": "#38250B",
+        "--missing-fg": "#FFD89E",
+    })
+
+    generated_at = datetime.now().strftime("%Y-%m-%d %H:%M")
+    esc_title = html.escape(title)
+    esc_base = html.escape(baseline_dir.name or str(baseline_dir))
+    esc_curr = html.escape(current_dir.name or str(current_dir))
+    esc_pal = html.escape(palette_name)
+
+    cards_html_parts: list[str] = []
+    for idx, it in enumerate(items):
+        status = str(it["status"])
+        status_cls = f"status-{status.lower()}"
+        rel_path = str(it["rel_path"])
+        esc_rel = html.escape(rel_path)
+        esc_rel_attr = html.escape(rel_path, quote=True)
+
+        if status in ("PASS", "FAIL"):
+            ssim_str = f"{float(it['ssim']):.4f}"
+            de_p95_str = f"{float(it['delta_e_p95']):.2f}"
+            pct_str = _format_diff_pct_label(int(it["diff_pixels"]), float(it["diff_pct"]))
+            metrics_html = (
+                '<div class="metric-row" aria-label="回归量化指标">'
+                f'<span class="metric-pill">SSIM {ssim_str}</span>'
+                f'<span class="metric-pill">ΔE P95 {de_p95_str}</span>'
+                f'<span class="metric-pill">差异占比 {html.escape(pct_str)}</span>'
+                "</div>"
+            )
+            b_src = html.escape(quote(str(it["baseline_asset"]), safe="/:@!$&'()*+,;=-._~"), quote=True)
+            c_src = html.escape(quote(str(it["current_asset"]), safe="/:@!$&'()*+,;=-._~"), quote=True)
+            h_src = html.escape(quote(str(it["heatmap_rel"]), safe="/:@!$&'()*+,;=-._~"), quote=True)
+            default_view = "diff" if status == "FAIL" else "side"
+            sel_side = "true" if default_view == "side" else "false"
+            sel_diff = "true" if default_view == "diff" else "false"
+            sel_slider = "true" if default_view == "slider" else "false"
+            hid_side = "" if default_view == "side" else " hidden"
+            hid_diff = "" if default_view == "diff" else " hidden"
+            hid_slider = "" if default_view == "slider" else " hidden"
+            slider_id = f"vr-slider-{idx}"
+            views_html = (
+                f'<div class="view-tabs" role="tablist" aria-label="视图切换：{esc_rel_attr}">'
+                f'<button type="button" class="view-tab" role="tab" data-view="side" aria-selected="{sel_side}">并排对照</button>'
+                f'<button type="button" class="view-tab" role="tab" data-view="diff" aria-selected="{sel_diff}">差异热力图</button>'
+                f'<button type="button" class="view-tab" role="tab" data-view="slider" aria-selected="{sel_slider}">滑块对比</button>'
+                "</div>"
+                f'<div class="view-panel" data-panel="side"{hid_side}>'
+                '  <div class="sbs-grid">'
+                f'    <figure class="img-box"><figcaption>基线图像 (Baseline)</figcaption><img src="{b_src}" alt="基线图像：{esc_rel_attr}" loading="lazy"></figure>'
+                f'    <figure class="img-box"><figcaption>当前图像 (Current)</figcaption><img src="{c_src}" alt="当前图像：{esc_rel_attr}" loading="lazy"></figure>'
+                "  </div>"
+                "</div>"
+                f'<div class="view-panel" data-panel="diff"{hid_diff}>'
+                f'  <figure class="img-box"><figcaption>感知差异热力图 (CIE Lab ΔE)</figcaption><img src="{h_src}" alt="差异热力图：{esc_rel_attr}" loading="lazy"></figure>'
+                "</div>"
+                f'<div class="view-panel" data-panel="slider"{hid_slider}>'
+                '  <div class="slider-stage" style="--pos: 50%;">'
+                f'    <img class="slider-base" src="{b_src}" alt="滑块基线图像：{esc_rel_attr}" loading="lazy">'
+                f'    <img class="slider-over" src="{c_src}" alt="滑块当前图像：{esc_rel_attr}" loading="lazy">'
+                '    <div class="slider-divider" aria-hidden="true"></div>'
+                "  </div>"
+                '  <div class="slider-ctrl">'
+                f'    <label for="{slider_id}">拖动滑块对比基线与当前</label>'
+                f'    <input id="{slider_id}" class="slider-input" type="range" min="0" max="100" value="50" aria-label="拖动对比基线与当前图像：{esc_rel_attr}">'
+                "  </div>"
+                "</div>"
+            )
+        elif status == "ADDED":
+            metrics_html = (
+                '<div class="metric-row" aria-label="状态说明">'
+                '<span class="metric-pill">SSIM —</span>'
+                '<span class="metric-pill">ΔE P95 —</span>'
+                '<span class="metric-pill">仅当前目录新增</span>'
+                "</div>"
+            )
+            c_src = html.escape(quote(str(it["current_asset"]), safe="/:@!$&'()*+,;=-._~"), quote=True)
+            views_html = (
+                '<div class="single-preview">'
+                f'  <figure class="img-box"><figcaption>新增图像（基线目录尚无此文件）</figcaption><img src="{c_src}" alt="新增当前图像：{esc_rel_attr}" loading="lazy"></figure>'
+                "</div>"
+            )
+        else:
+            metrics_html = (
+                '<div class="metric-row" aria-label="状态说明">'
+                '<span class="metric-pill">SSIM —</span>'
+                '<span class="metric-pill">ΔE P95 —</span>'
+                '<span class="metric-pill">当前目录缺失（阻断）</span>'
+                "</div>"
+            )
+            b_src = html.escape(quote(str(it["baseline_asset"]), safe="/:@!$&'()*+,;=-._~"), quote=True)
+            views_html = (
+                '<div class="single-preview">'
+                f'  <figure class="img-box"><figcaption>缺失图像（仅基线目录存在）</figcaption><img src="{b_src}" alt="缺失基线图像：{esc_rel_attr}" loading="lazy"></figure>'
+                "</div>"
+            )
+
+        cards_html_parts.append(
+            f'<article class="vr-card" data-status="{status}">'
+            '  <div class="card-head">'
+            f'    <h3 class="card-path" title="{esc_rel_attr}">{esc_rel}</h3>'
+            f'    <span class="status-badge {status_cls}">{status}</span>'
+            "  </div>"
+            f"  {metrics_html}"
+            f"  {views_html}"
+            "</article>"
+        )
+
+    cards_block = "\n".join(cards_html_parts) if cards_html_parts else '<p class="empty-note">当前对比目录未发现位图文件。</p>'
+    overall_badge = "PASS" if summary["failed"] == 0 and summary["missing"] == 0 else "FAIL"
+    overall_cls = "status-pass" if overall_badge == "PASS" else "status-fail"
+
+    return f"""<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{esc_title}</title>
+<style>
+:root {{
+  color-scheme: light dark;
+{_css_var_lines(light_vars)}
+  --font-sans: 'Noto Sans SC', 'Source Han Sans SC', 'Segoe UI', 'Microsoft YaHei', sans-serif;
+  --font-mono: 'Consolas', 'Cascadia Mono', ui-monospace, monospace;
+}}
+@media (prefers-color-scheme: dark) {{
+  :root:not([data-theme="light"]) {{
+{_css_var_lines(dark_vars, "    ")}
+  }}
+}}
+:root[data-theme="dark"] {{
+  color-scheme: dark;
+{_css_var_lines(dark_vars)}
+}}
+:root[data-theme="light"] {{
+  color-scheme: light;
+{_css_var_lines(light_vars)}
+}}
+*, *::before, *::after {{
+  box-sizing: border-box;
+}}
+html {{
+  background-color: var(--bg);
+  color: var(--fg);
+  font-family: var(--font-sans);
+  font-size: 16px;
+  line-height: 1.55;
+}}
+body {{
+  margin: 0;
+  background-color: var(--bg);
+  color: var(--fg);
+  font-size: 1rem;
+  line-height: 1.55;
+  overflow-x: clip;
+}}
+.shell {{
+  width: 100%;
+  max-width: 1280px;
+  margin: 0 auto;
+  padding: 24px clamp(12px, 3vw, 32px) 56px;
+}}
+.topbar {{
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 16px;
+  padding-bottom: 20px;
+  border-bottom: 1px solid var(--border);
+}}
+.brand-block {{
+  min-width: 0;
+  flex: 1 1 240px;
+}}
+.eyebrow {{
+  margin: 0 0 6px;
+  font-size: 0.875rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--accent);
+}}
+h1 {{
+  margin: 0 0 8px;
+  font-size: clamp(1.5rem, 3vw, 2.125rem);
+  line-height: 1.2;
+  color: var(--fg);
+  overflow-wrap: anywhere;
+}}
+.subtitle {{
+  margin: 0;
+  font-size: 0.9375rem;
+  color: var(--fg-sec);
+  overflow-wrap: anywhere;
+}}
+.controls {{
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}}
+.ctrl-btn, .filter-btn, .view-tab {{
+  appearance: none;
+  border: 1px solid var(--border-strong);
+  background-color: var(--surface);
+  color: var(--fg);
+  font-family: inherit;
+  font-size: 0.875rem;
+  font-weight: 600;
+  line-height: 1.3;
+  padding: 8px 14px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}}
+.ctrl-btn:hover, .filter-btn:hover, .view-tab:hover {{
+  background-color: var(--surface-alt);
+}}
+.ctrl-btn:focus-visible, .filter-btn:focus-visible, .view-tab:focus-visible, .slider-input:focus-visible {{
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}}
+.filter-btn[aria-pressed="true"], .view-tab[aria-selected="true"] {{
+  background-color: var(--fg);
+  border-color: var(--fg);
+  color: var(--bg);
+}}
+.kpi-strip {{
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 12px;
+  margin: 20px 0;
+}}
+.kpi-card {{
+  background-color: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}}
+.kpi-label {{
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--fg-sec);
+}}
+.kpi-value {{
+  font-size: 1.5rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--fg);
+  line-height: 1.2;
+}}
+.kpi-sub {{
+  font-size: 0.8125rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--fg-sec);
+}}
+.filter-bar {{
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 16px 0 24px;
+}}
+.section-head {{
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 0 0 16px;
+}}
+h2 {{
+  margin: 0;
+  font-size: 1.25rem;
+  line-height: 1.3;
+  color: var(--fg);
+}}
+.vr-grid {{
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 18px;
+}}
+.vr-card {{
+  background-color: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}}
+.vr-card[hidden], .view-panel[hidden] {{
+  display: none;
+}}
+.card-head {{
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}}
+.card-path {{
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 700;
+  font-family: var(--font-mono);
+  color: var(--fg);
+  overflow-wrap: anywhere;
+  min-width: 0;
+  flex: 1 1 200px;
+}}
+.status-badge {{
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 12px;
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  line-height: 1.2;
+  white-space: nowrap;
+  border: 1px solid currentColor;
+}}
+.status-pass {{
+  background-color: var(--pass-bg);
+  color: var(--pass-fg);
+}}
+.status-fail {{
+  background-color: var(--fail-bg);
+  color: var(--fail-fg);
+}}
+.status-added {{
+  background-color: var(--added-bg);
+  color: var(--added-fg);
+}}
+.status-missing {{
+  background-color: var(--missing-bg);
+  color: var(--missing-fg);
+}}
+.metric-row {{
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}}
+.metric-pill {{
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background-color: var(--surface-alt);
+  border: 1px solid var(--border-strong);
+  color: var(--fg);
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}}
+.view-tabs {{
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}}
+.sbs-grid {{
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}}
+.img-box {{
+  margin: 0;
+  background-color: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}}
+.img-box figcaption {{
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--fg-sec);
+}}
+.img-box img {{
+  display: block;
+  width: auto;
+  max-width: 100%;
+  max-height: 440px;
+  height: auto;
+  object-fit: contain;
+  margin: 0 auto;
+  border-radius: 6px;
+}}
+.slider-stage {{
+  position: relative;
+  width: 100%;
+  max-width: 100%;
+  overflow: hidden;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background-color: var(--surface-alt);
+}}
+.slider-base {{
+  display: block;
+  width: 100%;
+  max-height: 440px;
+  height: auto;
+  object-fit: contain;
+}}
+.slider-over {{
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  clip-path: inset(0 calc(100% - var(--pos, 50%)) 0 0);
+}}
+.slider-divider {{
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: var(--pos, 50%);
+  width: 2px;
+  background-color: var(--accent);
+  pointer-events: none;
+}}
+.slider-ctrl {{
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: 8px;
+}}
+.slider-ctrl label {{
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--fg-sec);
+}}
+.slider-input {{
+  flex: 1 1 160px;
+  min-width: 0;
+}}
+.empty-note {{
+  padding: 28px 16px;
+  text-align: center;
+  border: 1px dashed var(--border-strong);
+  border-radius: 12px;
+  color: var(--fg-sec);
+}}
+.report-footer {{
+  margin-top: 32px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+  font-size: 0.875rem;
+  color: var(--fg-sec);
+  overflow-wrap: anywhere;
+}}
+@media (max-width: 760px) {{
+  .kpi-strip {{
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }}
+}}
+@media (max-width: 640px) {{
+  .shell {{
+    padding: 14px 12px 32px;
+  }}
+  .sbs-grid {{
+    grid-template-columns: 1fr;
+  }}
+}}
+@media (prefers-reduced-motion: reduce) {{
+  *, *::before, *::after {{
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }}
+}}
+</style>
+</head>
+<body>
+<div class="shell">
+  <header class="topbar">
+    <div class="brand-block">
+      <p class="eyebrow">YF-DESIGN VISUAL REGRESSION SUITE</p>
+      <h1>{esc_title}</h1>
+      <p class="subtitle">基线：{esc_base} · 当前：{esc_curr} · 色板：{esc_pal} · 阈值 ΔE&gt;{delta_e_threshold:g} / 最大差异 {max_diff_ratio * 100:.2f}% · {generated_at}</p>
+    </div>
+    <div class="controls" role="group" aria-label="主题与状态控制">
+      <span class="status-badge {overall_cls}">套件结果 {overall_badge}</span>
+      <button type="button" class="ctrl-btn" id="btn-theme" aria-pressed="false">切换浅/深模式</button>
+    </div>
+  </header>
+
+  <section class="kpi-strip" aria-label="回归汇总指标">
+    <div class="kpi-card">
+      <span class="kpi-label">总计图像</span>
+      <span class="kpi-value">{summary["total"]}</span>
+      <span class="kpi-sub">平均 SSIM {summary["avg_ssim"]:.4f}</span>
+    </div>
+    <div class="kpi-card">
+      <span class="kpi-label">通过 PASS</span>
+      <span class="kpi-value">{summary["passed"]}</span>
+      <span class="kpi-sub">通过率 {summary["pass_rate"]:.1f}%</span>
+    </div>
+    <div class="kpi-card">
+      <span class="kpi-label">失败 FAIL</span>
+      <span class="kpi-value">{summary["failed"]}</span>
+      <span class="kpi-sub">超阈值像素回归</span>
+    </div>
+    <div class="kpi-card">
+      <span class="kpi-label">新增 ADDED</span>
+      <span class="kpi-value">{summary["added"]}</span>
+      <span class="kpi-sub">仅当前目录存在</span>
+    </div>
+    <div class="kpi-card">
+      <span class="kpi-label">缺失 MISSING</span>
+      <span class="kpi-value">{summary["missing"]}</span>
+      <span class="kpi-sub">阻断项</span>
+    </div>
+  </section>
+
+  <nav class="filter-bar" aria-label="回归状态筛选">
+    <button type="button" class="filter-btn" data-filter="all" aria-pressed="true">全部 ({summary["total"]})</button>
+    <button type="button" class="filter-btn" data-filter="FAIL" aria-pressed="false">仅失败 FAIL ({summary["failed"]})</button>
+    <button type="button" class="filter-btn" data-filter="PASS" aria-pressed="false">通过 PASS ({summary["passed"]})</button>
+    <button type="button" class="filter-btn" data-filter="ADDED" aria-pressed="false">新增 ADDED ({summary["added"]})</button>
+    <button type="button" class="filter-btn" data-filter="MISSING" aria-pressed="false">缺失 MISSING ({summary["missing"]})</button>
+  </nav>
+
+  <main id="regression-main">
+    <div class="section-head">
+      <h2>逐项视觉回归明细</h2>
+    </div>
+    <div class="vr-grid" id="vr-grid">
+      {cards_block}
+    </div>
+  </main>
+
+  <footer class="report-footer">
+    由 yf-design visual_diff 目录级回归套件生成 · 全离线零外部依赖 · 平均 SSIM {summary["avg_ssim"]:.4f}
+  </footer>
+</div>
+<script>
+(function () {{
+  const root = document.documentElement;
+  const themeBtn = document.getElementById("btn-theme");
+  if (themeBtn) {{
+    themeBtn.addEventListener("click", function () {{
+      const prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+      const cur = root.dataset.theme || (prefersDark ? "dark" : "light");
+      const nxt = cur === "dark" ? "light" : "dark";
+      root.dataset.theme = nxt;
+      themeBtn.setAttribute("aria-pressed", String(nxt === "dark"));
+    }});
+  }}
+
+  const filterBtns = Array.from(document.querySelectorAll(".filter-btn"));
+  const cards = Array.from(document.querySelectorAll(".vr-card"));
+  filterBtns.forEach(function (btn) {{
+    btn.addEventListener("click", function () {{
+      const target = btn.getAttribute("data-filter") || "all";
+      filterBtns.forEach(function (b) {{
+        b.setAttribute("aria-pressed", String(b === btn));
+      }});
+      cards.forEach(function (card) {{
+        const st = card.getAttribute("data-status") || "";
+        card.hidden = target !== "all" && st !== target;
+      }});
+    }});
+  }});
+
+  cards.forEach(function (card) {{
+    const tabs = Array.from(card.querySelectorAll(".view-tab"));
+    const panels = Array.from(card.querySelectorAll(".view-panel"));
+    tabs.forEach(function (tab) {{
+      tab.addEventListener("click", function () {{
+        const v = tab.getAttribute("data-view");
+        tabs.forEach(function (t) {{
+          t.setAttribute("aria-selected", String(t === tab));
+        }});
+        panels.forEach(function (p) {{
+          p.hidden = p.getAttribute("data-panel") !== v;
+        }});
+      }});
+    }});
+    const slider = card.querySelector(".slider-input");
+    const stage = card.querySelector(".slider-stage");
+    if (slider && stage) {{
+      slider.addEventListener("input", function () {{
+        stage.style.setProperty("--pos", slider.value + "%");
+      }});
+    }}
+  }});
+}})();
+</script>
+</body>
+</html>
+"""
+
+
+def compare_directories(
+    baseline_dir: Path | str,
+    current_dir: Path | str,
+    out_dir: Path | str,
+    *,
+    delta_e_threshold: float = 2.3,
+    max_diff_ratio: float = 0.01,
+    ignore_antialiasing: bool = True,
+    resize_mode: str = "pad",
+    update_baseline: bool = False,
+    palette_name: str = "warm-editorial",
+    title: str = "视觉回归测试套件报告",
+) -> dict[str, Any]:
+    """目录级黄金基线视觉回归测试套件：递归配对、分类 PASS/FAIL/ADDED/MISSING、生成热力图与双模式离线看板。"""
+    base_root = Path(baseline_dir).resolve()
+    curr_root = Path(current_dir).resolve()
+    out_root = Path(out_dir).resolve()
+    if not base_root.is_dir():
+        raise FileNotFoundError(f"基线目录不存在：{base_root}")
+    if not curr_root.is_dir():
+        raise FileNotFoundError(f"当前目录不存在：{curr_root}")
+
+    heatmaps_dir = out_root / "heatmaps"
+    assets_dir = out_root / "assets"
+    heatmaps_dir.mkdir(parents=True, exist_ok=True)
+    assets_dir.mkdir(parents=True, exist_ok=True)
+
+    base_map = _scan_raster_tree(base_root, exclude_dir=out_root)
+    curr_map = _scan_raster_tree(curr_root, exclude_dir=out_root)
+    all_keys = sorted(set(base_map.keys()) | set(curr_map.keys()))
+
+    items: list[dict[str, Any]] = []
+    updated_files: list[str] = []
+
+    for idx, rel in enumerate(all_keys):
+        slug = _safe_item_slug(idx, rel)
+        b_path = base_map.get(rel)
+        c_path = curr_map.get(rel)
+
+        baseline_asset: str | None = None
+        current_asset: str | None = None
+        if b_path is not None:
+            b_dst = assets_dir / f"{slug}_baseline{b_path.suffix.lower()}"
+            shutil.copy2(b_path, b_dst)
+            baseline_asset = f"assets/{b_dst.name}"
+        if c_path is not None:
+            c_dst = assets_dir / f"{slug}_current{c_path.suffix.lower()}"
+            shutil.copy2(c_path, c_dst)
+            current_asset = f"assets/{c_dst.name}"
+
+        if b_path is not None and c_path is not None:
+            hm_path = heatmaps_dir / f"{slug}_diff.png"
+            cmp_res = compare_images(
+                b_path,
+                c_path,
+                out_heatmap=hm_path,
+                delta_e_threshold=delta_e_threshold,
+                max_diff_ratio=max_diff_ratio,
+                ignore_antialiasing=ignore_antialiasing,
+                resize_mode=resize_mode,
+            )
+            status = "PASS" if cmp_res["ok"] else "FAIL"
+            entry: dict[str, Any] = {
+                "rel_path": rel,
+                "status": status,
+                "ok": bool(cmp_res["ok"]),
+                "baseline_path": str(b_path),
+                "current_path": str(c_path),
+                "baseline_asset": baseline_asset,
+                "current_asset": current_asset,
+                "heatmap_path": cmp_res["heatmap_path"],
+                "heatmap_rel": f"heatmaps/{hm_path.name}",
+                "ssim": cmp_res["ssim"],
+                "delta_e_mean": cmp_res["delta_e_mean"],
+                "delta_e_p95": cmp_res["delta_e_p95"],
+                "delta_e_max": cmp_res["delta_e_max"],
+                "diff_pixels": cmp_res["diff_pixels"],
+                "aa_pixels": cmp_res["aa_pixels"],
+                "total_pixels": cmp_res["total_pixels"],
+                "diff_ratio": cmp_res["diff_ratio"],
+                "diff_pct": cmp_res["diff_pct"],
+                "size_mismatch": cmp_res["size_mismatch"],
+            }
+            items.append(entry)
+            if update_baseline and status == "FAIL":
+                shutil.copy2(c_path, b_path)
+                updated_files.append(rel)
+        elif c_path is not None:
+            items.append({
+                "rel_path": rel,
+                "status": "ADDED",
+                "ok": True,
+                "baseline_path": None,
+                "current_path": str(c_path),
+                "baseline_asset": None,
+                "current_asset": current_asset,
+                "heatmap_path": None,
+                "heatmap_rel": None,
+                "ssim": None,
+                "delta_e_mean": None,
+                "delta_e_p95": None,
+                "delta_e_max": None,
+                "diff_pixels": 0,
+                "aa_pixels": 0,
+                "total_pixels": 0,
+                "diff_ratio": 0.0,
+                "diff_pct": 0.0,
+                "size_mismatch": False,
+            })
+            if update_baseline:
+                dest = base_root / Path(rel)
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(c_path, dest)
+                updated_files.append(rel)
+        else:
+            items.append({
+                "rel_path": rel,
+                "status": "MISSING",
+                "ok": False,
+                "baseline_path": str(b_path),
+                "current_path": None,
+                "baseline_asset": baseline_asset,
+                "current_asset": None,
+                "heatmap_path": None,
+                "heatmap_rel": None,
+                "ssim": None,
+                "delta_e_mean": None,
+                "delta_e_p95": None,
+                "delta_e_max": None,
+                "diff_pixels": 0,
+                "aa_pixels": 0,
+                "total_pixels": 0,
+                "diff_ratio": 0.0,
+                "diff_pct": 0.0,
+                "size_mismatch": False,
+            })
+
+    # 强制按严重度降序排列：FAIL -> MISSING -> ADDED -> PASS（同类按差异占比降序/路径升序），确保阻断项置顶首屏
+    _status_rank = {"FAIL": 0, "MISSING": 1, "ADDED": 2, "PASS": 3}
+    items.sort(
+        key=lambda it: (
+            _status_rank.get(str(it.get("status", "PASS")), 9),
+            -float(it.get("diff_ratio") or 0.0),
+            str(it.get("rel_path", "")),
+        )
+    )
+
+    total = len(items)
+    passed = sum(1 for it in items if it["status"] == "PASS")
+    failed = sum(1 for it in items if it["status"] == "FAIL")
+    added = sum(1 for it in items if it["status"] == "ADDED")
+    missing = sum(1 for it in items if it["status"] == "MISSING")
+    compared_ssims = [float(it["ssim"]) for it in items if it.get("ssim") is not None]
+    avg_ssim = round(sum(compared_ssims) / len(compared_ssims), 4) if compared_ssims else 1.0
+    pass_rate = round((passed / total) * 100.0, 2) if total > 0 else 100.0
+    ok = failed == 0 and missing == 0
+
+    summary: dict[str, Any] = {
+        "total": total,
+        "passed": passed,
+        "failed": failed,
+        "added": added,
+        "missing": missing,
+        "pass_rate": pass_rate,
+        "avg_ssim": avg_ssim,
+    }
+
+    report_json_path = out_root / "visual_regression_report.json"
+    report_html_path = out_root / "visual_regression_report.html"
+
+    html_doc = _render_regression_report_html(
+        title=title,
+        baseline_dir=base_root,
+        current_dir=curr_root,
+        summary=summary,
+        items=items,
+        palette_name=palette_name,
+        delta_e_threshold=float(delta_e_threshold),
+        max_diff_ratio=float(max_diff_ratio),
+    )
+    report_html_path.write_text(html_doc, encoding="utf-8")
+
+    payload: dict[str, Any] = {
+        "ok": ok,
+        "summary": summary,
+        "items": items,
+        "updated_files": updated_files,
+        "report_json": str(report_json_path),
+        "report_html": str(report_html_path),
+    }
+    report_json_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return payload
+
+
 def main(argv: list[str] | None = None) -> int:
     """visual_diff 命令行入口。"""
     parser = argparse.ArgumentParser(
-        description="yf-design 感知视觉回归比对引擎（CIE Lab ΔE76 + 抗锯齿滤波 + 窗口 SSIM + 差异热力图）"
+        description="yf-design 感知视觉回归比对引擎（CIE Lab ΔE76 + 抗锯齿滤波 + 窗口 SSIM + 差异热力图 + 目录级套件）"
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -475,6 +1365,20 @@ def main(argv: list[str] | None = None) -> int:
     p_cmp.add_argument("--resize-mode", choices=("pad", "resize"), default="pad", help="尺寸不一致时的对齐策略")
     p_cmp.add_argument("--fail-on-diff", action="store_true", help="当差异超出阈值（ok=False）时返回退出码 1")
     p_cmp.add_argument("--json", dest="as_json", action="store_true", help="输出 JSON 格式结果")
+
+    p_suite = sub.add_parser("suite", help="目录级黄金基线视觉回归测试套件（生成热力图 + JSON + 交互式双模式 HTML 看板）")
+    p_suite.add_argument("baseline_dir", type=Path, help="黄金基线图像目录")
+    p_suite.add_argument("current_dir", type=Path, help="当前交付图像目录")
+    p_suite.add_argument("--out-dir", type=Path, required=True, help="回归报告输出目录")
+    p_suite.add_argument("--delta-e-threshold", type=float, default=2.3, help="ΔE76 感知色差阈值（默认 2.3 JND）")
+    p_suite.add_argument("--max-diff-ratio", type=float, default=0.01, help="允许最大差异像素占比（默认 0.01 即 1%%）")
+    p_suite.add_argument("--include-aa", action="store_true", help="将抗锯齿边缘像素计入硬差异（默认自动忽略）")
+    p_suite.add_argument("--resize-mode", choices=("pad", "resize"), default="pad", help="尺寸不一致时的对齐策略")
+    p_suite.add_argument("--update-baseline", action="store_true", help="将 FAIL 与 ADDED 图像写回基线目录（不删除 MISSING）")
+    p_suite.add_argument("--palette", default="warm-editorial", help="报告看板 OKLCH 预设色板名")
+    p_suite.add_argument("--title", default="视觉回归测试套件报告", help="HTML 报告主标题")
+    p_suite.add_argument("--fail-on-diff", action="store_true", help="存在 FAIL 或 MISSING（ok=False）时返回退出码 1")
+    p_suite.add_argument("--json", dest="as_json", action="store_true", help="输出 JSON 格式结果")
 
     args = parser.parse_args(argv)
 
@@ -503,6 +1407,34 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"  尺寸不一致（{args.resize_mode} 对齐）：{res['before_size']} vs {res['after_size']}")
             if res["heatmap_path"]:
                 print(f"  差异热力图：{res['heatmap_path']}")
+        if args.fail_on_diff and not res["ok"]:
+            return 1
+        return 0
+
+    if args.command == "suite":
+        res = compare_directories(
+            args.baseline_dir,
+            args.current_dir,
+            args.out_dir,
+            delta_e_threshold=args.delta_e_threshold,
+            max_diff_ratio=args.max_diff_ratio,
+            ignore_antialiasing=not args.include_aa,
+            resize_mode=args.resize_mode,
+            update_baseline=args.update_baseline,
+            palette_name=args.palette,
+            title=args.title,
+        )
+        if args.as_json:
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+        else:
+            s = res["summary"]
+            status_zh = "PASS" if res["ok"] else "FAIL"
+            print(
+                f"[visual_diff suite] {status_zh} | 总计={s['total']} | "
+                f"PASS={s['passed']} | FAIL={s['failed']} | ADDED={s['added']} | MISSING={s['missing']} | "
+                f"平均SSIM={s['avg_ssim']:.4f}"
+            )
+            print(f"  HTML 报告：{res['report_html']}")
         if args.fail_on_diff and not res["ok"]:
             return 1
         return 0
