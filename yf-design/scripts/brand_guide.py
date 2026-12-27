@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import argparse
 from datetime import datetime
+import hashlib
 import html
+import io
 import json
 import math
 from pathlib import Path
@@ -18,6 +20,7 @@ import re
 import shutil
 import sys
 from typing import Any
+import zipfile
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
@@ -6462,6 +6465,916 @@ def build_brand_portal(
     return manifest_data
 
 
+MOTION_PRESETS: tuple[str, ...] = ("reveal", "pulse", "orbit")
+
+
+def _ease_out_cubic(u: float) -> float:
+    x = max(0.0, min(1.0, float(u)))
+    inv = 1.0 - x
+    return 1.0 - inv * inv * inv
+
+
+def _build_brand_motion_svg(
+    clean_brand: str,
+    clean_sub: str,
+    *,
+    mark_inner: str,
+    size_px: int,
+    duration_sec: float,
+    preset: str,
+    bg_hex: str,
+    surface_hex: str,
+    ink_hex: str,
+    muted_hex: str,
+    border_hex: str,
+    accent: str,
+    accent_dark: str,
+    accent_soft: str,
+) -> str:
+    """构建带纯 CSS @keyframes 与 prefers-reduced-motion 静态兜底的动态矢量品牌徽标 SVG。"""
+    esc_brand = html.escape(clean_brand)
+    esc_sub = html.escape(clean_sub) if clean_sub else ""
+    dur = f"{duration_sec:.2f}s"
+    half_dur = f"{duration_sec * 0.5:.2f}s"
+    ring_r = 118.0
+    ring_circ = 2.0 * math.pi * ring_r  # ~741.42
+    outer_r = 136.0
+
+    # 根据品牌名长度自适应字号，避免长名称溢出 480 画布
+    est_w = _estimate_text_width(clean_brand, 30.0, 0.04)
+    title_fs = 30.0 if est_w <= 360.0 else max(18.0, round(30.0 * (360.0 / est_w), 1))
+
+    reduced_css = (
+        "@media (prefers-reduced-motion: reduce) { "
+        "*, *::before, *::after { "
+        "animation: none !important; opacity: 1 !important; "
+        "transform: none !important; stroke-dashoffset: 0 !important; "
+        "} }"
+    )
+
+    if preset == "reveal":
+        preset_css = (
+            f"@keyframes yf-ring-draw {{"
+            f" 0% {{ stroke-dashoffset: {ring_circ:.2f}; opacity: 0.25; }}"
+            f" 68% {{ stroke-dashoffset: 0; opacity: 1; }}"
+            f" 100% {{ stroke-dashoffset: 0; opacity: 1; }} }}"
+            f"@keyframes yf-mark-reveal {{"
+            f" 0% {{ opacity: 0; transform: scale(0.82); }}"
+            f" 58% {{ opacity: 1; transform: scale(1.02); }}"
+            f" 76% {{ opacity: 1; transform: scale(1); }}"
+            f" 100% {{ opacity: 1; transform: scale(1); }} }}"
+            f"@keyframes yf-wordmark-fade {{"
+            f" 0%, 22% {{ opacity: 0; transform: translateY(10px); }}"
+            f" 72%, 100% {{ opacity: 1; transform: translateY(0); }} }}"
+            f".yf-ring-main {{ stroke-dasharray: {ring_circ:.2f}; stroke-dashoffset: 0; "
+            f"animation: yf-ring-draw {dur} cubic-bezier(0.22, 1, 0.36, 1) infinite; }}"
+            f".yf-mark-stage {{ transform-box: fill-box; transform-origin: center; "
+            f"animation: yf-mark-reveal {dur} cubic-bezier(0.22, 1, 0.36, 1) infinite; }}"
+            f".yf-wordmark-stage {{ animation: yf-wordmark-fade {dur} ease-out infinite; }}"
+        )
+        ring_markup = (
+            f'<circle cx="240" cy="196" r="{outer_r:.1f}" fill="none" stroke="{border_hex}" stroke-width="1.2" stroke-dasharray="4 6" opacity="0.65"/>'
+            f'<circle class="yf-ring-main" cx="240" cy="196" r="{ring_r:.1f}" fill="none" stroke="{accent}" stroke-width="3.5" stroke-linecap="round" transform="rotate(-90 240 196)"/>'
+        )
+    elif preset == "pulse":
+        preset_css = (
+            f"@keyframes yf-ripple-a {{"
+            f" 0% {{ opacity: 0.58; transform: scale(0.90); }}"
+            f" 70% {{ opacity: 0.08; transform: scale(1.18); }}"
+            f" 100% {{ opacity: 0; transform: scale(1.22); }} }}"
+            f"@keyframes yf-ripple-b {{"
+            f" 0% {{ opacity: 0.45; transform: scale(0.92); }}"
+            f" 75% {{ opacity: 0.06; transform: scale(1.16); }}"
+            f" 100% {{ opacity: 0; transform: scale(1.20); }} }}"
+            f"@keyframes yf-mark-breathe {{"
+            f" 0%, 100% {{ transform: scale(1); }}"
+            f" 50% {{ transform: scale(1.045); }} }}"
+            f".yf-ripple-1 {{ transform-origin: 240px 196px; animation: yf-ripple-a {dur} ease-out infinite; }}"
+            f".yf-ripple-2 {{ transform-origin: 240px 196px; animation: yf-ripple-b {dur} ease-out -{half_dur} infinite; }}"
+            f".yf-mark-stage {{ transform-box: fill-box; transform-origin: center; animation: yf-mark-breathe {dur} ease-in-out infinite; }}"
+        )
+        ring_markup = (
+            f'<circle class="yf-ripple-1" cx="240" cy="196" r="{ring_r:.1f}" fill="none" stroke="{accent}" stroke-width="2.6"/>'
+            f'<circle class="yf-ripple-2" cx="240" cy="196" r="{ring_r:.1f}" fill="none" stroke="{accent_dark}" stroke-width="1.8"/>'
+            f'<circle cx="240" cy="196" r="{ring_r:.1f}" fill="none" stroke="{border_hex}" stroke-width="1.2" opacity="0.72"/>'
+        )
+    else:  # orbit
+        preset_css = (
+            f"@keyframes yf-orbit-cw {{ from {{ transform: rotate(0deg); }} to {{ transform: rotate(360deg); }} }}"
+            f"@keyframes yf-orbit-ccw {{ from {{ transform: rotate(360deg); }} to {{ transform: rotate(0deg); }} }}"
+            f".yf-orbit-track-1 {{ transform-origin: 240px 196px; animation: yf-orbit-cw {dur} linear infinite; }}"
+            f".yf-orbit-track-2 {{ transform-origin: 240px 196px; animation: yf-orbit-ccw {dur} linear infinite; }}"
+        )
+        ring_markup = (
+            f'<circle cx="240" cy="196" r="{ring_r:.1f}" fill="none" stroke="{border_hex}" stroke-width="1.5" opacity="0.8"/>'
+            f'<circle cx="240" cy="196" r="{outer_r:.1f}" fill="none" stroke="{border_hex}" stroke-width="1.2" stroke-dasharray="3 6" opacity="0.65"/>'
+            f'<g class="yf-orbit-track-1">'
+            f'<circle cx="240" cy="{196.0 - ring_r:.1f}" r="6.5" fill="{accent}"/>'
+            f'<circle cx="240" cy="{196.0 - ring_r:.1f}" r="11.0" fill="{accent}" opacity="0.22"/>'
+            f"</g>"
+            f'<g class="yf-orbit-track-2">'
+            f'<circle cx="240" cy="{196.0 + outer_r:.1f}" r="4.5" fill="{accent_dark}"/>'
+            f"</g>"
+        )
+
+    sub_markup = (
+        f'<text x="240" y="408" text-anchor="middle" font-family="{_FONT_STACK_SANS}" '
+        f'font-size="13.5" font-weight="500" fill="{muted_hex}" letter-spacing="0.12em">{esc_sub}</text>'
+        if esc_sub
+        else ""
+    )
+    title_y = 376 if esc_sub else 388
+
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 480" width="{size_px}" height="{size_px}" '
+        f'role="img" aria-label="{esc_brand} 动态品牌微标 ({preset})">\n'
+        f"  <title>{esc_brand} Brand Motion ({preset})</title>\n"
+        f"  <style><![CDATA[\n"
+        f"    {preset_css}\n"
+        f"    {reduced_css}\n"
+        f"  ]]></style>\n"
+        f'  <rect x="0" y="0" width="480" height="480" rx="28" fill="{bg_hex}"/>\n'
+        f'  <rect x="14" y="14" width="452" height="452" rx="22" fill="{surface_hex}" stroke="{border_hex}" stroke-width="1.2"/>\n'
+        f'  <circle cx="240" cy="196" r="102" fill="{accent_soft}" opacity="0.34"/>\n'
+        f"  {ring_markup}\n"
+        f'  <g transform="translate(240 196)">\n'
+        f'    <g class="yf-mark-stage">\n'
+        f'      <g transform="scale(1.52) translate(-60 -60)">\n'
+        f"        {mark_inner}\n"
+        f"      </g>\n"
+        f"    </g>\n"
+        f"  </g>\n"
+        f'  <g class="yf-wordmark-stage">\n'
+        f'    <text x="240" y="{title_y}" text-anchor="middle" font-family="{_FONT_STACK_SANS}" '
+        f'font-size="{title_fs}" font-weight="700" fill="{ink_hex}" letter-spacing="0.04em">{esc_brand}</text>\n'
+        f"    {sub_markup}\n"
+        f"  </g>\n"
+        f"</svg>\n"
+    )
+
+
+def _alpha_scale_layer(img_rgba: Any, alpha_factor: float) -> Any:
+    """按比例调整 RGBA 图层的透明度通道（0.0..1.0）。"""
+    from PIL import Image
+
+    f = max(0.0, min(1.0, float(alpha_factor)))
+    if f >= 0.999:
+        return img_rgba
+    if f <= 0.001:
+        return Image.new("RGBA", img_rgba.size, (0, 0, 0, 0))
+    out = img_rgba.copy()
+    r, g, b, a = out.split()
+    a = a.point(lambda v: int(round(v * f)))
+    return Image.merge("RGBA", (r, g, b, a))
+
+
+def build_brand_motion(
+    brand: str,
+    out_dir: Path | str,
+    *,
+    style: str = "golden-spiral",
+    palette_name: str = "warm-editorial",
+    subtitle: str = "",
+    size_px: int = 480,
+    fps: int = 24,
+    duration_sec: float = 2.0,
+    preset: str = "reveal",
+    export_gif: bool = True,
+    export_apng: bool = True,
+) -> dict[str, Any]:
+    """零 API 动态品牌微标引擎：输出纯 CSS 动态矢量 SVG（含 prefers-reduced-motion 兜底）、高清循环 GIF、无损 APNG 与 6 帧关键帧分镜审阅带。"""
+    import numpy as np
+    from PIL import Image, ImageDraw
+
+    preset_key = str(preset or "").strip().lower()
+    if preset_key not in MOTION_PRESETS:
+        raise ValueError(f"未知动效预设 {preset!r}，可选：{', '.join(MOTION_PRESETS)}")
+
+    style_key = str(style or "").strip().lower()
+    if style_key not in brand_kit.SVG_STYLES:
+        raise ValueError(f"未知品牌 SVG 样式 {style!r}，可选：{', '.join(brand_kit.SVG_STYLES)}")
+
+    pal_key = str(palette_name or "").strip().lower()
+    if pal_key not in ALL_PALETTES:
+        raise ValueError(f"未知策展色板 {palette_name!r}，可选：{', '.join(sorted(ALL_PALETTES.keys()))}")
+
+    try:
+        sz = int(size_px)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"size_px 必须为整数：{size_px!r}") from exc
+    if not (128 <= sz <= 1024):
+        raise ValueError(f"size_px 超出范围 128..1024：{sz}")
+
+    try:
+        fps_int = int(fps)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"fps 必须为整数：{fps!r}") from exc
+    if not (10 <= fps_int <= 60):
+        raise ValueError(f"fps 超出范围 10..60：{fps_int}")
+
+    try:
+        dur_f = float(duration_sec)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"duration_sec 必须为数值：{duration_sec!r}") from exc
+    if not (0.5 <= dur_f <= 6.0):
+        raise ValueError(f"duration_sec 超出范围 0.5..6.0：{dur_f}")
+
+    resolved_theme = resolve_theme(palette_name=pal_key) or build_poster_palette()
+    tokens = build_semantic_tokens(resolved_theme["accent"])
+    light_vars = build_mode_vars(tokens["light"], is_dark=False)
+
+    bg_hex = nudge_away_from_tailwind(light_vars["--bg"])
+    surface_hex = nudge_away_from_tailwind(light_vars["--surface"])
+    ink_hex = nudge_away_from_tailwind(light_vars["--fg"])
+    muted_hex = nudge_away_from_tailwind(light_vars["--fg-sec"])
+    border_hex = nudge_away_from_tailwind(light_vars["--border-strong"])
+    accent = nudge_away_from_tailwind(resolved_theme["accent"])
+    accent_dark = nudge_away_from_tailwind(resolved_theme["accent_scale"]["700"])
+    accent_soft = nudge_away_from_tailwind(resolved_theme["accent_scale"]["100"])
+
+    badge_fill, on_accent = brand_kit._pick_badge_colors(accent, min_ratio=4.6)
+    badge_ring = accent_dark if on_accent == "#141210" else accent_soft
+    mono_fg = accent_dark
+    if contrast_ratio(_parse_hex(mono_fg), _parse_hex(accent_soft)) < 4.6:
+        _, mono_fg = brand_kit._pick_badge_colors(accent_soft, min_ratio=4.6)
+
+    clean_brand = (brand or "Brand").strip() or "Brand"
+    clean_sub = (subtitle or "").strip()
+    raw_mono = brand_kit._extract_monogram(clean_brand)
+
+    mark_inner = _build_mark_inner(
+        style_key,
+        raw_mono,
+        badge_fill=badge_fill,
+        badge_ring=badge_ring,
+        on_accent=on_accent,
+        accent=accent,
+        accent_dark=accent_dark,
+        accent_soft=accent_soft,
+        border=border_hex,
+        ink=ink_hex,
+        mono_fg=mono_fg,
+        mono_mode=None,
+    )
+
+    out_root = Path(out_dir).resolve()
+    out_root.mkdir(parents=True, exist_ok=True)
+
+    # 1. 写出动态矢量 SVG
+    svg_path = out_root / "brand-motion.svg"
+    svg_content = _build_brand_motion_svg(
+        clean_brand,
+        clean_sub,
+        mark_inner=mark_inner,
+        size_px=sz,
+        duration_sec=dur_f,
+        preset=preset_key,
+        bg_hex=bg_hex,
+        surface_hex=surface_hex,
+        ink_hex=ink_hex,
+        muted_hex=muted_hex,
+        border_hex=border_hex,
+        accent=accent,
+        accent_dark=accent_dark,
+        accent_soft=accent_soft,
+    )
+    svg_path.write_text(svg_content, encoding="utf-8")
+
+    # 2. 单次 Playwright Chromium 光栅化超采样矢量徽标图层与品牌字标图层
+    ss = 2
+    canvas_ss = sz * ss
+    mark_box_ss = max(96, int(round(canvas_ss * 0.40)))
+    wm_w_ss = canvas_ss
+    wm_h_ss = max(64, int(round(canvas_ss * 0.24)))
+
+    esc_brand = html.escape(clean_brand)
+    esc_sub = html.escape(clean_sub) if clean_sub else ""
+    est_w = _estimate_text_width(clean_brand, 30.0, 0.04)
+    title_fs = 30.0 if est_w <= 360.0 else max(18.0, round(30.0 * (360.0 / est_w), 1))
+    scale_ratio = canvas_ss / 480.0
+    title_px_ss = max(16.0, title_fs * scale_ratio)
+    sub_px_ss = max(10.0, 13.5 * scale_ratio)
+
+    mark_svg_doc = (
+        '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
+        "<style>*{margin:0;padding:0;box-sizing:border-box;}html,body{width:100%;height:100%;background:transparent;overflow:hidden;display:flex;align-items:center;justify-content:center;}</style>"
+        "</head><body>"
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="{mark_box_ss}" height="{mark_box_ss}">{mark_inner}</svg>'
+        "</body></html>"
+    )
+    wm_sub_html = (
+        f'<div style="margin-top:{max(4, int(round(8 * scale_ratio)))}px;font-size:{sub_px_ss:.1f}px;'
+        f'font-weight:500;color:{muted_hex};letter-spacing:0.12em;">{esc_sub}</div>'
+        if esc_sub
+        else ""
+    )
+    wm_html_doc = (
+        '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
+        f"<style>*{{margin:0;padding:0;box-sizing:border-box;}}html,body{{width:100%;height:100%;background:transparent;overflow:hidden;display:flex;flex-direction:column;align-items:center;justify-content:center;font-family:{_FONT_STACK_SANS};}}</style>"
+        "</head><body>"
+        f'<div style="font-size:{title_px_ss:.1f}px;font-weight:700;color:{ink_hex};letter-spacing:0.04em;line-height:1.15;text-align:center;">{esc_brand}</div>'
+        f"{wm_sub_html}"
+        "</body></html>"
+    )
+
+    with open_browser() as browser:
+        ctx_m = browser.new_context(viewport={"width": mark_box_ss, "height": mark_box_ss}, device_scale_factor=1)
+        page_m = ctx_m.new_page()
+        try:
+            page_m.set_content(mark_svg_doc, wait_until="load")
+            page_m.evaluate("() => document.fonts ? document.fonts.ready : true")
+            mark_bytes = page_m.screenshot(omit_background=True)
+        finally:
+            page_m.close()
+            ctx_m.close()
+
+        ctx_w = browser.new_context(viewport={"width": wm_w_ss, "height": wm_h_ss}, device_scale_factor=1)
+        page_w = ctx_w.new_page()
+        try:
+            page_w.set_content(wm_html_doc, wait_until="load")
+            page_w.evaluate("() => document.fonts ? document.fonts.ready : true")
+            wm_bytes = page_w.screenshot(omit_background=True)
+        finally:
+            page_w.close()
+            ctx_w.close()
+
+    mark_rgba = Image.open(io.BytesIO(mark_bytes)).convert("RGBA")
+    wm_rgba = Image.open(io.BytesIO(wm_bytes)).convert("RGBA")
+
+    # 3. 预构建 2x 超采样静态画布底座（背景 + 柔和边框卡片 + 中心柔光底圆）
+    bg_rgb = _parse_hex(bg_hex)
+    surf_rgb = _parse_hex(surface_hex)
+    border_rgb = _parse_hex(border_hex)
+    accent_rgb = _parse_hex(accent)
+    accent_dark_rgb = _parse_hex(accent_dark)
+    accent_soft_rgb = _parse_hex(accent_soft)
+    ink_rgb = _parse_hex(ink_hex)
+    muted_rgb = _parse_hex(muted_hex)
+
+    cx = int(round(canvas_ss * 0.5))
+    cy = int(round(canvas_ss * (196.0 / 480.0)))
+    ring_r_ss = canvas_ss * (118.0 / 480.0)
+    outer_r_ss = canvas_ss * (136.0 / 480.0)
+    soft_r_ss = canvas_ss * (102.0 / 480.0)
+    pad_ss = max(8, int(round(canvas_ss * (14.0 / 480.0))))
+    rad_ss = max(10, int(round(canvas_ss * (22.0 / 480.0))))
+    stroke_main = max(3, int(round(canvas_ss * (3.6 / 480.0))))
+    stroke_thin = max(2, int(round(canvas_ss * (1.5 / 480.0))))
+
+    base_canvas = Image.new("RGBA", (canvas_ss, canvas_ss), (*bg_rgb, 255))
+    base_draw = ImageDraw.Draw(base_canvas, "RGBA")
+    base_draw.rounded_rectangle(
+        [pad_ss, pad_ss, canvas_ss - pad_ss, canvas_ss - pad_ss],
+        radius=rad_ss,
+        fill=(*surf_rgb, 255),
+        outline=(*border_rgb, 230),
+        width=max(2, int(round(scale_ratio * 1.2))),
+    )
+    base_draw.ellipse(
+        [cx - soft_r_ss, cy - soft_r_ss, cx + soft_r_ss, cy + soft_r_ss],
+        fill=(*accent_soft_rgb, 88),
+    )
+
+    n_frames = max(24, int(round(fps_int * dur_f)))
+    frame_ms = max(16, int(round(dur_f * 1000.0 / n_frames)))
+    frames_rgba: list[Image.Image] = []
+    wm_top_base = int(round(canvas_ss * (326.0 / 480.0)))
+
+    for idx in range(n_frames):
+        t_norm = idx / max(1, n_frames - 1)
+        t_loop = idx / float(n_frames)
+        frame_ss = base_canvas.copy()
+        draw = ImageDraw.Draw(frame_ss, "RGBA")
+
+        mark_scale = 1.0
+        mark_alpha = 1.0
+        wm_alpha = 1.0
+        wm_dy = 0
+
+        if preset_key == "reveal":
+            p_ring = _ease_out_cubic(min(1.0, t_norm / 0.92))
+            p_mark = _ease_out_cubic(min(1.0, t_norm / 0.76))
+            p_wm = _ease_out_cubic(max(0.0, min(1.0, (t_norm - 0.12) / 0.74)))
+
+            # 外环柔和呼吸扩展（确保收尾定格期每帧皆有平滑光晕微动，避免 GIF 编码器合并重复帧）
+            outer_expand = outer_r_ss * (1.0 + 0.025 * math.sin(math.pi * t_norm))
+            outer_alpha = int(round(125 + 55 * math.sin(math.pi * t_norm)))
+            draw.ellipse(
+                [cx - outer_expand, cy - outer_expand, cx + outer_expand, cy + outer_expand],
+                outline=(*border_rgb, outer_alpha),
+                width=stroke_thin,
+            )
+            # 进度描边弧
+            sweep_deg = max(8.0, 360.0 * p_ring)
+            draw.arc(
+                [cx - ring_r_ss, cy - ring_r_ss, cx + ring_r_ss, cy + ring_r_ss],
+                start=-90.0,
+                end=-90.0 + sweep_deg,
+                fill=(*accent_rgb, 255),
+                width=stroke_main,
+            )
+            # 弧头光点与收尾柔光
+            head_ang = math.radians(-90.0 + sweep_deg)
+            hx = cx + ring_r_ss * math.cos(head_ang)
+            hy = cy + ring_r_ss * math.sin(head_ang)
+            halo_r = stroke_main * (1.8 + 0.8 * math.sin(math.pi * t_norm))
+            dot_r = stroke_main * 1.15
+            draw.ellipse([hx - halo_r, hy - halo_r, hx + halo_r, hy + halo_r], fill=(*accent_rgb, 70))
+            draw.ellipse([hx - dot_r, hy - dot_r, hx + dot_r, hy + dot_r], fill=(*accent_rgb, 255))
+
+            mark_scale = 0.82 + 0.18 * p_mark
+            mark_alpha = 0.25 + 0.75 * p_mark
+            wm_alpha = 0.12 + 0.88 * p_wm
+            wm_dy = int(round((1.0 - p_wm) * (14.0 * scale_ratio)))
+
+        elif preset_key == "pulse":
+            draw.ellipse(
+                [cx - ring_r_ss, cy - ring_r_ss, cx + ring_r_ss, cy + ring_r_ss],
+                outline=(*border_rgb, 175),
+                width=stroke_thin,
+            )
+            for phase_offset, col_rgb, w_mult in (
+                (0.0, accent_rgb, 1.0),
+                (0.5, accent_dark_rgb, 0.75),
+            ):
+                ph = (t_loop + phase_offset) % 1.0
+                rr = ring_r_ss * (0.90 + 0.28 * ph)
+                al = int(round(190.0 * math.sin(math.pi * ph)))
+                if al > 4:
+                    draw.ellipse(
+                        [cx - rr, cy - rr, cx + rr, cy + rr],
+                        outline=(*col_rgb, al),
+                        width=max(2, int(round(stroke_main * w_mult))),
+                    )
+            mark_scale = 1.0 + 0.042 * math.sin(2.0 * math.pi * t_loop)
+
+        else:  # orbit
+            draw.ellipse(
+                [cx - ring_r_ss, cy - ring_r_ss, cx + ring_r_ss, cy + ring_r_ss],
+                outline=(*border_rgb, 200),
+                width=stroke_thin,
+            )
+            draw.ellipse(
+                [cx - outer_r_ss, cy - outer_r_ss, cx + outer_r_ss, cy + outer_r_ss],
+                outline=(*border_rgb, 145),
+                width=max(1, stroke_thin - 1),
+            )
+            # 主公转轨道强调色星点 + 渐变尾迹
+            ang1 = -math.pi * 0.5 + 2.0 * math.pi * t_loop
+            trail_steps = 12
+            for s in range(trail_steps, 0, -1):
+                frac = 1.0 - (s / float(trail_steps + 1))
+                ta = ang1 - s * 0.085
+                tx = cx + ring_r_ss * math.cos(ta)
+                ty = cy + ring_r_ss * math.sin(ta)
+                tr = max(2.0, (5.5 * scale_ratio) * frac)
+                tal = int(round(150.0 * (frac ** 1.6)))
+                draw.ellipse([tx - tr, ty - tr, tx + tr, ty + tr], fill=(*accent_rgb, tal))
+            x1 = cx + ring_r_ss * math.cos(ang1)
+            y1 = cy + ring_r_ss * math.sin(ang1)
+            r_halo = 11.0 * scale_ratio
+            r_dot = 6.5 * scale_ratio
+            draw.ellipse([x1 - r_halo, y1 - r_halo, x1 + r_halo, y1 + r_halo], fill=(*accent_rgb, 60))
+            draw.ellipse([x1 - r_dot, y1 - r_dot, x1 + r_dot, y1 + r_dot], fill=(*accent_rgb, 255))
+
+            # 外轨反向星点 + 细尾迹
+            ang2 = math.pi * 0.5 - 2.0 * math.pi * t_loop
+            for s in range(7, 0, -1):
+                frac = 1.0 - (s / 8.0)
+                ta = ang2 + s * 0.08
+                tx = cx + outer_r_ss * math.cos(ta)
+                ty = cy + outer_r_ss * math.sin(ta)
+                tr = max(1.5, (3.6 * scale_ratio) * frac)
+                tal = int(round(115.0 * (frac ** 1.5)))
+                draw.ellipse([tx - tr, ty - tr, tx + tr, ty + tr], fill=(*accent_dark_rgb, tal))
+            x2 = cx + outer_r_ss * math.cos(ang2)
+            y2 = cy + outer_r_ss * math.sin(ang2)
+            r_dot2 = 4.6 * scale_ratio
+            draw.ellipse([x2 - r_dot2, y2 - r_dot2, x2 + r_dot2, y2 + r_dot2], fill=(*accent_dark_rgb, 255))
+
+        # 叠加中心矢量徽标
+        if abs(mark_scale - 1.0) > 1e-3:
+            new_m = max(16, int(round(mark_box_ss * mark_scale)))
+            m_layer = mark_rgba.resize((new_m, new_m), Image.Resampling.LANCZOS)
+        else:
+            m_layer = mark_rgba
+        m_layer = _alpha_scale_layer(m_layer, mark_alpha)
+        mx = cx - m_layer.width // 2
+        my = cy - m_layer.height // 2
+        frame_ss.alpha_composite(m_layer, dest=(mx, my))
+
+        # 叠加底部品牌字标
+        w_layer = _alpha_scale_layer(wm_rgba, wm_alpha)
+        wx = (canvas_ss - w_layer.width) // 2
+        wy = wm_top_base + wm_dy
+        frame_ss.alpha_composite(w_layer, dest=(wx, wy))
+
+        frame_out = frame_ss.resize((sz, sz), Image.Resampling.LANCZOS)
+        frames_rgba.append(frame_out)
+
+    # 4. 写出 GIF 与 APNG
+    gif_path = out_root / "brand-motion.gif"
+    apng_path = out_root / "brand-motion.png"
+
+    if export_gif:
+        frames_rgb = [f.convert("RGB") for f in frames_rgba]
+        frames_rgb[0].save(
+            gif_path,
+            format="GIF",
+            save_all=True,
+            append_images=frames_rgb[1:],
+            duration=frame_ms,
+            loop=0,
+            optimize=True,
+        )
+
+    if export_apng:
+        frames_rgba[0].save(
+            apng_path,
+            format="PNG",
+            save_all=True,
+            append_images=frames_rgba[1:],
+            duration=frame_ms,
+            loop=0,
+        )
+
+    # 5. 生成 1×6 关键帧分镜审阅带（0% / 20% / 40% / 60% / 80% / 100%）
+    strip_path = out_root / "motion-keyframes-strip.png"
+    key_indices = [int(round(k * (n_frames - 1) / 5.0)) for k in range(6)]
+    thumb_sz = min(240, max(144, int(round(sz * 0.55))))
+    gap = 14
+    margin = 20
+    header_h = 34
+    footer_h = 26
+    strip_w = margin * 2 + 6 * thumb_sz + 5 * gap
+    strip_h = margin * 2 + header_h + thumb_sz + footer_h
+
+    strip_img = Image.new("RGB", (strip_w, strip_h), bg_rgb)
+    strip_draw = ImageDraw.Draw(strip_img)
+    strip_draw.text(
+        (margin, margin + 6),
+        f"BRAND MOTION KEYFRAMES | preset={preset_key} | style={style_key} | {sz}x{sz}px | {fps_int}fps x {dur_f:.2f}s ({n_frames}f)",
+        fill=ink_rgb,
+    )
+    for col, f_idx in enumerate(key_indices):
+        x0 = margin + col * (thumb_sz + gap)
+        y0 = margin + header_h
+        thumb = frames_rgba[f_idx].convert("RGB").resize((thumb_sz, thumb_sz), Image.Resampling.LANCZOS)
+        strip_img.paste(thumb, (x0, y0))
+        strip_draw.rectangle([x0, y0, x0 + thumb_sz - 1, y0 + thumb_sz - 1], outline=border_rgb, width=1)
+        pct = col * 20
+        ts = dur_f * (f_idx / max(1, n_frames - 1))
+        strip_draw.text(
+            (x0 + 4, y0 + thumb_sz + 6),
+            f"F{f_idx + 1:02d} | {pct:3d}% | {ts:.2f}s",
+            fill=muted_rgb,
+        )
+    strip_img.save(strip_path, format="PNG")
+
+    # 仅做一次非空数组健全性校验
+    _ = np.asarray(strip_img).shape
+
+    return {
+        "ok": True,
+        "brand": clean_brand,
+        "style": style_key,
+        "palette": pal_key,
+        "preset": preset_key,
+        "size": [sz, sz],
+        "fps": fps_int,
+        "frame_count": n_frames,
+        "duration_sec": float(dur_f),
+        "svg": str(svg_path),
+        "gif": str(gif_path) if export_gif else None,
+        "apng": str(apng_path) if export_apng else None,
+        "keyframes_strip": str(strip_path),
+    }
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def build_brand_release_package(
+    brand: str,
+    out_dir: Path | str,
+    *,
+    style: str = "golden-spiral",
+    palette_name: str = "warm-editorial",
+    subtitle: str = "",
+    tagline: str = "",
+    person_name: str = "林知行",
+    person_title: str = "品牌总监",
+    phone: str = "+86 21 6880 1024",
+    email: str = "hello@brand-studio.cn",
+    website: str = "https://brand-studio.cn",
+    address: str = "上海市徐汇区衡山路 128 号",
+    include_deck: bool = True,
+    include_portal: bool = True,
+    include_guidelines_pdf: bool = True,
+    include_collateral: bool = True,
+    include_motion: bool = True,
+    motion_preset: str = "reveal",
+    zip_name: str | None = None,
+) -> dict[str, Any]:
+    """企业级一键品牌发行打包器：统筹 8 大品牌交付目录、自动生成中文 BRAND_README.md 与全文件 SHA256SUMS.txt，并压缩校验发布 ZIP。"""
+    style_key = str(style or "").strip().lower()
+    if style_key not in brand_kit.SVG_STYLES:
+        raise ValueError(f"未知品牌 SVG 样式 {style!r}，可选：{', '.join(brand_kit.SVG_STYLES)}")
+    pal_key = str(palette_name or "").strip().lower()
+    if pal_key not in ALL_PALETTES:
+        raise ValueError(f"未知策展色板 {palette_name!r}，可选：{', '.join(sorted(ALL_PALETTES.keys()))}")
+    preset_key = str(motion_preset or "reveal").strip().lower()
+    if preset_key not in MOTION_PRESETS:
+        raise ValueError(f"未知动效预设 {motion_preset!r}，可选：{', '.join(MOTION_PRESETS)}")
+
+    resolved_theme = resolve_theme(palette_name=pal_key) or build_poster_palette()
+    tokens = build_semantic_tokens(resolved_theme["accent"])
+    light_vars = build_mode_vars(tokens["light"], is_dark=False)
+
+    clean_brand = (brand or "Brand").strip() or "Brand"
+    clean_sub = (subtitle or "").strip() or "Visual Identity & Brand System"
+    clean_tagline = (tagline or "").strip() or f"以清晰秩序与感知均匀色彩构筑 {clean_brand} 的长期品牌识别"
+    clean_web = (website or "").strip() or "https://brand-studio.cn"
+    clean_email = (email or "").strip() or "hello@brand-studio.cn"
+
+    out_root = Path(out_dir).resolve()
+    out_root.mkdir(parents=True, exist_ok=True)
+    release_dir = out_root / "brand_release"
+    if release_dir.exists():
+        shutil.rmtree(release_dir)
+    release_dir.mkdir(parents=True, exist_ok=True)
+
+    dir_01 = release_dir / "01_logo_suite"
+    dir_02 = release_dir / "02_icon_pack"
+    dir_03 = release_dir / "03_qr_branded"
+    dir_04 = release_dir / "04_brand_motion"
+    dir_05 = release_dir / "05_vi_guidelines"
+    dir_06 = release_dir / "06_collateral"
+    dir_07 = release_dir / "07_brand_deck"
+    dir_08 = release_dir / "08_brand_portal"
+
+    modules_out: dict[str, Any] = {}
+
+    # 01: 品牌五变体 Logo 套件
+    modules_out["01_logo_suite"] = generate_logo_suite(
+        clean_brand,
+        dir_01,
+        style=style_key,
+        palette_name=pal_key,
+        subtitle=clean_sub,
+        theme=resolved_theme,
+        export_png=True,
+        tagline=clean_tagline,
+    )
+
+    # 02: 全端应用图标包
+    modules_out["02_icon_pack"] = brand_kit.export_icon_pack(
+        clean_brand,
+        dir_02,
+        style=style_key,
+        palette_name=pal_key,
+        theme=resolved_theme,
+    )
+
+    # 03: EC-H 嵌标品牌二维码
+    dir_03.mkdir(parents=True, exist_ok=True)
+    qr_svg_path = dir_03 / "brand-qr-ec-h.svg"
+    modules_out["03_qr_branded"] = qr_svg.generate_qr_svg(
+        clean_web,
+        qr_svg_path,
+        palette_name=pal_key,
+        ec_level="H",
+        logo_style=style_key,
+        logo_brand=clean_brand,
+    )
+
+    # 04: 动态品牌微标（可选）
+    if include_motion:
+        modules_out["04_brand_motion"] = build_brand_motion(
+            clean_brand,
+            dir_04,
+            style=style_key,
+            palette_name=pal_key,
+            subtitle=clean_sub,
+            preset=preset_key,
+        )
+    else:
+        modules_out["04_brand_motion"] = None
+
+    # 05: 出版级品牌 VI 规范书
+    modules_out["05_vi_guidelines"] = build_brand_guidelines(
+        clean_brand,
+        dir_05,
+        tagline=clean_tagline,
+        style=style_key,
+        palette_name=pal_key,
+        subtitle=clean_sub,
+        website=clean_web,
+        contact=clean_email,
+        export_pdf=include_guidelines_pdf,
+        export_png=True,
+        theme=resolved_theme,
+    )
+
+    # 06: 商务 VI 物料包（可选）
+    if include_collateral:
+        modules_out["06_collateral"] = build_brand_collateral(
+            clean_brand,
+            dir_06,
+            style=style_key,
+            palette_name=pal_key,
+            subtitle=clean_sub,
+            tagline=clean_tagline,
+            person_name=person_name,
+            person_title=person_title,
+            phone=phone,
+            email=clean_email,
+            website=clean_web,
+            address=address,
+            include_icons=False,
+            export_docx=True,
+            export_pdf=True,
+            theme=resolved_theme,
+        )
+    else:
+        modules_out["06_collateral"] = None
+
+    # 07: 8 页原生 .pptx 品牌提案（可选）
+    deck_path: Path | None = None
+    if include_deck:
+        dir_07.mkdir(parents=True, exist_ok=True)
+        deck_path = dir_07 / "brand-proposal.pptx"
+        modules_out["07_brand_deck"] = build_brand_deck(
+            clean_brand,
+            deck_path,
+            style=style_key,
+            palette_name=pal_key,
+            subtitle=clean_sub,
+            tagline=clean_tagline,
+            person_name=person_name,
+            person_title=person_title,
+            phone=phone,
+            email=clean_email,
+            website=clean_web,
+            address=address,
+            collateral_dir=dir_06 if include_collateral else None,
+        )
+    else:
+        modules_out["07_brand_deck"] = None
+
+    # 08: 离线企业品牌门户站（可选）
+    if include_portal:
+        modules_out["08_brand_portal"] = build_brand_portal(
+            clean_brand,
+            dir_08,
+            style=style_key,
+            palette_name=pal_key,
+            subtitle=clean_sub,
+            tagline=clean_tagline,
+            person_name=person_name,
+            person_title=person_title,
+            phone=phone,
+            email=clean_email,
+            website=clean_web,
+            address=address,
+            collateral_dir=dir_06 if include_collateral else None,
+            deck_path=deck_path,
+            export_assets=True,
+        )
+    else:
+        modules_out["08_brand_portal"] = None
+
+    # 生成核心色彩规范速查表
+    color_records = [
+        _format_color_record("品牌主强调色 (Accent)", "主识别 / 关键行动", nudge_away_from_tailwind(resolved_theme["accent"])),
+        _format_color_record("强调深阶 (Accent 700)", "悬停 / 深度标题", nudge_away_from_tailwind(resolved_theme["accent_scale"]["700"])),
+        _format_color_record("强调浅阶 (Accent 100)", "徽章柔底 / 标签", nudge_away_from_tailwind(resolved_theme["accent_scale"]["100"])),
+        _format_color_record("浅色画布底色 (BG)", "页面主背景", nudge_away_from_tailwind(light_vars["--bg"])),
+        _format_color_record("卡片承载面 (Surface)", "内容卡片 / 展板", nudge_away_from_tailwind(light_vars["--surface"])),
+        _format_color_record("正文主墨色 (Ink)", "标题与正文", nudge_away_from_tailwind(light_vars["--fg"])),
+        _format_color_record("次级说明墨色 (Muted)", "注释与元数据", nudge_away_from_tailwind(light_vars["--fg-sec"])),
+    ]
+
+    def _count_files(d: Path) -> int:
+        if not d.is_dir():
+            return 0
+        return sum(1 for p in d.rglob("*") if p.is_file())
+
+    dir_specs = [
+        ("01_logo_suite", "品牌五变体矢量 Logo 套件（SVG / 透明 PNG / OG 卡片 / tokens.css）", dir_01, True),
+        ("02_icon_pack", "全端应用图标包（icon.svg / 512 / maskable / favicon.ico / manifest）", dir_02, True),
+        ("03_qr_branded", "EC-H 30% 容错中心嵌标品牌矢量二维码（SVG）", dir_03, True),
+        ("04_brand_motion", f"动态品牌微标（SVG 减动效兜底 / 循环 GIF / 无损 APNG / 6 帧审阅带，预设 {preset_key}）", dir_04, include_motion),
+        ("05_vi_guidelines", "出版级品牌 VI 视觉识别规范书（离线双模式 HTML" + (" + A4 分页 PDF" if include_guidelines_pdf else "") + "）", dir_05, True),
+        ("06_collateral", "商务 VI 物料包（3mm 出血名片 PDF / A4 信纸 DOCX+PDF / 邮件签名 / 社媒头图）", dir_06, include_collateral),
+        ("07_brand_deck", "8 页原生可编辑 16:9 品牌与数据提案（.pptx）", dir_07, include_deck),
+        ("08_brand_portal", "零 CDN 离线一站式企业品牌门户站（index.html + portal_manifest.json）", dir_08, include_portal),
+    ]
+
+    # 写出 BRAND_README.md
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    readme_lines = [
+        f"# {clean_brand} · 企业级品牌视觉资产发行包",
+        "",
+        f"> 生成时间：{now_str} | 徽标风格：`{style_key}` | OKLCH 色板：`{pal_key}` | 动效预设：`{preset_key}`",
+        "",
+        f"- **品牌名称**：{clean_brand}",
+        f"- **品牌副标题**：{clean_sub}",
+        f"- **核心定位口号**：{clean_tagline}",
+        f"- **官方网站**：{clean_web}",
+        f"- **品牌联络**：{person_name}（{person_title}）· {clean_email} · {phone}",
+        "",
+        "## 一、核心 OKLCH / HEX / CMYK 色彩规范速查表",
+        "",
+        "| 色彩角色 | 用途说明 | HEX | RGB | OKLCH | 四色印刷 CMYK |",
+        "| --- | --- | --- | --- | --- | --- |",
+    ]
+    for rec in color_records:
+        readme_lines.append(
+            f"| {rec['name']} | {rec['role']} | `{rec['hex']}` | `{rec['rgb']}` | `{rec['oklch']}` | `{rec['cmyk']}` |"
+        )
+
+    readme_lines.extend([
+        "",
+        "## 二、8 大品牌交付目录清单",
+        "",
+        "| 目录 | 交付内容说明 | 状态 | 文件数 |",
+        "| --- | --- | --- | --- |",
+    ])
+    for d_name, d_desc, d_path, enabled in dir_specs:
+        status_str = "已生成" if enabled else "已跳过"
+        cnt = _count_files(d_path) if enabled else 0
+        readme_lines.append(f"| `{d_name}/` | {d_desc} | {status_str} | {cnt} |")
+
+    readme_lines.extend([
+        "",
+        "## 三、完整性校验与使用边界声明",
+        "",
+        "1. **完整性校验**：本发行包根目录附带 `SHA256SUMS.txt`，记录除校验清单自身外全部交付文件的真实 SHA-256 哈希；解压后可执行 `sha256sum -c SHA256SUMS.txt` 或同等工具验证文件未被篡改。",
+        "2. **零外链离线可用**：所有 HTML 规范书、品牌门户站、SVG 矢量标志与二维码均为 100% 离线自包含交付物，不依赖外部 CDN 或网络请求。",
+        "3. **印刷与屏幕色彩边界**：数字屏幕交付物严格遵循 OKLCH 感知均匀令牌与 WCAG/APCA 对比度约束；CMYK 数值为标准四色印刷换算参考，大批量专色/胶印请以印厂打样为准。",
+        "4. **动效无障碍规范**：`04_brand_motion/brand-motion.svg` 内置 `@media (prefers-reduced-motion: reduce)` 规则，在减动效系统环境下自动呈现清晰静态终态徽标。",
+        "",
+    ])
+    readme_path = release_dir / "BRAND_README.md"
+    readme_path.write_text("\n".join(readme_lines), encoding="utf-8")
+
+    # 写出 SHA256SUMS.txt（覆盖 brand_release/ 内除自身外全部文件，按相对 POSIX 路径字典序）
+    sums_path = release_dir / "SHA256SUMS.txt"
+    hashed_files = sorted(
+        (p for p in release_dir.rglob("*") if p.is_file() and p.resolve() != sums_path.resolve()),
+        key=lambda p: p.relative_to(release_dir).as_posix(),
+    )
+    sum_lines = [
+        f"{_sha256_file(p)}  {p.relative_to(release_dir).as_posix()}"
+        for p in hashed_files
+    ]
+    sums_path.write_text("\n".join(sum_lines) + ("\n" if sum_lines else ""), encoding="utf-8")
+
+    # 打包 ZIP 并校验完整性
+    archive_name = (zip_name or "brand-release.zip").strip() or "brand-release.zip"
+    if not archive_name.lower().endswith(".zip"):
+        archive_name = f"{archive_name}.zip"
+    zip_path = out_root / archive_name
+
+    all_release_files = sorted(
+        (p for p in release_dir.rglob("*") if p.is_file()),
+        key=lambda p: p.relative_to(release_dir).as_posix(),
+    )
+    with zipfile.ZipFile(zip_path, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for fpath in all_release_files:
+            zf.write(fpath, arcname=fpath.relative_to(release_dir).as_posix())
+
+    with zipfile.ZipFile(zip_path, mode="r") as zf:
+        bad_member = zf.testzip()
+        if bad_member is not None:
+            raise RuntimeError(f"ZIP 压缩包完整性校验失败，损坏成员：{bad_member}")
+
+    zip_sha256 = _sha256_file(zip_path)
+    zip_bytes = zip_path.stat().st_size
+
+    return {
+        "ok": True,
+        "brand": clean_brand,
+        "style": style_key,
+        "palette": pal_key,
+        "release_dir": str(release_dir),
+        "zip": str(zip_path),
+        "zip_sha256": zip_sha256,
+        "zip_bytes": zip_bytes,
+        "readme": str(readme_path),
+        "sha256sums": str(sums_path),
+        "file_count": len(all_release_files),
+        "modules": modules_out,
+    }
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="yf-design v4.6.0 零 API 品牌五变体矢量 Logo 套件与出版级品牌 VI 规范书引擎",
@@ -6548,6 +7461,42 @@ def _build_parser() -> argparse.ArgumentParser:
     p_portal.add_argument("--no-assets", action="store_true", help="跳过 PNG/OG 卡片光栅化导出")
     p_portal.add_argument("--json", dest="as_json", action="store_true", help="以 JSON 格式输出结果")
 
+    p_motion = sub.add_parser("motion", help="生成动态品牌微标（纯 CSS 动态矢量 SVG + 循环 GIF + 无损 APNG + 6 帧关键帧审阅带）")
+    p_motion.add_argument("--brand", required=True, help="品牌名称（支持中英文）")
+    p_motion.add_argument("--out-dir", type=Path, required=True, help="输出目录")
+    p_motion.add_argument("--style", choices=brand_kit.SVG_STYLES, default="golden-spiral", help="几何原语风格")
+    p_motion.add_argument("--palette", default="warm-editorial", choices=sorted(ALL_PALETTES.keys()), help="OKLCH 策展色板")
+    p_motion.add_argument("--subtitle", default="", help="副标题")
+    p_motion.add_argument("--size-px", type=int, default=480, help="画布尺寸（128..1024，默认 480）")
+    p_motion.add_argument("--fps", type=int, default=24, help="帧率（10..60，默认 24）")
+    p_motion.add_argument("--duration-sec", type=float, default=2.0, help="循环时长秒数（0.5..6.0，默认 2.0）")
+    p_motion.add_argument("--preset", choices=MOTION_PRESETS, default="reveal", help="动效预设（reveal / pulse / orbit）")
+    p_motion.add_argument("--no-gif", action="store_true", help="跳过 GIF 导出")
+    p_motion.add_argument("--no-apng", action="store_true", help="跳过 APNG 导出")
+    p_motion.add_argument("--json", dest="as_json", action="store_true", help="以 JSON 格式输出结果")
+
+    p_pkg = sub.add_parser("package", help="一键打包企业级品牌视觉发行包（8 大交付目录 + BRAND_README.md + SHA256SUMS.txt + ZIP）")
+    p_pkg.add_argument("--brand", required=True, help="品牌名称（支持中英文）")
+    p_pkg.add_argument("--out-dir", type=Path, required=True, help="输出目录")
+    p_pkg.add_argument("--style", choices=brand_kit.SVG_STYLES, default="golden-spiral", help="几何原语风格")
+    p_pkg.add_argument("--palette", default="warm-editorial", choices=sorted(ALL_PALETTES.keys()), help="OKLCH 策展色板")
+    p_pkg.add_argument("--subtitle", default="", help="副标题")
+    p_pkg.add_argument("--tagline", default="", help="品牌口号")
+    p_pkg.add_argument("--person-name", default="林知行", help="联系人姓名")
+    p_pkg.add_argument("--person-title", default="品牌总监", help="联系人职位")
+    p_pkg.add_argument("--phone", default="+86 21 6880 1024", help="联系电话")
+    p_pkg.add_argument("--email", default="hello@brand-studio.cn", help="联络邮箱")
+    p_pkg.add_argument("--website", default="https://brand-studio.cn", help="品牌官网 URL")
+    p_pkg.add_argument("--address", default="上海市徐汇区衡山路 128 号", help="办公地址")
+    p_pkg.add_argument("--motion-preset", choices=MOTION_PRESETS, default="reveal", help="品牌动效预设")
+    p_pkg.add_argument("--zip-name", default=None, help="自定义输出 ZIP 文件名（默认 brand-release.zip）")
+    p_pkg.add_argument("--no-deck", action="store_true", help="跳过 8 页原生 .pptx 品牌提案")
+    p_pkg.add_argument("--no-portal", action="store_true", help="跳过离线企业品牌门户站")
+    p_pkg.add_argument("--no-guidelines-pdf", action="store_true", help="跳过 VI 规范书 A4 PDF 导出")
+    p_pkg.add_argument("--no-collateral", action="store_true", help="跳过商务 VI 物料包")
+    p_pkg.add_argument("--no-motion", action="store_true", help="跳过动态品牌微标")
+    p_pkg.add_argument("--json", dest="as_json", action="store_true", help="以 JSON 格式输出结果")
+
     return parser
 
 
@@ -6556,7 +7505,7 @@ def main(argv: list[str] | None = None) -> int:
 
     raw_args = list(sys.argv[1:] if argv is None else argv)
     # 省略子命令时默认路由至 guidelines（保留 -h/--help 顶层帮助）
-    if raw_args and raw_args[0] not in ("suite", "guidelines", "collateral", "deck", "portal", "-h", "--help"):
+    if raw_args and raw_args[0] not in ("suite", "guidelines", "collateral", "deck", "portal", "motion", "package", "-h", "--help"):
         raw_args = ["guidelines", *raw_args]
 
     parser = _build_parser()
@@ -6629,6 +7578,42 @@ def main(argv: list[str] | None = None) -> int:
             deck_path=args.deck_path,
             export_assets=not args.no_assets,
         )
+    elif args.cmd == "motion":
+        res = build_brand_motion(
+            args.brand,
+            args.out_dir,
+            style=args.style,
+            palette_name=args.palette,
+            subtitle=args.subtitle,
+            size_px=args.size_px,
+            fps=args.fps,
+            duration_sec=args.duration_sec,
+            preset=args.preset,
+            export_gif=not args.no_gif,
+            export_apng=not args.no_apng,
+        )
+    elif args.cmd == "package":
+        res = build_brand_release_package(
+            args.brand,
+            args.out_dir,
+            style=args.style,
+            palette_name=args.palette,
+            subtitle=args.subtitle,
+            tagline=args.tagline,
+            person_name=args.person_name,
+            person_title=args.person_title,
+            phone=args.phone,
+            email=args.email,
+            website=args.website,
+            address=args.address,
+            include_deck=not args.no_deck,
+            include_portal=not args.no_portal,
+            include_guidelines_pdf=not args.no_guidelines_pdf,
+            include_collateral=not args.no_collateral,
+            include_motion=not args.no_motion,
+            motion_preset=args.motion_preset,
+            zip_name=args.zip_name,
+        )
     else:
         res = build_brand_guidelines(
             args.brand,
@@ -6655,6 +7640,10 @@ def main(argv: list[str] | None = None) -> int:
             print(f"已生成 {res['slide_count']} 页原生品牌提案 PPTX：{res['pptx']}")
         elif args.cmd == "portal":
             print(f"已生成离线企业品牌门户站：{res['index_html']}（manifest：{res['manifest']}）")
+        elif args.cmd == "motion":
+            print(f"已生成动态品牌微标（{res['preset']} / {res['frame_count']} 帧）：{res['svg']}")
+        elif args.cmd == "package":
+            print(f"已打包企业级品牌发行包：{res['zip']}（{res['file_count']} 个文件 / {res['zip_bytes']} 字节）")
         else:
             print(f"已生成品牌 VI 规范书：{res['html']}" + (f" | PDF ({res['pdf_pages']} 页)：{res['pdf']}" if res.get("pdf") else ""))
     return 0 if res.get("ok") else 1

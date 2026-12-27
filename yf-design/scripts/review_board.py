@@ -355,13 +355,14 @@ def _render_visual_card(item: dict[str, Any], *, show_dir_tag: bool = False) -> 
         )
     esc_domain = html.escape(str(item.get("domain") or _classify_asset_domain(item["rel_path"], "visuals")), quote=True)
     return (
-        f'<article class="card visual-card" data-category="visuals" data-domain="{esc_domain}">'
+        f'<article class="card visual-card" data-category="visuals" data-domain="{esc_domain}" data-asset="{esc_rel}">'
         f"{preview}"
         '<div class="card-body">'
         f'<div class="card-head"><h3 class="card-title" title="{esc_name}">{display_name}</h3><span class="ext-pill">{esc_ext}</span></div>'
         f"{dir_badge_html}"
         f'<p class="card-path">{esc_rel}</p>'
         f'<div class="card-foot"><span class="meta-text">{esc_meta}</span>'
+        f'<span class="pin-count-badge" data-pin-count-for="{esc_rel}" hidden>0 批注</span>'
         f'<a class="action-link" href="{esc_href}" target="_blank" rel="noopener">打开文件</a></div>'
         "</div></article>"
     )
@@ -841,6 +842,79 @@ def _render_domain_bar_html(buckets: dict[str, list[dict[str, Any]]]) -> str:
     )
 
 
+def _normalize_annotation(raw: Any, idx: int) -> dict[str, Any] | None:
+    """规范化单条图钉批注条目，确保字段完整、坐标合法、严重度受控。"""
+    if not isinstance(raw, dict):
+        return None
+    asset = str(raw.get("asset") or "").strip()
+    comment = str(raw.get("comment") or "").strip()
+    if not asset or not comment:
+        return None
+    try:
+        x_val = float(raw.get("x_pct", 50.0))
+    except (TypeError, ValueError):
+        x_val = 50.0
+    try:
+        y_val = float(raw.get("y_pct", 50.0))
+    except (TypeError, ValueError):
+        y_val = 50.0
+    x_pct = round(max(0.0, min(100.0, x_val)), 2)
+    y_pct = round(max(0.0, min(100.0, y_val)), 2)
+    sev = str(raw.get("severity") or "P1").strip().upper()
+    if sev not in ("P0", "P1", "P2"):
+        sev = "P1"
+    ann_id = str(raw.get("id") or f"ann-{idx + 1}").strip() or f"ann-{idx + 1}"
+    created_at = str(raw.get("created_at") or datetime.now().isoformat(timespec="seconds"))
+    return {
+        "id": ann_id,
+        "asset": asset,
+        "x_pct": x_pct,
+        "y_pct": y_pct,
+        "severity": sev,
+        "comment": comment,
+        "resolved": bool(raw.get("resolved", False)),
+        "created_at": created_at,
+    }
+
+
+def _load_seed_annotations(
+    annotations_file: Path | str | None,
+    initial_annotations: list[dict[str, Any]] | None,
+) -> list[dict[str, Any]]:
+    """安全解析预加载的 review_annotations.json 与内存传入的初始批注列表。"""
+    raw_items: list[Any] = []
+    if annotations_file is not None:
+        ann_path = Path(annotations_file)
+        if ann_path.is_file():
+            try:
+                parsed = json.loads(ann_path.read_text(encoding="utf-8-sig"))
+                if isinstance(parsed, dict) and isinstance(parsed.get("annotations"), list):
+                    raw_items.extend(parsed["annotations"])
+                elif isinstance(parsed, list):
+                    raw_items.extend(parsed)
+            except Exception:
+                pass
+    if initial_annotations:
+        raw_items.extend(initial_annotations)
+
+    result: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for idx, item in enumerate(raw_items):
+        norm = _normalize_annotation(item, len(result))
+        if norm is None:
+            continue
+        if norm["id"] in seen_ids:
+            norm["id"] = f"{norm['id']}-{idx + 1}"
+        seen_ids.add(norm["id"])
+        result.append(norm)
+    return result
+
+
+def _safe_json_for_script(obj: Any) -> str:
+    """安全序列化内嵌于 <script> 的 JSON，避免 </script> 注入。"""
+    return json.dumps(obj, ensure_ascii=False).replace("</", "<\\/")
+
+
 def build_review_board(
     project_dir: Path,
     out_html: Path,
@@ -848,8 +922,10 @@ def build_review_board(
     title: str = "yf-design 交付审阅看板",
     palette_name: str = "warm-editorial",
     comparisons: list[dict[str, Any]] | None = None,
+    annotations_file: Path | str | None = None,
+    initial_annotations: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """递归扫描项目目录并生成单文件离线交互式交付审阅看板（浅/深双模式 + 灰度切换 + 对比滑块 + 领域筛选 + 模态灯箱）。"""
+    """递归扫描项目目录并生成单文件离线交互式交付审阅看板 v4（浅/深双模式 + 灰度切换 + 三视图对比 + 领域筛选 + 图钉批注闭环）。"""
     src_dir = Path(project_dir).resolve()
     if not src_dir.is_dir():
         raise FileNotFoundError(f"项目目录不存在：{src_dir}")
@@ -869,6 +945,9 @@ def build_review_board(
 
     valid_comparisons = _resolve_comparisons(comparisons, src_dir, out_path.parent)
     counts["comparisons"] = len(valid_comparisons)
+    seed_annotations = _load_seed_annotations(annotations_file, initial_annotations)
+    seed_annotations_json = _safe_json_for_script(seed_annotations)
+    board_title_json = _safe_json_for_script(title)
 
     generated_at = datetime.now().strftime("%Y-%m-%d %H:%M")
     esc_title = html.escape(title)
@@ -877,7 +956,25 @@ def build_review_board(
     comparisons_html = _render_comparisons_html(valid_comparisons)
     domain_bar_html = _render_domain_bar_html(buckets)
     sections_html = _render_cards_html(buckets)
-    main_html = f"{comparisons_html}\n{sections_html}" if comparisons_html else sections_html
+    annotations_section_html = (
+        '<section class="board-section annotations-section" data-section="annotations" aria-labelledby="sec-annotations">'
+        '<div class="sec-head">'
+        '<h2 id="sec-annotations">图钉批注清单与 AI 返工闭环</h2>'
+        f'<span class="sec-count" id="ann-total-summary">{len(seed_annotations)} 条批注</span>'
+        "</div>"
+        '<div class="ann-toolbar" role="group" aria-label="批注导入导出与返工摘要">'
+        '<button type="button" class="ctrl-btn" id="btn-export-ann">导出 review_annotations.json</button>'
+        '<label for="input-import-ann" class="ctrl-btn ann-import-label">导入 JSON'
+        '<input type="file" id="input-import-ann" class="ann-file-input" accept=".json,application/json" aria-label="导入批注 JSON 文件">'
+        "</label>"
+        '<button type="button" class="ctrl-btn" id="btn-copy-rework">复制 AI 返工摘要</button>'
+        '<span class="ann-status-msg" id="ann-status-msg" aria-live="polite"></span>'
+        "</div>"
+        '<div class="ann-list" id="ann-list"></div>'
+        "</section>"
+    )
+    main_parts = [p for p in (comparisons_html, sections_html, annotations_section_html) if p]
+    main_html = "\n".join(main_parts)
 
     html_doc = f"""<!DOCTYPE html>
 <html lang="zh-CN">
@@ -1605,8 +1702,8 @@ h1 {{
   color: var(--fg-sec);
 }}
 dialog.lightbox {{
-  width: min(92vw, 980px);
-  max-width: 92vw;
+  width: min(94vw, 1080px);
+  max-width: 94vw;
   max-height: 90vh;
   padding: 0;
   border: 1px solid var(--border-strong);
@@ -1614,17 +1711,21 @@ dialog.lightbox {{
   background-color: var(--surface);
   color: var(--fg);
   box-shadow: var(--shadow);
+  overflow: hidden;
 }}
 dialog.lightbox::backdrop {{
   background-color: rgba(15, 14, 13, 0.72);
 }}
 .lightbox-inner {{
   padding: 16px;
+  max-height: 90vh;
   display: flex;
   flex-direction: column;
   gap: 12px;
+  overflow: hidden;
 }}
 .lightbox-bar {{
+  flex: 0 0 auto;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -1651,6 +1752,308 @@ dialog.lightbox::backdrop {{
   font-size: 0.875rem;
   color: var(--fg-muted);
   overflow-wrap: anywhere;
+}}
+.lightbox-actions {{
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}}
+.lightbox-workspace {{
+  flex: 1 1 auto;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 330px;
+  gap: 14px;
+  align-items: start;
+  overflow: hidden;
+}}
+.lightbox-canvas-col {{
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  align-items: center;
+}}
+.lightbox-stage {{
+  position: relative;
+  display: inline-block;
+  max-width: 100%;
+  border-radius: 10px;
+  overflow: visible;
+}}
+.lightbox-stage.is-annotating {{
+  cursor: crosshair;
+  outline: 2px dashed var(--accent);
+  outline-offset: 2px;
+}}
+.pin-layer {{
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}}
+.pin-dot {{
+  position: absolute;
+  transform: translate(-50%, -50%);
+  width: 30px;
+  height: 30px;
+  border-radius: 999px;
+  border: 2px solid #FFFFFF;
+  color: #FFFFFF;
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  font-weight: 700;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.42);
+  pointer-events: auto;
+  cursor: pointer;
+  padding: 0;
+}}
+.pin-dot.sev-p0 {{
+  background-color: #A81E2B;
+}}
+.pin-dot.sev-p1 {{
+  background-color: #8C4D08;
+}}
+.pin-dot.sev-p2 {{
+  background-color: #0C5E58;
+}}
+.pin-dot.is-resolved {{
+  opacity: 0.62;
+  text-decoration: line-through;
+}}
+.pin-form {{
+  width: 100%;
+  background-color: var(--surface-alt);
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}}
+.pin-form[hidden] {{
+  display: none;
+}}
+.pin-form-coord {{
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 0.875rem;
+  font-weight: 700;
+  color: var(--accent);
+}}
+.pin-field {{
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}}
+.pin-field label {{
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--fg);
+}}
+.pin-select, .pin-textarea {{
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background-color: var(--surface);
+  color: var(--fg);
+  font-family: inherit;
+  font-size: 0.9375rem;
+  line-height: 1.4;
+}}
+.pin-textarea {{
+  min-height: 60px;
+  resize: vertical;
+}}
+.pin-form-actions {{
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}}
+.lightbox-pins-panel {{
+  background-color: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  max-height: 70vh;
+  overflow-y: auto;
+}}
+.lightbox-pins-title {{
+  margin: 0;
+  font-size: 0.9375rem;
+  font-weight: 700;
+  color: var(--fg);
+}}
+.lb-pin-list {{
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}}
+.lb-pin-item {{
+  background-color: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 0.875rem;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}}
+.lb-pin-item.is-resolved {{
+  opacity: 1;
+  border-style: dashed;
+  background-color: var(--surface-alt);
+}}
+.pin-count-badge {{
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background-color: #A81E2B;
+  color: #FFFFFF;
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  font-weight: 700;
+}}
+.pin-count-badge[hidden] {{
+  display: none;
+}}
+.ann-toolbar {{
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 14px;
+}}
+.ann-import-label {{
+  position: relative;
+  overflow: hidden;
+}}
+.ann-file-input {{
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  min-width: 44px;
+  min-height: 44px;
+  opacity: 0;
+  cursor: pointer;
+}}
+.ann-status-msg {{
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--accent);
+  overflow-wrap: anywhere;
+}}
+.ann-list {{
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}}
+.ann-row {{
+  background-color: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}}
+.ann-row.is-resolved {{
+  opacity: 1;
+  border-style: dashed;
+  background-color: var(--surface-alt);
+}}
+#ann-total-summary {{
+  color: var(--fg-sec);
+  font-weight: 600;
+}}
+.ann-row-head {{
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}}
+.ann-num {{
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+  font-weight: 700;
+  color: #FFFFFF;
+}}
+.ann-num.sev-p0 {{
+  background-color: #A81E2B;
+}}
+.ann-num.sev-p1 {{
+  background-color: #8C4D08;
+}}
+.ann-num.sev-p2 {{
+  background-color: #0C5E58;
+}}
+.sev-pill {{
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+  font-weight: 700;
+  color: #FFFFFF;
+}}
+.sev-pill.sev-p0 {{
+  background-color: #A81E2B;
+}}
+.sev-pill.sev-p1 {{
+  background-color: #8C4D08;
+}}
+.sev-pill.sev-p2 {{
+  background-color: #0C5E58;
+}}
+.ann-asset {{
+  font-family: var(--font-mono);
+  font-size: 0.875rem;
+  font-weight: 700;
+  color: var(--fg);
+  overflow-wrap: anywhere;
+}}
+.ann-coord {{
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+  color: var(--fg-sec);
+}}
+.ann-comment {{
+  margin: 0;
+  font-size: 0.9375rem;
+  color: var(--fg);
+  overflow-wrap: anywhere;
+}}
+.ann-row-actions {{
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}}
+@media (max-width: 820px) {{
+  .lightbox-workspace {{
+    grid-template-columns: 1fr;
+  }}
 }}
 @media (max-width: 640px) {{
   .shell {{
@@ -1761,15 +2164,50 @@ dialog.lightbox::backdrop {{
   <div class="lightbox-inner">
     <div class="lightbox-bar">
       <h2 class="lightbox-title" id="lightbox-title">预览</h2>
-      <button type="button" class="dialog-close" id="lightbox-close">关闭</button>
+      <div class="lightbox-actions">
+        <button type="button" class="ctrl-btn" id="btn-annotate-mode" aria-pressed="false">开启图钉批注</button>
+        <button type="button" class="dialog-close" id="lightbox-close">关闭</button>
+      </div>
     </div>
-    <img class="lightbox-img" id="lightbox-img" src="" alt="">
+    <div class="lightbox-workspace">
+      <div class="lightbox-canvas-col">
+        <div class="lightbox-stage" id="lightbox-stage">
+          <img class="lightbox-img" id="lightbox-img" src="" alt="灯箱放大预览">
+          <div class="pin-layer" id="lightbox-pin-layer" aria-label="图钉批注画布"></div>
+        </div>
+      </div>
+      <aside class="lightbox-pins-panel" aria-labelledby="lb-pins-heading">
+        <form class="pin-form" id="pin-form" hidden>
+          <p class="pin-form-coord" id="pin-coord-readout">落针坐标：(50.00%, 50.00%)</p>
+          <div class="pin-field">
+            <label for="pin-severity">严重度等级</label>
+            <select id="pin-severity" class="pin-select" name="severity">
+              <option value="P0">P0 阻断（必须修复）</option>
+              <option value="P1" selected>P1 重要（建议修改）</option>
+              <option value="P2">P2 优化（细节微调）</option>
+            </select>
+          </div>
+          <div class="pin-field">
+            <label for="pin-comment">修改意见</label>
+            <textarea id="pin-comment" class="pin-textarea" name="comment" rows="2" placeholder="请输入具体修改意见或 AI 返工要求..." required></textarea>
+          </div>
+          <div class="pin-form-actions">
+            <button type="submit" class="ctrl-btn" id="pin-save-btn">保存批注</button>
+            <button type="button" class="ctrl-btn" id="pin-cancel-btn">取消</button>
+          </div>
+        </form>
+        <h3 class="lightbox-pins-title" id="lb-pins-heading">当前图片批注 (<span id="lb-pin-count">0</span>)</h3>
+        <ul class="lb-pin-list" id="lb-pin-list"></ul>
+      </aside>
+    </div>
     <p class="lightbox-meta" id="lightbox-meta"></p>
   </div>
 </dialog>
 
+<script type="application/json" id="yf-seed-annotations">{seed_annotations_json}</script>
 <script>
 (() => {{
+  const BOARD_TITLE = {board_title_json};
   const rootEl = document.documentElement;
   const boardRoot = document.getElementById('board-root');
   const grayBtn = document.getElementById('btn-gray');
@@ -1779,17 +2217,79 @@ dialog.lightbox::backdrop {{
   const sections = Array.from(document.querySelectorAll('.board-section'));
   const dialog = document.getElementById('lightbox');
   const closeBtn = document.getElementById('lightbox-close');
+  const annotateBtn = document.getElementById('btn-annotate-mode');
+  const lbStage = document.getElementById('lightbox-stage');
   const lbImg = document.getElementById('lightbox-img');
+  const lbPinLayer = document.getElementById('lightbox-pin-layer');
+  const lbPinList = document.getElementById('lb-pin-list');
+  const lbPinCount = document.getElementById('lb-pin-count');
   const lbTitle = document.getElementById('lightbox-title');
   const lbMeta = document.getElementById('lightbox-meta');
+  const pinForm = document.getElementById('pin-form');
+  const pinCoordReadout = document.getElementById('pin-coord-readout');
+  const pinSeverity = document.getElementById('pin-severity');
+  const pinComment = document.getElementById('pin-comment');
+  const pinCancelBtn = document.getElementById('pin-cancel-btn');
+  const annListEl = document.getElementById('ann-list');
+  const annTotalSummary = document.getElementById('ann-total-summary');
+  const annStatusMsg = document.getElementById('ann-status-msg');
+  const btnExportAnn = document.getElementById('btn-export-ann');
+  const inputImportAnn = document.getElementById('input-import-ann');
+  const btnCopyRework = document.getElementById('btn-copy-rework');
   let lastTrigger = null;
   let activeCat = 'all';
   let activeDomain = 'all';
+  let currentAsset = '';
+  let annotateMode = false;
+  let pendingCoord = null;
+  let annotations = [];
+
+  try {{
+    const seedEl = document.getElementById('yf-seed-annotations');
+    const parsedSeed = seedEl ? JSON.parse(seedEl.textContent || '[]') : [];
+    if (Array.isArray(parsedSeed)) {{
+      annotations = parsedSeed;
+    }}
+  }} catch (_) {{
+    annotations = [];
+  }}
+
+  const clampPct = (v) => {{
+    const n = Number(v);
+    if (!Number.isFinite(n)) return 50.0;
+    return Number(Math.max(0, Math.min(100, n)).toFixed(2));
+  }};
+
+  const normSeverity = (s) => {{
+    const up = String(s || 'P1').trim().toUpperCase();
+    return (up === 'P0' || up === 'P1' || up === 'P2') ? up : 'P1';
+  }};
+
+  const normalizeAnn = (raw, fallbackIdx) => {{
+    if (!raw || typeof raw !== 'object') return null;
+    const asset = String(raw.asset || '').trim();
+    const comment = String(raw.comment || '').trim();
+    if (!asset || !comment) return null;
+    return {{
+      id: String(raw.id || ('ann-' + Date.now() + '-' + (fallbackIdx + 1))),
+      asset,
+      x_pct: clampPct(raw.x_pct),
+      y_pct: clampPct(raw.y_pct),
+      severity: normSeverity(raw.severity),
+      comment,
+      resolved: Boolean(raw.resolved),
+      created_at: String(raw.created_at || new Date().toISOString()),
+    }};
+  }};
+
+  const setStatusMsg = (msg) => {{
+    if (annStatusMsg) annStatusMsg.textContent = msg;
+  }};
 
   const applyFilters = () => {{
     sections.forEach((sec) => {{
       const secName = sec.dataset.section || '';
-      if (secName === 'comparisons') {{
+      if (secName === 'comparisons' || secName === 'annotations') {{
         sec.hidden = !(activeCat === 'all' && activeDomain === 'all');
         return;
       }}
@@ -1840,7 +2340,6 @@ dialog.lightbox::backdrop {{
   }});
 
   document.querySelectorAll('.compare-card').forEach((card) => {{
-    // 三视图模式切换（滑块对比 / 差异热力图 / 并排对照），支持点击与键盘方向键
     const viewTabs = Array.from(card.querySelectorAll('.compare-tab[role="tab"]'));
     const viewPanels = Array.from(card.querySelectorAll('.compare-panel[role="tabpanel"]'));
     if (viewTabs.length > 0 && viewPanels.length > 0) {{
@@ -1927,16 +2426,24 @@ dialog.lightbox::backdrop {{
     return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
   }};
 
+  const syncThemeBtn = () => {{
+    if (!themeBtn) return;
+    const isDark = effectiveTheme() === 'dark';
+    themeBtn.setAttribute('aria-pressed', String(isDark));
+    themeBtn.textContent = isDark ? '切换为浅色' : '切换为深色';
+  }};
+
   const applyTheme = (mode) => {{
     const resolved = mode === 'dark' ? 'dark' : 'light';
     rootEl.setAttribute('data-theme', resolved);
-    if (themeBtn) {{
-      themeBtn.setAttribute('aria-pressed', String(resolved === 'dark'));
-      themeBtn.textContent = resolved === 'dark' ? '切换为浅色' : '切换为深色';
-    }}
+    syncThemeBtn();
   }};
 
   applyTheme(effectiveTheme());
+  if (typeof MutationObserver === 'function') {{
+    const mo = new MutationObserver(() => syncThemeBtn());
+    mo.observe(rootEl, {{ attributes: true, attributeFilter: ['data-theme'] }});
+  }}
 
   if (themeBtn) {{
     themeBtn.addEventListener('click', () => {{
@@ -1945,24 +2452,373 @@ dialog.lightbox::backdrop {{
     }});
   }}
 
-  document.querySelectorAll('.visual-trigger').forEach((trigger) => {{
-    trigger.addEventListener('click', () => {{
-      if (!dialog || !lbImg || !lbTitle || !lbMeta) return;
-      lastTrigger = trigger;
-      lbImg.src = trigger.dataset.src || '';
-      lbImg.alt = trigger.dataset.name || '';
-      lbTitle.textContent = trigger.dataset.name || '预览';
-      lbMeta.textContent = (trigger.dataset.rel || '') + ' · ' + (trigger.dataset.meta || '');
-      if (typeof dialog.showModal === 'function') {{
-        dialog.showModal();
-      }} else {{
-        dialog.setAttribute('open', 'open');
-      }}
-      if (closeBtn) closeBtn.focus();
+  const openLightboxForTrigger = (trigger) => {{
+    if (!dialog || !lbImg || !lbTitle || !lbMeta || !trigger) return;
+    lastTrigger = trigger;
+    currentAsset = trigger.dataset.rel || '';
+    lbImg.src = trigger.dataset.src || '';
+    lbImg.alt = trigger.dataset.name || '灯箱放大预览';
+    lbTitle.textContent = trigger.dataset.name || '预览';
+    lbMeta.textContent = currentAsset + ' · ' + (trigger.dataset.meta || '');
+    if (pinForm) pinForm.hidden = true;
+    pendingCoord = null;
+    renderLightboxPins();
+    if (typeof dialog.showModal === 'function') {{
+      if (!dialog.open) dialog.showModal();
+    }} else {{
+      dialog.setAttribute('open', 'open');
+    }}
+    if (closeBtn) closeBtn.focus();
+  }};
+
+  const openLightboxForAsset = (assetPath) => {{
+    const triggers = Array.from(document.querySelectorAll('.visual-trigger'));
+    const match = triggers.find((t) => (t.dataset.rel || '') === assetPath);
+    if (match) {{
+      const drawer = match.closest('.aux-drawer');
+      if (drawer) drawer.open = true;
+      openLightboxForTrigger(match);
+    }}
+  }};
+
+  const setAnnotateMode = (enabled) => {{
+    annotateMode = Boolean(enabled);
+    if (annotateBtn) {{
+      annotateBtn.setAttribute('aria-pressed', String(annotateMode));
+      annotateBtn.textContent = annotateMode ? '图钉批注：开（点击图片落针）' : '开启图钉批注';
+    }}
+    if (lbStage) lbStage.classList.toggle('is-annotating', annotateMode);
+    if (!annotateMode && pinForm) {{
+      pinForm.hidden = true;
+      pendingCoord = null;
+    }}
+  }};
+
+  const renderCardBadges = () => {{
+    const countsByAsset = {{}};
+    annotations.forEach((a) => {{
+      countsByAsset[a.asset] = (countsByAsset[a.asset] || 0) + 1;
     }});
+    document.querySelectorAll('.pin-count-badge[data-pin-count-for]').forEach((badge) => {{
+      const asset = badge.getAttribute('data-pin-count-for') || '';
+      const cnt = countsByAsset[asset] || 0;
+      badge.textContent = cnt + ' 批注';
+      badge.hidden = cnt === 0;
+    }});
+  }};
+
+  const renderLightboxPins = () => {{
+    if (!lbPinLayer || !lbPinList || !lbPinCount) return;
+    lbPinLayer.innerHTML = '';
+    lbPinList.innerHTML = '';
+    const indexed = [];
+    annotations.forEach((a, idx) => {{
+      if (a.asset === currentAsset) indexed.push({{ ann: a, num: idx + 1 }});
+    }});
+    lbPinCount.textContent = String(indexed.length);
+    if (indexed.length === 0) {{
+      const emptyLi = document.createElement('li');
+      emptyLi.className = 'lb-pin-item';
+      emptyLi.textContent = '当前图片暂无图钉批注。';
+      lbPinList.appendChild(emptyLi);
+      return;
+    }}
+    indexed.forEach(({{ ann, num }}) => {{
+      const sevCls = 'sev-' + ann.severity.toLowerCase();
+      const dot = document.createElement('button');
+      dot.type = 'button';
+      dot.className = 'pin-dot ' + sevCls + (ann.resolved ? ' is-resolved' : '');
+      dot.style.left = ann.x_pct + '%';
+      dot.style.top = ann.y_pct + '%';
+      dot.textContent = '#' + num;
+      dot.dataset.pinId = ann.id;
+      dot.setAttribute('aria-label', '图钉 #' + num + ' ' + ann.severity + ': ' + ann.comment);
+      dot.title = '#' + num + ' [' + ann.severity + '] ' + ann.comment;
+      lbPinLayer.appendChild(dot);
+
+      const li = document.createElement('li');
+      li.className = 'lb-pin-item' + (ann.resolved ? ' is-resolved' : '');
+      const head = document.createElement('div');
+      head.className = 'ann-row-head';
+      const numSpan = document.createElement('span');
+      numSpan.className = 'ann-num ' + sevCls;
+      numSpan.textContent = '#' + num;
+      const sevSpan = document.createElement('span');
+      sevSpan.className = 'sev-pill ' + sevCls;
+      sevSpan.textContent = ann.severity;
+      const coordSpan = document.createElement('span');
+      coordSpan.className = 'ann-coord';
+      coordSpan.textContent = '(' + ann.x_pct.toFixed(2) + '%, ' + ann.y_pct.toFixed(2) + '%)';
+      head.appendChild(numSpan);
+      head.appendChild(sevSpan);
+      head.appendChild(coordSpan);
+
+      const body = document.createElement('p');
+      body.className = 'ann-comment';
+      body.textContent = ann.comment;
+
+      li.appendChild(head);
+      li.appendChild(body);
+      lbPinList.appendChild(li);
+    }});
+  }};
+
+  const renderAnnotationList = () => {{
+    if (annTotalSummary) {{
+      const unresolved = annotations.filter((a) => !a.resolved).length;
+      annTotalSummary.textContent = annotations.length + ' 条批注（待解决 ' + unresolved + ' 条）';
+    }}
+    renderCardBadges();
+    renderLightboxPins();
+    if (!annListEl) return;
+    annListEl.innerHTML = '';
+    if (annotations.length === 0) {{
+      const p = document.createElement('p');
+      p.className = 'empty-state';
+      p.textContent = '暂无图钉批注。点击任意视觉产物卡片打开灯箱，开启「开启图钉批注」并在图片上点击即可落针。';
+      annListEl.appendChild(p);
+      return;
+    }}
+    annotations.forEach((ann, idx) => {{
+      const num = idx + 1;
+      const sevCls = 'sev-' + ann.severity.toLowerCase();
+      const row = document.createElement('article');
+      row.className = 'ann-row' + (ann.resolved ? ' is-resolved' : '');
+      row.dataset.annId = ann.id;
+
+      const head = document.createElement('div');
+      head.className = 'ann-row-head';
+      const numEl = document.createElement('span');
+      numEl.className = 'ann-num ' + sevCls;
+      numEl.textContent = '#' + num;
+      const sevEl = document.createElement('span');
+      sevEl.className = 'sev-pill ' + sevCls;
+      sevEl.textContent = ann.severity;
+      const assetEl = document.createElement('span');
+      assetEl.className = 'ann-asset';
+      assetEl.textContent = ann.asset;
+      const coordEl = document.createElement('span');
+      coordEl.className = 'ann-coord';
+      coordEl.textContent = '(' + ann.x_pct.toFixed(2) + '%, ' + ann.y_pct.toFixed(2) + '%)';
+      head.appendChild(numEl);
+      head.appendChild(sevEl);
+      head.appendChild(assetEl);
+      head.appendChild(coordEl);
+
+      const commentEl = document.createElement('p');
+      commentEl.className = 'ann-comment';
+      commentEl.textContent = ann.comment;
+
+      const actions = document.createElement('div');
+      actions.className = 'ann-row-actions';
+
+      const resolveBtn = document.createElement('button');
+      resolveBtn.type = 'button';
+      resolveBtn.className = 'ctrl-btn';
+      resolveBtn.setAttribute('aria-pressed', String(ann.resolved));
+      resolveBtn.textContent = ann.resolved ? '已解决 ✓' : '标记已解决';
+      resolveBtn.addEventListener('click', () => {{
+        ann.resolved = !ann.resolved;
+        renderAnnotationList();
+      }});
+
+      const jumpBtn = document.createElement('button');
+      jumpBtn.type = 'button';
+      jumpBtn.className = 'ctrl-btn';
+      jumpBtn.textContent = '跳转灯箱';
+      jumpBtn.addEventListener('click', () => openLightboxForAsset(ann.asset));
+
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'ctrl-btn';
+      delBtn.textContent = '删除';
+      delBtn.addEventListener('click', () => {{
+        annotations = annotations.filter((x) => x.id !== ann.id);
+        renderAnnotationList();
+      }});
+
+      actions.appendChild(resolveBtn);
+      actions.appendChild(jumpBtn);
+      actions.appendChild(delBtn);
+
+      row.appendChild(head);
+      row.appendChild(commentEl);
+      row.appendChild(actions);
+      annListEl.appendChild(row);
+    }});
+  }};
+
+  const addAnnotation = (raw) => {{
+    const norm = normalizeAnn(raw, annotations.length);
+    if (!norm) return null;
+    annotations.push(norm);
+    renderAnnotationList();
+    return {{ ...norm }};
+  }};
+
+  const exportJson = () => ({{
+    schema: 'yf-design-review-annotations/v1',
+    board_title: BOARD_TITLE,
+    exported_at: new Date().toISOString(),
+    annotations: annotations.map((a) => ({{
+      id: a.id,
+      asset: a.asset,
+      x_pct: a.x_pct,
+      y_pct: a.y_pct,
+      severity: a.severity,
+      comment: a.comment,
+      resolved: Boolean(a.resolved),
+      created_at: a.created_at,
+    }})),
+  }});
+
+  const importJson = (payload) => {{
+    let parsed = payload;
+    if (typeof payload === 'string') {{
+      parsed = JSON.parse(payload);
+    }}
+    const arr = Array.isArray(parsed)
+      ? parsed
+      : (parsed && Array.isArray(parsed.annotations) ? parsed.annotations : []);
+    const next = [];
+    arr.forEach((item, i) => {{
+      const norm = normalizeAnn(item, i);
+      if (norm) next.push(norm);
+    }});
+    annotations = next;
+    renderAnnotationList();
+    return annotations.map((a) => ({{ ...a }}));
+  }};
+
+  window.__yfReviewBoard = {{
+    getAnnotations: () => annotations.map((a) => ({{ ...a }})),
+    addAnnotation,
+    exportJson,
+    importJson,
+  }};
+
+  if (annotateBtn) {{
+    annotateBtn.addEventListener('click', () => setAnnotateMode(!annotateMode));
+  }}
+
+  if (lbStage && lbImg) {{
+    lbStage.addEventListener('click', (ev) => {{
+      if (!annotateMode || !currentAsset) return;
+      if (ev.target && ev.target.closest && ev.target.closest('.pin-dot')) return;
+      const rect = lbImg.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const xPct = clampPct(((ev.clientX - rect.left) / rect.width) * 100);
+      const yPct = clampPct(((ev.clientY - rect.top) / rect.height) * 100);
+      pendingCoord = {{ x_pct: xPct, y_pct: yPct }};
+      if (pinCoordReadout) {{
+        pinCoordReadout.textContent = '落针坐标：(' + xPct.toFixed(2) + '%, ' + yPct.toFixed(2) + '%)';
+      }}
+      if (pinForm) {{
+        pinForm.hidden = false;
+        if (pinComment) {{
+          pinComment.value = '';
+          pinComment.focus();
+        }}
+      }}
+    }});
+  }}
+
+  if (pinForm) {{
+    pinForm.addEventListener('submit', (ev) => {{
+      ev.preventDefault();
+      if (!currentAsset || !pendingCoord) return;
+      const commentVal = pinComment ? pinComment.value.trim() : '';
+      if (!commentVal) return;
+      const sevVal = pinSeverity ? pinSeverity.value : 'P1';
+      addAnnotation({{
+        asset: currentAsset,
+        x_pct: pendingCoord.x_pct,
+        y_pct: pendingCoord.y_pct,
+        severity: sevVal,
+        comment: commentVal,
+        resolved: false,
+      }});
+      pendingCoord = null;
+      pinForm.hidden = true;
+      if (pinComment) pinComment.value = '';
+      setStatusMsg('已新增批注 #' + annotations.length);
+    }});
+  }}
+
+  if (pinCancelBtn && pinForm) {{
+    pinCancelBtn.addEventListener('click', () => {{
+      pendingCoord = null;
+      pinForm.hidden = true;
+    }});
+  }}
+
+  if (btnExportAnn) {{
+    btnExportAnn.addEventListener('click', () => {{
+      const payload = exportJson();
+      const blob = new Blob([JSON.stringify(payload, null, 2) + '\\n'], {{ type: 'application/json;charset=utf-8' }});
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'review_annotations.json';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setStatusMsg('已导出 review_annotations.json（' + payload.annotations.length + ' 条）');
+    }});
+  }}
+
+  if (inputImportAnn) {{
+    inputImportAnn.addEventListener('change', () => {{
+      const file = inputImportAnn.files && inputImportAnn.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {{
+        try {{
+          const loaded = importJson(String(reader.result || ''));
+          setStatusMsg('已导入 ' + loaded.length + ' 条批注');
+        }} catch (_) {{
+          setStatusMsg('导入失败：JSON 格式无效');
+        }}
+      }};
+      reader.readAsText(file, 'utf-8');
+      inputImportAnn.value = '';
+    }});
+  }}
+
+  if (btnCopyRework) {{
+    btnCopyRework.addEventListener('click', async () => {{
+      const unresolved = annotations.filter((a) => !a.resolved);
+      if (unresolved.length === 0) {{
+        setStatusMsg('当前无未解决批注可复制');
+        return;
+      }}
+      const sevOrder = {{ P0: 0, P1: 1, P2: 2 }};
+      const sorted = unresolved.slice().sort((a, b) => (sevOrder[a.severity] ?? 9) - (sevOrder[b.severity] ?? 9));
+      const lines = ['## AI 返工清单（' + BOARD_TITLE + '）', ''];
+      sorted.forEach((a, i) => {{
+        lines.push((i + 1) + '. **[' + a.severity + ']** `' + a.asset + '` @ (' + a.x_pct.toFixed(2) + '%, ' + a.y_pct.toFixed(2) + '%) — ' + a.comment);
+      }});
+      const md = lines.join('\\n');
+      try {{
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {{
+          await navigator.clipboard.writeText(md);
+          setStatusMsg('已复制 ' + sorted.length + ' 条未解决批注为 Markdown 返工摘要');
+        }} else {{
+          setStatusMsg('已生成 ' + sorted.length + ' 条返工摘要（当前环境无剪贴板权限）');
+        }}
+      }} catch (_) {{
+        setStatusMsg('已生成 ' + sorted.length + ' 条返工摘要');
+      }}
+    }});
+  }}
+
+  document.querySelectorAll('.visual-trigger').forEach((trigger) => {{
+    trigger.addEventListener('click', () => openLightboxForTrigger(trigger));
   }});
 
   const restoreFocus = () => {{
+    setAnnotateMode(false);
     if (lastTrigger && typeof lastTrigger.focus === 'function') {{
       lastTrigger.focus();
       lastTrigger = null;
@@ -1979,6 +2835,8 @@ dialog.lightbox::backdrop {{
       if (ev.target === dialog && typeof dialog.close === 'function') dialog.close();
     }});
   }}
+
+  renderAnnotationList();
 }})();
 </script>
 </body>
@@ -1993,6 +2851,8 @@ dialog.lightbox::backdrop {{
         "palette": palette_name,
         "counts": counts,
         "items": buckets,
+        "annotations_count": len(seed_annotations),
+        "version": "v4",
     }
 
 
@@ -2025,6 +2885,12 @@ def main(argv: list[str] | None = None) -> int:
         default=[],
         help='添加交互式前后对比滑块，格式 "标题|前图路径|后图路径" 或 "标题|前图路径|后图路径|前标签|后标签"',
     )
+    parser.add_argument(
+        "--annotations",
+        type=Path,
+        default=None,
+        help="预加载已有 review_annotations.json 路径",
+    )
     parser.add_argument("--json", dest="as_json", action="store_true", help="输出 JSON 摘要")
     args = parser.parse_args(argv)
 
@@ -2035,6 +2901,7 @@ def main(argv: list[str] | None = None) -> int:
         title=args.title,
         palette_name=args.palette,
         comparisons=parsed_comparisons or None,
+        annotations_file=args.annotations,
     )
     if args.as_json:
         print(json.dumps(result, ensure_ascii=False, indent=2))
