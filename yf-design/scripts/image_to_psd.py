@@ -3,9 +3,11 @@ from __future__ import annotations
 import argparse
 from dataclasses import dataclass
 from functools import lru_cache
+import html
 import importlib.util
 from io import BytesIO
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -1623,7 +1625,494 @@ def convert_image(
     return output
 
 
-def main() -> None:
+VECTORIZE_NOTE = "分层矢量化面向标志、图标、印章与扁平插画；不替代写实人像摄影矢量化。"
+
+
+def _fmt_svg_coord(value: float) -> str:
+    """格式化 SVG 坐标数值，去除多余小数尾零。"""
+    text = f"{float(value):.2f}"
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return "0" if text == "-0" else text
+
+
+def _rgb_to_hex(rgb: tuple[int, int, int] | np.ndarray) -> str:
+    r, g, b = (int(np.clip(round(float(v)), 0, 255)) for v in rgb[:3])
+    return f"#{r:02X}{g:02X}{b:02X}"
+
+
+def _contour_to_svg_subpath(pts: np.ndarray, smooth: float) -> str:
+    """将闭合多边形顶点转为 SVG 子路径：smooth==0 输出折线，smooth>0 严格无过冲单位切线三次贝塞尔。"""
+    n = int(len(pts))
+    if n < 3:
+        return ""
+    if smooth <= 0.0 or n < 4:
+        segs = [f"M{_fmt_svg_coord(pts[0, 0])} {_fmt_svg_coord(pts[0, 1])}"]
+        for i in range(1, n):
+            segs.append(f"L{_fmt_svg_coord(pts[i, 0])} {_fmt_svg_coord(pts[i, 1])}")
+        segs.append("Z")
+        return " ".join(segs)
+
+    # 预计算每条有向边向量与长度
+    edge_vecs = [pts[(k + 1) % n] - pts[k] for k in range(n)]
+    edge_lens = [float(np.hypot(v[0], v[1])) for v in edge_vecs]
+
+    # 识别硬拐点：转向角 > 52°（内角 < 128°），或长直边紧邻极短边（消除圆角过冲尖刺）
+    is_corner = [False] * n
+    unit_tangents: list[np.ndarray | None] = [None] * n
+    for i in range(n):
+        v_in = edge_vecs[(i - 1) % n]
+        l_in = edge_lens[(i - 1) % n]
+        v_out = edge_vecs[i]
+        l_out = edge_lens[i]
+        if l_in < 1e-6 or l_out < 1e-6:
+            is_corner[i] = True
+            continue
+        u_in = v_in / l_in
+        u_out = v_out / l_out
+        cos_turn = float(np.clip(np.dot(u_in, u_out), -1.0, 1.0))
+        turn_deg = math.degrees(math.acos(cos_turn))
+        l_max = max(l_in, l_out)
+        l_min = min(l_in, l_out)
+        if turn_deg > 52.0 or (l_max > 2.5 * l_min and l_max >= 16.0):
+            is_corner[i] = True
+            continue
+        t_sum = u_in + u_out
+        t_norm = float(np.hypot(t_sum[0], t_sum[1]))
+        if t_norm < 1e-6:
+            is_corner[i] = True
+        else:
+            unit_tangents[i] = t_sum / t_norm
+
+    segs = [f"M{_fmt_svg_coord(pts[0, 0])} {_fmt_svg_coord(pts[0, 1])}"]
+    for i in range(n):
+        j = (i + 1) % n
+        p_i = pts[i]
+        p_j = pts[j]
+        seg_len = edge_lens[i]
+        if seg_len < 1e-6:
+            continue
+        seg_dir = edge_vecs[i] / seg_len
+        if is_corner[i] and is_corner[j]:
+            segs.append(f"L{_fmt_svg_coord(p_j[0])} {_fmt_svg_coord(p_j[1])}")
+            continue
+
+        u_i = seg_dir if (is_corner[i] or unit_tangents[i] is None) else unit_tangents[i]
+        u_j = seg_dir if (is_corner[j] or unit_tangents[j] is None) else unit_tangents[j]
+
+        # 长直边段直接输出精准直线，确保直边笔直零波浪
+        if seg_len >= 20.0 and float(np.dot(u_i, seg_dir)) >= 0.96 and float(np.dot(u_j, seg_dir)) >= 0.96:
+            segs.append(f"L{_fmt_svg_coord(p_j[0])} {_fmt_svg_coord(p_j[1])}")
+            continue
+
+        l_in = edge_lens[(i - 1) % n]
+        l_next = edge_lens[j]
+        h1 = min(float(smooth) * seg_len, 0.30 * seg_len, 0.45 * l_in)
+        h2 = min(float(smooth) * seg_len, 0.30 * seg_len, 0.45 * l_next)
+        c1 = p_i + u_i * h1
+        c2 = p_j - u_j * h2
+        segs.append(
+            f"C{_fmt_svg_coord(c1[0])} {_fmt_svg_coord(c1[1])} "
+            f"{_fmt_svg_coord(c2[0])} {_fmt_svg_coord(c2[1])} "
+            f"{_fmt_svg_coord(p_j[0])} {_fmt_svg_coord(p_j[1])}"
+        )
+    segs.append("Z")
+    return " ".join(segs)
+
+
+def _compute_ssim_numpy(ref_rgb: np.ndarray, test_rgb: np.ndarray) -> float:
+    """纯 NumPy + OpenCV 局部窗口结构相似度（SSIM，范围 0..1）。"""
+    import cv2
+
+    ref_f = ref_rgb.astype(np.float64)
+    tst_f = test_rgb.astype(np.float64)
+    y1 = 0.299 * ref_f[..., 0] + 0.587 * ref_f[..., 1] + 0.114 * ref_f[..., 2]
+    y2 = 0.299 * tst_f[..., 0] + 0.587 * tst_f[..., 1] + 0.114 * tst_f[..., 2]
+    c1 = (0.01 * 255.0) ** 2
+    c2 = (0.03 * 255.0) ** 2
+
+    h, w = y1.shape[:2]
+    if min(h, w) < 11:
+        mu1 = float(np.mean(y1))
+        mu2 = float(np.mean(y2))
+        s1 = float(np.var(y1))
+        s2 = float(np.var(y2))
+        s12 = float(np.mean((y1 - mu1) * (y2 - mu2)))
+        num = (2.0 * mu1 * mu2 + c1) * (2.0 * s12 + c2)
+        den = (mu1 * mu1 + mu2 * mu2 + c1) * (s1 + s2 + c2)
+        return float(np.clip(num / max(den, 1e-12), 0.0, 1.0))
+
+    mu1 = cv2.GaussianBlur(y1, (11, 11), 1.5, borderType=cv2.BORDER_REFLECT)
+    mu2 = cv2.GaussianBlur(y2, (11, 11), 1.5, borderType=cv2.BORDER_REFLECT)
+    mu1_sq = mu1 * mu1
+    mu2_sq = mu2 * mu2
+    mu12 = mu1 * mu2
+    sigma1_sq = np.maximum(cv2.GaussianBlur(y1 * y1, (11, 11), 1.5, borderType=cv2.BORDER_REFLECT) - mu1_sq, 0.0)
+    sigma2_sq = np.maximum(cv2.GaussianBlur(y2 * y2, (11, 11), 1.5, borderType=cv2.BORDER_REFLECT) - mu2_sq, 0.0)
+    sigma12 = cv2.GaussianBlur(y1 * y2, (11, 11), 1.5, borderType=cv2.BORDER_REFLECT) - mu12
+    ssim_map = ((2.0 * mu12 + c1) * (2.0 * sigma12 + c2)) / (
+        (mu1_sq + mu2_sq + c1) * (sigma1_sq + sigma2_sq + c2) + 1e-12
+    )
+    return float(np.clip(np.mean(ssim_map), 0.0, 1.0))
+
+
+def vectorize_image_to_svg(
+    src_path: Path | str,
+    out_svg: Path | str,
+    *,
+    colors: int = 6,
+    mode: str = "color",
+    smooth: float = 0.25,
+    simplify_eps: float = 1.5,
+    remove_bg: bool = True,
+    min_area_ratio: float = 0.0005,
+    max_dim: int = 1024,
+) -> dict[str, Any]:
+    """位图分层矢量化转可编辑 SVG（纯 OpenCV + NumPy + Pillow，零外部二进制）。"""
+    import cv2
+
+    mode_norm = str(mode or "").strip().lower()
+    if mode_norm not in {"color", "mono"}:
+        raise ValueError(f"mode 仅允许 'color' 或 'mono'，收到 {mode!r}。")
+    if isinstance(colors, bool) or not isinstance(colors, int) or not (2 <= colors <= 24):
+        raise ValueError(f"colors 须为 2..24 之间的整数，收到 {colors!r}。")
+    if isinstance(smooth, bool) or not isinstance(smooth, (int, float)) or not math.isfinite(float(smooth)) or not (0.0 <= float(smooth) <= 0.5):
+        raise ValueError(f"smooth 须在 0.0..0.5 范围内，收到 {smooth!r}。")
+    if isinstance(simplify_eps, bool) or not isinstance(simplify_eps, (int, float)) or not math.isfinite(float(simplify_eps)) or float(simplify_eps) < 0.0:
+        raise ValueError(f"simplify_eps 须 >= 0.0，收到 {simplify_eps!r}。")
+    if isinstance(min_area_ratio, bool) or not isinstance(min_area_ratio, (int, float)) or not (0.0 <= float(min_area_ratio) < 1.0):
+        raise ValueError(f"min_area_ratio 须在 [0.0, 1.0) 范围内，收到 {min_area_ratio!r}。")
+    if isinstance(max_dim, bool) or not isinstance(max_dim, int) or max_dim < 16:
+        raise ValueError(f"max_dim 须为 >= 16 的整数，收到 {max_dim!r}。")
+
+    src = Path(src_path)
+    if not src.is_file():
+        raise FileNotFoundError(f"找不到输入图像：{src}")
+
+    with Image.open(src) as opened:
+        rgba = ImageOps.exif_transpose(opened).convert("RGBA")
+
+    orig_w, orig_h = rgba.size
+    if max(orig_w, orig_h) > max_dim:
+        scale = float(max_dim) / float(max(orig_w, orig_h))
+        work_w = max(1, int(round(orig_w * scale)))
+        work_h = max(1, int(round(orig_h * scale)))
+        work_rgba = rgba.resize((work_w, work_h), Image.Resampling.LANCZOS)
+    else:
+        work_w, work_h = orig_w, orig_h
+        work_rgba = rgba
+
+    sx = float(orig_w) / float(work_w)
+    sy = float(orig_h) / float(work_h)
+
+    arr = np.asarray(work_rgba, dtype=np.uint8)
+    rgb = arr[..., :3]
+    alpha = arr[..., 3]
+    has_alpha_bg = bool(np.any(alpha < 128))
+    fg_mask = (alpha >= 128) if has_alpha_bg else np.ones((work_h, work_w), dtype=bool)
+    img_area = float(work_w * work_h)
+    min_area_px = max(1.0, float(min_area_ratio) * img_area)
+
+    # 准备 SSIM 对比基准图（带透明通道时按白底预合成）
+    if has_alpha_bg:
+        a_f = (alpha.astype(np.float32) / 255.0)[..., None]
+        ref_rgb = np.clip(np.round(rgb.astype(np.float32) * a_f + 255.0 * (1.0 - a_f)), 0, 255).astype(np.uint8)
+        bg_rgb_for_ssim = np.array([255, 255, 255], dtype=np.uint8)
+    else:
+        ref_rgb = rgb.copy()
+        bg_rgb_for_ssim = np.array([255, 255, 255], dtype=np.uint8)
+
+    # 提取各色彩层二值掩码及精确 RGB
+    color_masks: list[tuple[tuple[int, int, int], np.ndarray]] = []
+    if int(fg_mask.sum()) > 0:
+        if mode_norm == "mono":
+            gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+            bw = min(2, max(1, work_h // 4), max(1, work_w // 4))
+            border_mask = np.zeros((work_h, work_w), dtype=bool)
+            border_mask[:bw, :] = True
+            border_mask[-bw:, :] = True
+            border_mask[:, :bw] = True
+            border_mask[:, -bw:] = True
+            border_gray = gray[border_mask]
+            border_mean = float(border_gray.mean()) if border_gray.size else 255.0
+            gray_work = (255 - gray) if border_mean < 128.0 else gray
+            _, otsu_bin = cv2.threshold(gray_work, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
+            mono_mask = (otsu_bin > 0) & fg_mask
+            if not np.any(mono_mask):
+                mono_mask = fg_mask.copy()
+            fg_rgb_arr = np.round(rgb[mono_mask].mean(axis=0)).astype(np.uint8)
+            fg_rgb_tuple = (int(fg_rgb_arr[0]), int(fg_rgb_arr[1]), int(fg_rgb_arr[2]))
+            color_masks.append((fg_rgb_tuple, mono_mask.astype(np.uint8) * 255))
+            if not has_alpha_bg and np.any(~mono_mask):
+                bg_rgb_for_ssim = np.round(rgb[~mono_mask].mean(axis=0)).astype(np.uint8)
+        else:
+            lab = cv2.cvtColor(rgb, cv2.COLOR_RGB2Lab)
+            fg_lab = lab[fg_mask].astype(np.float32)
+            fg_rgb_pixels = rgb[fg_mask]
+            packed = (
+                fg_rgb_pixels[:, 0].astype(np.uint32) << 16
+                | fg_rgb_pixels[:, 1].astype(np.uint32) << 8
+                | fg_rgb_pixels[:, 2].astype(np.uint32)
+            )
+            unique_colors = int(np.unique(packed).size)
+            k_eff = max(1, min(int(colors), unique_colors, int(fg_lab.shape[0])))
+
+            label_map = np.full((work_h, work_w), -1, dtype=np.int32)
+            if k_eff == 1:
+                label_map[fg_mask] = 0
+                cluster_rgbs: dict[int, tuple[int, int, int]] = {
+                    0: tuple(int(v) for v in np.round(fg_rgb_pixels.mean(axis=0)).astype(np.uint8))
+                }
+            else:
+                cv2.setRNGSeed(42)
+                criteria = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 40, 0.2)
+                _, labels_fg, centers_lab = cv2.kmeans(
+                    fg_lab, k_eff, None, criteria, 3, cv2.KMEANS_PP_CENTERS
+                )
+                label_map[fg_mask] = labels_fg.ravel()
+                cluster_rgbs = {}
+                for cid in range(k_eff):
+                    cmask = label_map == cid
+                    if np.any(cmask):
+                        mean_rgb = np.round(rgb[cmask].mean(axis=0)).astype(np.uint8)
+                        cluster_rgbs[cid] = (int(mean_rgb[0]), int(mean_rgb[1]), int(mean_rgb[2]))
+                    else:
+                        c_lab_u8 = np.clip(np.round(centers_lab[cid]), 0, 255).astype(np.uint8).reshape(1, 1, 3)
+                        c_rgb = cv2.cvtColor(c_lab_u8, cv2.COLOR_Lab2RGB).reshape(3)
+                        cluster_rgbs[cid] = (int(c_rgb[0]), int(c_rgb[1]), int(c_rgb[2]))
+
+            bg_cluster: int | None = None
+            non_empty_cids = [cid for cid in range(k_eff) if np.any(label_map == cid)]
+            if remove_bg and not has_alpha_bg and len(non_empty_cids) > 1:
+                bw = min(2, max(1, work_h // 4), max(1, work_w // 4))
+                border_mask = np.zeros((work_h, work_w), dtype=bool)
+                border_mask[:bw, :] = True
+                border_mask[-bw:, :] = True
+                border_mask[:, :bw] = True
+                border_mask[:, -bw:] = True
+                border_labels = label_map[border_mask]
+                border_labels = border_labels[border_labels >= 0]
+                if border_labels.size > 0:
+                    vals, counts = np.unique(border_labels, return_counts=True)
+                    top_idx = int(np.argmax(counts))
+                    if float(counts[top_idx]) / float(border_labels.size) >= 0.55:
+                        bg_cluster = int(vals[top_idx])
+                        bg_rgb_for_ssim = np.array(cluster_rgbs[bg_cluster], dtype=np.uint8)
+
+            for cid in non_empty_cids:
+                if bg_cluster is not None and cid == bg_cluster:
+                    continue
+                cmask_u8 = np.where(label_map == cid, 255, 0).astype(np.uint8)
+                color_masks.append((cluster_rgbs[cid], cmask_u8))
+
+    # vtracer 分层堆叠 + 前景陷印叠压（Trapping）+ RETR_CCOMP 外轮廓与内空洞合并（evenodd）
+    small_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+    cleaned_layers: list[tuple[tuple[int, int, int], np.ndarray, int]] = []
+    for rgb_tuple, raw_mask in color_masks:
+        if min(work_h, work_w) >= 24:
+            cleaned = cv2.morphologyEx(raw_mask, cv2.MORPH_OPEN, small_kernel, iterations=1)
+            cleaned = cv2.morphologyEx(cleaned, cv2.MORPH_CLOSE, small_kernel, iterations=1)
+            work_mask = cleaned if np.any(cleaned > 0) else raw_mask
+        else:
+            work_mask = raw_mask
+        mask_bool = work_mask > 0
+        area_px = int(np.count_nonzero(mask_bool))
+        if area_px > 0:
+            cleaned_layers.append((rgb_tuple, mask_bool, area_px))
+
+    # 按前景像素面积从大到小排序（底形在下、细节层在上）
+    cleaned_layers.sort(key=lambda item: item[2], reverse=True)
+
+    # 彩色模式前景陷印叠压：下色层仅向其上方相邻色层方向外扩 2px，绝不向背景或镂空孔洞扩张
+    trapped_masks: list[tuple[tuple[int, int, int], np.ndarray]] = []
+    if mode_norm == "color" and len(cleaned_layers) >= 2:
+        for l_idx, (rgb_tuple, layer_bool, _) in enumerate(cleaned_layers):
+            if l_idx < len(cleaned_layers) - 1:
+                upper_fg = np.zeros((work_h, work_w), dtype=bool)
+                for u_idx in range(l_idx + 1, len(cleaned_layers)):
+                    upper_fg |= cleaned_layers[u_idx][1]
+                dilated_u8 = cv2.dilate(
+                    (layer_bool.astype(np.uint8) * 255), small_kernel, iterations=2
+                )
+                trapped_bool = layer_bool | ((dilated_u8 > 0) & upper_fg)
+                trapped_masks.append((rgb_tuple, trapped_bool.astype(np.uint8) * 255))
+            else:
+                trapped_masks.append((rgb_tuple, layer_bool.astype(np.uint8) * 255))
+    else:
+        for rgb_tuple, layer_bool, _ in cleaned_layers:
+            trapped_masks.append((rgb_tuple, layer_bool.astype(np.uint8) * 255))
+
+    if float(simplify_eps) > 0.0:
+        if mode_norm == "mono":
+            approx_eps = max(0.8, min(float(simplify_eps), 1.0))
+        else:
+            approx_eps = max(0.8, float(simplify_eps))
+    else:
+        approx_eps = 0.0
+
+    layer_records: list[dict[str, Any]] = []
+    for rgb_tuple, work_mask in trapped_masks:
+        contours, hierarchy = cv2.findContours(work_mask, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_NONE)
+        if not contours or hierarchy is None:
+            continue
+        hier = hierarchy[0]
+        comps: list[dict[str, Any]] = []
+        min_hole_px = max(4.0, min_area_px * 0.25)
+
+        for idx, cnt in enumerate(contours):
+            if int(hier[idx][3]) != -1:
+                continue  # 子空洞由父外轮廓统一合并
+            outer_area = float(cv2.contourArea(cnt))
+            if outer_area < min_area_px:
+                continue
+
+            outer_approx = (
+                cv2.approxPolyDP(cnt, approx_eps, True)
+                if approx_eps > 0.0
+                else cnt
+            )
+            outer_pts_work = outer_approx.reshape(-1, 2).astype(np.float64)
+            if len(outer_pts_work) < 3:
+                continue
+
+            outer_pts_svg = outer_pts_work.copy()
+            outer_pts_svg[:, 0] *= sx
+            outer_pts_svg[:, 1] *= sy
+            subpaths = [_contour_to_svg_subpath(outer_pts_svg, float(smooth))]
+            hole_polys_work: list[np.ndarray] = []
+
+            child_idx = int(hier[idx][2])
+            while child_idx != -1:
+                hole_cnt = contours[child_idx]
+                if float(cv2.contourArea(hole_cnt)) >= min_hole_px:
+                    hole_approx = (
+                        cv2.approxPolyDP(hole_cnt, approx_eps, True)
+                        if approx_eps > 0.0
+                        else hole_cnt
+                    )
+                    hole_pts_work = hole_approx.reshape(-1, 2).astype(np.float64)
+                    if len(hole_pts_work) >= 3:
+                        hole_pts_svg = hole_pts_work.copy()
+                        hole_pts_svg[:, 0] *= sx
+                        hole_pts_svg[:, 1] *= sy
+                        sub_d = _contour_to_svg_subpath(hole_pts_svg, float(smooth))
+                        if sub_d:
+                            subpaths.append(sub_d)
+                            hole_polys_work.append(np.round(hole_pts_work).astype(np.int32))
+                child_idx = int(hier[child_idx][0])
+
+            path_d = " ".join(s for s in subpaths if s)
+            if not path_d:
+                continue
+            comps.append(
+                {
+                    "area": outer_area,
+                    "d": path_d,
+                    "outer_poly": np.round(outer_pts_work).astype(np.int32),
+                    "hole_polys": hole_polys_work,
+                }
+            )
+
+        if comps:
+            comps.sort(key=lambda item: item["area"], reverse=True)
+            layer_records.append(
+                {
+                    "rgb": rgb_tuple,
+                    "hex": _rgb_to_hex(rgb_tuple),
+                    "max_area": comps[0]["area"],
+                    "total_area": sum(c["area"] for c in comps),
+                    "comps": comps,
+                }
+            )
+
+    # 栅格化矢量层到同尺寸画布，执行 SSIM 像素自检
+    raster_canvas = np.empty((work_h, work_w, 3), dtype=np.uint8)
+    raster_canvas[:, :] = bg_rgb_for_ssim
+    for rec in layer_records:
+        fill_col = rec["rgb"]
+        for comp in rec["comps"]:
+            comp_mask = np.zeros((work_h, work_w), dtype=np.uint8)
+            cv2.fillPoly(comp_mask, [comp["outer_poly"]], 255)
+            for hpoly in comp["hole_polys"]:
+                cv2.fillPoly(comp_mask, [hpoly], 0)
+            raster_canvas[comp_mask > 0] = fill_col
+
+    ssim_val = _compute_ssim_numpy(ref_rgb, raster_canvas) if layer_records else (1.0 if int(fg_mask.sum()) == 0 else 0.0)
+
+    svg_lines = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{orig_w}" height="{orig_h}" viewBox="0 0 {orig_w} {orig_h}">'
+    ]
+    palette_hexes: list[str] = []
+    total_paths = 0
+    for layer_idx, rec in enumerate(layer_records, start=1):
+        hex_col = rec["hex"]
+        palette_hexes.append(hex_col)
+        svg_lines.append(f'  <g id="layer-color-{layer_idx:02d}" data-color="{html.escape(hex_col)}">')
+        for comp in rec["comps"]:
+            svg_lines.append(f'    <path d="{comp["d"]}" fill="{html.escape(hex_col)}" fill-rule="evenodd"/>')
+            total_paths += 1
+        svg_lines.append("  </g>")
+    svg_lines.append("</svg>\n")
+    svg_text = "\n".join(svg_lines)
+    svg_bytes = svg_text.encode("utf-8")
+
+    out_path = Path(out_svg)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    write_artifact(out_path, svg_bytes)
+
+    return {
+        "ok": True,
+        "source": str(src.resolve()),
+        "out_svg": str(out_path.resolve()),
+        "mode": mode_norm,
+        "colors_requested": int(colors),
+        "palette_hexes": palette_hexes,
+        "layer_count": len(layer_records),
+        "path_count": total_paths,
+        "size": [int(orig_w), int(orig_h)],
+        "ssim": round(float(ssim_val), 4),
+        "svg_bytes": len(svg_bytes),
+        "note": VECTORIZE_NOTE,
+    }
+
+
+def _main_vectorize(argv: list[str]) -> None:
+    parser = argparse.ArgumentParser(
+        prog="image_to_psd.py vectorize",
+        description="位图分层矢量化转可编辑 SVG（零外部二进制）。",
+    )
+    parser.add_argument("source", type=Path, help="输入 PNG/JPG 源图路径")
+    parser.add_argument("--out", type=Path, required=True, help="输出 SVG 路径")
+    parser.add_argument("--colors", type=int, default=6, help="聚类色彩数量（2..24，默认 6）")
+    parser.add_argument("--mode", choices=("color", "mono"), default="color", help="矢量化模式：color 或 mono")
+    parser.add_argument("--smooth", type=float, default=0.25, help="保角三次贝塞尔平滑系数（0.0..0.5，0 为折线）")
+    parser.add_argument("--simplify-eps", type=float, default=1.5, help="多边形化 Douglas-Peucker 容差（>=0.0）")
+    parser.add_argument("--keep-bg", action="store_true", help="保留纯色外框背景层（默认自动去底）")
+    parser.add_argument("--json", dest="as_json", action="store_true", help="以 JSON 格式输出元数据")
+    args = parser.parse_args(argv)
+    if args.as_json:
+        configure_utf8_stdio()
+    res = vectorize_image_to_svg(
+        args.source,
+        args.out,
+        colors=args.colors,
+        mode=args.mode,
+        smooth=args.smooth,
+        simplify_eps=args.simplify_eps,
+        remove_bg=not args.keep_bg,
+    )
+    if args.as_json:
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+    else:
+        print(res["out_svg"])
+
+
+def main(argv: list[str] | None = None) -> None:
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    if raw_argv and raw_argv[0] == "vectorize":
+        _main_vectorize(raw_argv[1:])
+        return
+
     parser = argparse.ArgumentParser(description="从 PNG 或 JPG 提取图层并导出 PSD。")
     parser.add_argument("sources", type=Path, nargs="+")
     destinations = parser.add_mutually_exclusive_group()
@@ -1658,14 +2147,16 @@ def main() -> None:
                         help="关闭调色前的自动稳健白平衡")
     parser.add_argument("--out-graded", type=Path, default=None,
                         help="工作室调色输出图片路径（PNG/JPG）")
+    parser.add_argument("--vectorize-out", type=Path, default=None,
+                        help="分层矢量化输出 SVG 路径（单独使用时可不导出 PSD）")
     parser.add_argument("--json", dest="as_json", action="store_true",
                         help="以 JSON 输出导出路径、实际引擎、图层列表、画布尺寸与核验图路径")
-    args = parser.parse_args()
+    args = parser.parse_args(raw_argv)
     if args.as_json:
         configure_utf8_stdio()
     batch = len(args.sources) > 1
-    if batch and (args.out or args.plan or args.mask or args.out_composite or args.out_crop or args.out_graded):
-        parser.error("--out、--plan、--mask、--out-composite、--out-crop 和 --out-graded 适用于单个源文件。")
+    if batch and (args.out or args.plan or args.mask or args.out_composite or args.out_crop or args.out_graded or args.vectorize_out):
+        parser.error("--out、--plan、--mask、--out-composite、--out-crop、--out-graded 和 --vectorize-out 适用于单个源文件。")
     if bool(args.composite_bg) != bool(args.out_composite):
         parser.error("--composite-bg 与 --out-composite 须同时指定。")
     if args.out_crop and not args.smart_crop:
@@ -1673,7 +2164,7 @@ def main() -> None:
     if args.out_graded and not args.grade:
         parser.error("--out-graded 须配合 --grade 使用。")
 
-    has_standalone_ops = bool(args.smart_crop or args.out_crop or args.grade or args.out_graded)
+    has_standalone_ops = bool(args.smart_crop or args.out_crop or args.grade or args.out_graded or args.vectorize_out)
     explicit_psd_ops = bool(
         args.out or args.out_dir or args.composite_bg or args.plan or args.mask
         or args.review_dir or args.editable_masks or args.decontaminate
@@ -1760,6 +2251,12 @@ def main() -> None:
             if grade_report["out_path"]:
                 meta["graded_out"] = grade_report["out_path"]
                 printed_paths.append(Path(grade_report["out_path"]))
+
+        if args.vectorize_out:
+            vec_res = vectorize_image_to_svg(source, args.vectorize_out)
+            meta["vectorize"] = vec_res
+            meta["vectorize_out"] = vec_res["out_svg"]
+            printed_paths.append(Path(vec_res["out_svg"]))
 
         records.append(meta)
         if not args.as_json:

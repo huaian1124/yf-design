@@ -1,4 +1,4 @@
-"""yf-design v5.16.0 全量并发与按依赖路由测试调度器。"""
+"""yf-design v5.17.0 全量并发与按依赖路由测试调度器。"""
 from __future__ import annotations
 
 import argparse
@@ -149,6 +149,7 @@ def main(argv: list[str] | None = None) -> int:
         "test_v5150_brand_portal.py": {"playwright", "cv2", "docx", "pymupdf"},
         "test_v5160_seed_and_css_health.py": set(),
         "test_v5160_fluid_email.py": {"playwright"},
+        "test_v5170_vectorize_dieline_impose.py": {"playwright", "cv2", "pymupdf"},
         "test_release_prune.py": set(),
     }
     split_targets = {
@@ -174,7 +175,7 @@ def main(argv: list[str] | None = None) -> int:
             jobs.append((path.stem, [chosen, "-X", "utf8", "-B", "-m", "unittest", f"tests.{path.stem}"]))
 
     heavy_priority = {
-        "test_v460_brand_guidelines": 0, "test_v500_flagship_integration": 0, "test_v570_brand_collateral": 0, "test_v570_bundle_review_v2": 0, "test_v580_arch_diagram": 0, "test_v580_viz18_upset": 0, "test_v590_apca_refiner": 0, "test_v590_vue_tokens_docs": 0, "test_v5100_campaign_pipeline": 0, "test_v5110_deck_preflight": 0, "test_v5120_docs_cvd_wc": 0, "test_v5130_mockup_dieline_barcode": 0, "test_v5140_intl_latex_distill": 0, "test_v5150_brand_portal": 0, "test_v5150_qrh_vdiff_suite": 0, "test_v5160_fluid_email": 0, "test_v5140_prisma_forest": 1, "test_v5120_cvd_a11y": 1, "test_v5110_visual_diff_review_v3": 1, "test_v5100_smartcrop_grading_tac": 1, "test_v510_ui_kit": 1, "test_v520_image_cards_cutout": 1, "test_v530_data_to_chart": 1, "test_v530_editorial_charts": 1, "test_v540_editorial_storyboard": 1, "test_v540_pgfplots_xlsx_upgrade": 1, "test_v550_ui_refiner_react": 1, "test_v560_cutout_psd_prepress": 1, "test_v560_product_flow_and_embedded_charts": 1, "test_v480_bundle_and_polish": 1, "test_v470_clinical_omics": 1, "test_v450_academic_poster": 2, "test_v440_university_presets": 3,
+        "test_v460_brand_guidelines": 0, "test_v500_flagship_integration": 0, "test_v570_brand_collateral": 0, "test_v570_bundle_review_v2": 0, "test_v580_arch_diagram": 0, "test_v580_viz18_upset": 0, "test_v590_apca_refiner": 0, "test_v590_vue_tokens_docs": 0, "test_v5100_campaign_pipeline": 0, "test_v5110_deck_preflight": 0, "test_v5120_docs_cvd_wc": 0, "test_v5130_mockup_dieline_barcode": 0, "test_v5140_intl_latex_distill": 0, "test_v5150_brand_portal": 0, "test_v5150_qrh_vdiff_suite": 0, "test_v5160_fluid_email": 0, "test_v5170_vectorize_dieline_impose": 0, "test_v5140_prisma_forest": 1, "test_v5120_cvd_a11y": 1, "test_v5110_visual_diff_review_v3": 1, "test_v5100_smartcrop_grading_tac": 1, "test_v510_ui_kit": 1, "test_v520_image_cards_cutout": 1, "test_v530_data_to_chart": 1, "test_v530_editorial_charts": 1, "test_v540_editorial_storyboard": 1, "test_v540_pgfplots_xlsx_upgrade": 1, "test_v550_ui_refiner_react": 1, "test_v560_cutout_psd_prepress": 1, "test_v560_product_flow_and_embedded_charts": 1, "test_v480_bundle_and_polish": 1, "test_v470_clinical_omics": 1, "test_v450_academic_poster": 2, "test_v440_university_presets": 3,
         "test_v440_thesis_fixer": 3, "test_v420_longtable_showcase": 4, "test_v430_diagram_composer": 5, "test_v430_advanced_figures": 6,
         "test_v420_thesis_audit": 5, "test_v420_figure_composer": 6,
         "test_v410_thesis_gbt7714": 3, "test_v410_poster_studio": 4, "test_v400_cli_showcase_hardening": 5,

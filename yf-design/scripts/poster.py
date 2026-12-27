@@ -48,6 +48,11 @@ SIZE_ALIASES = {
     "a4": "210x297mm",
     "a3": "297x420mm",
 }
+IMPOSE_SHEETS_MM: dict[str, tuple[float, float]] = {
+    "A4": (210.0, 297.0),
+    "A3": (297.0, 420.0),
+    "SRA3": (320.0, 450.0),
+}
 EMOJI_RE = re.compile(r"[\U0001F300-\U0001FAFF\u2600-\u26FF\u2700-\u27BF]")
 CLICHE_NAME_RE = re.compile(
     r"(?i)\b(?:sarah\s+chen|marcus\s+chen|alex\s+rivera|emily\s+zhang|elena\s+rostova|john\s+doe|jane\s+doe|acme\s+corp|techcorp|innovatex)\b|某某科技|示例有限公司"
@@ -624,6 +629,42 @@ def apply_print_prepress(
     }
 
 
+def _load_rgb_image(image_or_path: Path | str | bytes | Any):
+    """统一将 Path / str / bytes / PIL.Image 载入为 RGB PIL.Image。"""
+    from PIL import Image
+
+    if isinstance(image_or_path, Image.Image):
+        return image_or_path.convert("RGB")
+    if isinstance(image_or_path, (bytes, bytearray)):
+        with Image.open(BytesIO(image_or_path)) as opened:
+            return opened.convert("RGB")
+    if isinstance(image_or_path, (str, Path)):
+        src_path = Path(image_or_path)
+        if not src_path.is_file():
+            raise FileNotFoundError(f"未找到输入图像：{src_path}")
+        with Image.open(src_path) as opened:
+            return opened.convert("RGB")
+    raise TypeError("image_or_path 须为 Path、str、bytes 或 PIL.Image.Image。")
+
+
+def _compute_gcr_cmyk(rgb_f32: Any, gcr_strength: float = 0.75) -> tuple[Any, Any, Any, Any, Any]:
+    """物理合理的 RGB→CMYK GCR/UCA 数值近似公式，返回 (C, M, Y, K, TAC%)。"""
+    import numpy as np
+
+    r, g, b = rgb_f32[..., 0], rgb_f32[..., 1], rgb_f32[..., 2]
+    c0 = 1.0 - r
+    m0 = 1.0 - g
+    y0 = 1.0 - b
+    k_base = np.minimum(np.minimum(c0, m0), y0)
+    k = np.clip(k_base * 0.95, 0.0, 1.0)
+    ucr = 0.25 * float(np.clip(gcr_strength, 0.0, 1.0)) / 0.75
+    c = np.clip(c0 - ucr * k, 0.0, 1.0)
+    m = np.clip(m0 - ucr * k, 0.0, 1.0)
+    y = np.clip(y0 - ucr * k, 0.0, 1.0)
+    tac = (c + m + y + k) * 100.0
+    return c, m, y, k, tac
+
+
 def check_print_ink_coverage(
     image_or_path: Path | str | bytes | Any,
     *,
@@ -639,31 +680,10 @@ def check_print_ink_coverage(
     if limit <= 0.0:
         raise ValueError("max_tac_pct 须为正数。")
 
-    if isinstance(image_or_path, Image.Image):
-        art = image_or_path.convert("RGB")
-    elif isinstance(image_or_path, (bytes, bytearray)):
-        with Image.open(BytesIO(image_or_path)) as opened:
-            art = opened.convert("RGB")
-    elif isinstance(image_or_path, (str, Path)):
-        with Image.open(Path(image_or_path)) as opened:
-            art = opened.convert("RGB")
-    else:
-        raise TypeError("image_or_path 须为 Path、str、bytes 或 PIL.Image.Image。")
-
+    art = _load_rgb_image(image_or_path)
     rgb = np.asarray(art, dtype=np.float32) / 255.0
     r, g, b = rgb[..., 0], rgb[..., 1], rgb[..., 2]
-
-    # 物理合理的 GCR/UCA 数值近似公式
-    c0 = 1.0 - r
-    m0 = 1.0 - g
-    y0 = 1.0 - b
-    k_base = np.minimum(np.minimum(c0, m0), y0)
-    k = np.clip(k_base * 0.95, 0.0, 1.0)
-    ucr = 0.25 * float(np.clip(gcr_strength, 0.0, 1.0)) / 0.75
-    c = np.clip(c0 - ucr * k, 0.0, 1.0)
-    m = np.clip(m0 - ucr * k, 0.0, 1.0)
-    y = np.clip(y0 - ucr * k, 0.0, 1.0)
-    tac = (c + m + y + k) * 100.0
+    c, m, y, k, tac = _compute_gcr_cmyk(rgb, gcr_strength=gcr_strength)
 
     max_tac = float(tac.max())
     p99_tac = float(np.percentile(tac, 99))
@@ -780,6 +800,480 @@ def check_print_ink_coverage(
     }
 
 
+def impose_pdf_nup(
+    src_pdf: Path | str,
+    out_pdf: Path | str,
+    *,
+    sheet: str = "SRA3",
+    bleed_mm: float = 3.0,
+    gutter_mm: float = 4.0,
+    margin_mm: float = 12.0,
+    duplex_back_pdf: Path | str | None = None,
+    orientation: str = "auto",
+    crop_marks: bool = True,
+) -> dict[str, Any]:
+    """纯 PyMuPDF N-up 印刷拼版引擎：支持 SRA3/A3/A4 自动最优排布、双面镜像套印、外围裁切线与十字套准靶心。"""
+    sheet_key = str(sheet).strip().upper()
+    if sheet_key not in IMPOSE_SHEETS_MM:
+        raise ValueError(f"不支持的印张规格 {sheet!r}，可选：{', '.join(IMPOSE_SHEETS_MM)}。")
+
+    orient = str(orientation).strip().lower()
+    if orient not in ("auto", "portrait", "landscape"):
+        raise ValueError(f"不支持的排版方向 {orientation!r}，仅允许 auto | portrait | landscape。")
+
+    bleed_val = float(bleed_mm)
+    gutter_val = float(gutter_mm)
+    margin_val = float(margin_mm)
+    if bleed_val < 0.0:
+        raise ValueError("bleed_mm 不能为负数。")
+    if gutter_val < 0.0:
+        raise ValueError("gutter_mm 不能为负数。")
+    if margin_val < 4.0:
+        raise ValueError("margin_mm 不能小于 4.0mm（需保留外围裁切线与套准靶心安全区）。")
+
+    src_path = Path(src_pdf)
+    if not src_path.is_file():
+        raise FileNotFoundError(f"未找到正面源 PDF：{src_path}")
+
+    back_path: Path | None = None
+    if duplex_back_pdf is not None:
+        back_path = Path(duplex_back_pdf)
+        if not back_path.is_file():
+            raise FileNotFoundError(f"未找到背面源 PDF：{back_path}")
+
+    pymupdf = import_pymupdf()
+    mm_per_pt = 25.4 / 72.0
+    pt_per_mm = 72.0 / 25.4
+
+    def _mm2pt(mm_val: float) -> float:
+        return mm_val * pt_per_mm
+
+    src_doc = pymupdf.open(str(src_path))
+    back_doc = pymupdf.open(str(back_path)) if back_path is not None else None
+    out_doc = pymupdf.open()
+    try:
+        if src_doc.page_count < 1:
+            raise ValueError(f"正面源 PDF 不包含任何页面：{src_path}")
+        if back_doc is not None and back_doc.page_count < 1:
+            raise ValueError(f"背面源 PDF 不包含任何页面：{back_path}")
+
+        src_rect = src_doc[0].rect
+        item_w_mm = float(src_rect.width) * mm_per_pt
+        item_h_mm = float(src_rect.height) * mm_per_pt
+        if item_w_mm <= 0.0 or item_h_mm <= 0.0:
+            raise ValueError("源 PDF 第 0 页尺寸无效。")
+
+        footer_reserve_mm = 7.5 if crop_marks else 0.0
+
+        def _fit_grid(sw: float, sh: float) -> tuple[int, int]:
+            avail_w = sw - 2.0 * margin_val
+            avail_h = sh - 2.0 * margin_val - footer_reserve_mm
+            if avail_w + 1e-6 < item_w_mm or avail_h + 1e-6 < item_h_mm:
+                return (0, 0)
+            c_cnt = int((avail_w + gutter_val + 1e-6) // (item_w_mm + gutter_val))
+            r_cnt = int((avail_h + gutter_val + 1e-6) // (item_h_mm + gutter_val))
+            return (max(0, c_cnt), max(0, r_cnt))
+
+        base_w, base_h = IMPOSE_SHEETS_MM[sheet_key]
+        portrait_dims = (min(base_w, base_h), max(base_w, base_h))
+        landscape_dims = (max(base_w, base_h), min(base_w, base_h))
+
+        if orient == "portrait":
+            sheet_w, sheet_h = portrait_dims
+            cols, rows = _fit_grid(sheet_w, sheet_h)
+        elif orient == "landscape":
+            sheet_w, sheet_h = landscape_dims
+            cols, rows = _fit_grid(sheet_w, sheet_h)
+        else:
+            p_cols, p_rows = _fit_grid(*portrait_dims)
+            l_cols, l_rows = _fit_grid(*landscape_dims)
+            p_nup = p_cols * p_rows
+            l_nup = l_cols * l_rows
+            item_is_landscape = item_w_mm > item_h_mm
+            if l_nup > p_nup or (l_nup == p_nup and item_is_landscape):
+                sheet_w, sheet_h = landscape_dims
+                cols, rows = l_cols, l_rows
+            else:
+                sheet_w, sheet_h = portrait_dims
+                cols, rows = p_cols, p_rows
+
+        if cols <= 0 or rows <= 0:
+            raise ValueError(
+                f"单件尺寸 {item_w_mm:.1f}x{item_h_mm:.1f}mm 超出 {sheet_key} 印张可用区域"
+                f"（margin={margin_val:.1f}mm），请更换更大印张或缩小单件尺寸。"
+            )
+
+        has_bleed_trim = (
+            bleed_val > 0.0
+            and item_w_mm > 4.0 * bleed_val + 10.0
+            and item_h_mm > 4.0 * bleed_val + 10.0
+        )
+        effective_bleed = bleed_val if has_bleed_trim else 0.0
+        trim_w = item_w_mm - 2.0 * effective_bleed
+        trim_h = item_h_mm - 2.0 * effective_bleed
+
+        grid_w = cols * item_w_mm + max(0, cols - 1) * gutter_val
+        grid_h = rows * item_h_mm + max(0, rows - 1) * gutter_val
+        origin_x = (sheet_w - grid_w) / 2.0
+        origin_y = ((sheet_h - footer_reserve_mm) - grid_h) / 2.0
+
+        mark_rgb = (0x18 / 255.0, 0x18 / 255.0, 0x18 / 255.0)
+        mark_len = 4.5
+        mark_gap = 1.5
+        total_pages = 2 if back_doc is not None else 1
+
+        x_edges = sorted(
+            {round(origin_x + c * (item_w_mm + gutter_val) + effective_bleed, 4) for c in range(cols)}
+            | {
+                round(origin_x + c * (item_w_mm + gutter_val) + item_w_mm - effective_bleed, 4)
+                for c in range(cols)
+            }
+        )
+        y_edges = sorted(
+            {round(origin_y + r * (item_h_mm + gutter_val) + effective_bleed, 4) for r in range(rows)}
+            | {
+                round(origin_y + r * (item_h_mm + gutter_val) + item_h_mm - effective_bleed, 4)
+                for r in range(rows)
+            }
+        )
+
+        def _render_sheet_page(page_source_doc, *, mirrored: bool, page_num: int) -> None:
+            page = out_doc.new_page(width=_mm2pt(sheet_w), height=_mm2pt(sheet_h))
+            src_page_cnt = max(1, int(page_source_doc.page_count))
+            for r in range(rows):
+                for c in range(cols):
+                    idx = r * cols + c
+                    col_idx = (cols - 1 - c) if mirrored else c
+                    x0 = origin_x + col_idx * (item_w_mm + gutter_val)
+                    y0 = origin_y + r * (item_h_mm + gutter_val)
+                    rect = pymupdf.Rect(
+                        _mm2pt(x0),
+                        _mm2pt(y0),
+                        _mm2pt(x0 + item_w_mm),
+                        _mm2pt(y0 + item_h_mm),
+                    )
+                    page.show_pdf_page(rect, page_source_doc, idx % src_page_cnt)
+
+            if not crop_marks:
+                return
+
+            shape = page.new_shape()
+            # 外围裁切线刻度严格位于整张拼版网格出血区之外，对准每个单元的真实成品裁切边
+            top_y1 = origin_y - mark_gap
+            top_y0 = max(1.0, top_y1 - mark_len)
+            bot_y0 = origin_y + grid_h + mark_gap
+            bot_y1 = min(sheet_h - 6.8, bot_y0 + mark_len)
+            for xe in x_edges:
+                if top_y1 > top_y0:
+                    shape.draw_line(
+                        pymupdf.Point(_mm2pt(xe), _mm2pt(top_y0)),
+                        pymupdf.Point(_mm2pt(xe), _mm2pt(top_y1)),
+                    )
+                if bot_y1 > bot_y0:
+                    shape.draw_line(
+                        pymupdf.Point(_mm2pt(xe), _mm2pt(bot_y0)),
+                        pymupdf.Point(_mm2pt(xe), _mm2pt(bot_y1)),
+                    )
+
+            left_x1 = origin_x - mark_gap
+            left_x0 = max(1.0, left_x1 - mark_len)
+            right_x0 = origin_x + grid_w + mark_gap
+            right_x1 = min(sheet_w - 1.0, right_x0 + mark_len)
+            for ye in y_edges:
+                if left_x1 > left_x0:
+                    shape.draw_line(
+                        pymupdf.Point(_mm2pt(left_x0), _mm2pt(ye)),
+                        pymupdf.Point(_mm2pt(left_x1), _mm2pt(ye)),
+                    )
+                if right_x1 > right_x0:
+                    shape.draw_line(
+                        pymupdf.Point(_mm2pt(right_x0), _mm2pt(ye)),
+                        pymupdf.Point(_mm2pt(right_x1), _mm2pt(ye)),
+                    )
+
+            # 四角标准十字套准靶心（外圆 r=2.4mm + 十字线 ±3.8mm）
+            reg_pad = min(max(4.8, margin_val * 0.48), 6.5)
+            reg_bot_y = sheet_h - max(reg_pad, 9.2)
+            reg_centers = (
+                (reg_pad, reg_pad),
+                (sheet_w - reg_pad, reg_pad),
+                (reg_pad, reg_bot_y),
+                (sheet_w - reg_pad, reg_bot_y),
+            )
+            for cx, cy in reg_centers:
+                shape.draw_circle(pymupdf.Point(_mm2pt(cx), _mm2pt(cy)), _mm2pt(2.4))
+                shape.draw_line(
+                    pymupdf.Point(_mm2pt(cx - 3.8), _mm2pt(cy)),
+                    pymupdf.Point(_mm2pt(cx + 3.8), _mm2pt(cy)),
+                )
+                shape.draw_line(
+                    pymupdf.Point(_mm2pt(cx), _mm2pt(cy - 3.8)),
+                    pymupdf.Point(_mm2pt(cx), _mm2pt(cy + 3.8)),
+                )
+            shape.finish(color=mark_rgb, width=0.3)
+            shape.commit()
+
+            side_label = "BACK MIRRORED" if mirrored else "FRONT"
+            if has_bleed_trim:
+                size_info = (
+                    f"Item(w/bleed) {item_w_mm:.1f}x{item_h_mm:.1f}mm | "
+                    f"Trim {trim_w:.1f}x{trim_h:.1f}mm | "
+                    f"Bleed {effective_bleed:.1f}mm"
+                )
+            else:
+                size_info = f"Trim {trim_w:.1f}x{trim_h:.1f}mm | Bleed 0.0mm"
+            info_text = (
+                f"{sheet_key} {sheet_w:.0f}x{sheet_h:.0f}mm | "
+                f"{cols * rows}-up ({cols}x{rows}) | "
+                f"{size_info} | Gutter {gutter_val:.1f}mm | "
+                f"{side_label} (Page {page_num}/{total_pages})"
+            )
+            page.insert_text(
+                pymupdf.Point(_mm2pt(max(6.0, origin_x)), _mm2pt(sheet_h - 2.8)),
+                info_text,
+                fontsize=8.5,
+                fontname="helv",
+                color=mark_rgb,
+            )
+
+        _render_sheet_page(src_doc, mirrored=False, page_num=1)
+        if back_doc is not None:
+            _render_sheet_page(back_doc, mirrored=True, page_num=2)
+
+        out_path = Path(out_pdf)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        write_artifact(out_path, out_doc.tobytes(deflate=True))
+    finally:
+        out_doc.close()
+        src_doc.close()
+        if back_doc is not None:
+            back_doc.close()
+
+    return {
+        "ok": True,
+        "source_pdf": str(src_path.resolve()),
+        "out_pdf": str(Path(out_pdf).resolve()),
+        "sheet": sheet_key,
+        "sheet_mm": [round(sheet_w, 2), round(sheet_h, 2)],
+        "item_mm": [round(item_w_mm, 2), round(item_h_mm, 2)],
+        "trim_mm": [round(trim_w, 2), round(trim_h, 2)],
+        "cols": cols,
+        "rows": rows,
+        "nup": cols * rows,
+        "page_count": total_pages,
+        "duplex": bool(back_path is not None),
+        "bleed_mm": effective_bleed,
+        "gutter_mm": gutter_val,
+    }
+
+
+def render_cmyk_separation_proof(
+    image_or_path: Path | str | bytes | Any,
+    out_png: Path | str,
+    *,
+    max_tac_pct: float = 300.0,
+    gcr_strength: float = 0.75,
+) -> dict[str, Any]:
+    """渲染高清晰度 CMYK 四色印版分色与 TAC 超墨校样图（GCR 数学近似）。"""
+    import numpy as np
+    from PIL import Image, ImageDraw, ImageFont
+
+    limit = float(max_tac_pct)
+    if limit <= 0.0:
+        raise ValueError("max_tac_pct 须为正数。")
+
+    art = _load_rgb_image(image_or_path)
+    rgb = np.asarray(art, dtype=np.float32) / 255.0
+    r, g, b = rgb[..., 0], rgb[..., 1], rgb[..., 2]
+    c, m, y, k, tac = _compute_gcr_cmyk(rgb, gcr_strength=gcr_strength)
+
+    max_tac = float(tac.max())
+    over_mask = tac > limit
+    over_pixels = int(over_mask.sum())
+    over_ratio = float(over_pixels / max(1, int(tac.size)))
+    passed = over_ratio <= 0.005
+
+    mean_ink_pct = {
+        "C": round(float(c.mean() * 100.0), 2),
+        "M": round(float(m.mean() * 100.0), 2),
+        "Y": round(float(y.mean() * 100.0), 2),
+        "K": round(float(k.mean() * 100.0), 2),
+    }
+    max_ink_pct = {
+        "C": round(float(c.max() * 100.0), 2),
+        "M": round(float(m.max() * 100.0), 2),
+        "Y": round(float(y.max() * 100.0), 2),
+        "K": round(float(k.max() * 100.0), 2),
+    }
+
+    # 构建 TAC 超墨区热力叠印图（淡灰底图 + 琥珀预警 + 高亮品红超墨）
+    gray = (0.299 * r + 0.587 * g + 0.114 * b) * 255.0
+    tac_base = np.stack([gray, gray, gray], axis=-1) * 0.58 + 96.0
+    warn_low = min(240.0, limit)
+    warn_mask = (tac >= warn_low) & (~over_mask)
+    if np.any(warn_mask):
+        amber = np.array([245.0, 176.0, 48.0], dtype=np.float32)
+        tac_base[warn_mask] = 0.40 * tac_base[warn_mask] + 0.60 * amber
+    if np.any(over_mask):
+        magenta = np.array([232.0, 28.0, 128.0], dtype=np.float32)
+        tac_base[over_mask] = 0.15 * tac_base[over_mask] + 0.85 * magenta
+    tac_vis = Image.fromarray(np.clip(np.rint(tac_base), 0, 255).astype(np.uint8), mode="RGB")
+
+    # 独立灰度印版（0% 墨量=纯白 255，100% 墨量=纯黑 0）
+    plates = [
+        ("C", "青版 Cyan (C)", (0, 147, 208), c),
+        ("M", "品红版 Magenta (M)", (204, 0, 107), m),
+        ("Y", "黄版 Yellow (Y)", (224, 180, 0), y),
+        ("K", "黑版 Black (K)", (26, 26, 26), k),
+    ]
+
+    canvas_w, canvas_h = 1800, 1140
+    header_h = 84
+    footer_h = 48
+    pad = 26
+    gap = 20
+    body_top = header_h + 20
+    body_h = canvas_h - body_top - footer_h - 18
+    left_w = 520
+    right_x = pad + left_w + gap
+    right_w = canvas_w - right_x - pad
+    cell_w = (right_w - gap) // 2
+    cell_h = (body_h - gap) // 2
+
+    canvas = Image.new("RGB", (canvas_w, canvas_h), (244, 245, 247))
+    draw = ImageDraw.Draw(canvas)
+
+    cjk_font_path = find_system_font(cjk=True) or find_system_font(cjk=False)
+
+    def _font(sz: int):
+        if cjk_font_path is not None:
+            try:
+                return ImageFont.truetype(str(cjk_font_path), sz)
+            except OSError:
+                return ImageFont.load_default()
+        return ImageFont.load_default()
+
+    f_title = _font(26)
+    f_metric = _font(17)
+    f_badge = _font(16)
+    f_card = _font(17)
+    f_small = _font(14)
+
+    # 顶部深色标题栏
+    draw.rectangle((0, 0, canvas_w, header_h), fill=(24, 27, 32))
+    draw.text((pad, 25), "CMYK 四色印版分色与总墨量校样（GCR 近似）", fill=(248, 249, 251), font=f_title)
+
+    badge_text = "达标 PASS" if passed else "超墨预警 WARN"
+    badge_bg = (30, 122, 76) if passed else (201, 36, 91)
+    bb = draw.textbbox((0, 0), badge_text, font=f_badge)
+    bw = (bb[2] - bb[0]) + 28
+    bh = 34
+    bx1 = canvas_w - pad
+    bx0 = bx1 - bw
+    by0 = (header_h - bh) // 2
+    draw.rounded_rectangle((bx0, by0, bx1, by0 + bh), radius=6, fill=badge_bg)
+    draw.text((bx0 + 14, by0 + 7), badge_text, fill=(255, 255, 255), font=f_badge)
+
+    over_str = "<0.01%" if (over_pixels > 0 and over_ratio * 100.0 < 0.01) else f"{over_ratio * 100.0:.2f}%"
+    summary_text = f"Max TAC {max_tac:.1f}% / 限值 {limit:.0f}%  ·  超限像素 {over_str}"
+    sb = draw.textbbox((0, 0), summary_text, font=f_metric)
+    sw = sb[2] - sb[0]
+    draw.text((bx0 - 22 - sw, (header_h - (sb[3] - sb[1])) // 2 - 2), summary_text, fill=(214, 220, 228), font=f_metric)
+
+    def _fit_paste(img_rgb: Image.Image, box: tuple[int, int, int, int]) -> None:
+        x0, y0, x1, y1 = box
+        bw_in = max(1, x1 - x0)
+        bh_in = max(1, y1 - y0)
+        scale_f = min(bw_in / max(1, img_rgb.width), bh_in / max(1, img_rgb.height))
+        nw = max(1, int(round(img_rgb.width * scale_f)))
+        nh = max(1, int(round(img_rgb.height * scale_f)))
+        resized = img_rgb.resize((nw, nh), Image.Resampling.LANCZOS)
+        px = x0 + (bw_in - nw) // 2
+        py = y0 + (bh_in - nh) // 2
+        canvas.paste(resized, (px, py))
+        draw.rectangle((px - 1, py - 1, px + nw, py + nh), outline=(200, 206, 214), width=1)
+
+    def _draw_card(x0: int, y0: int, w: int, h: int, title: str, right_text: str = "", dot_rgb: tuple[int, int, int] | None = None) -> tuple[int, int, int, int]:
+        x1, y1 = x0 + w, y0 + h
+        draw.rounded_rectangle((x0, y0, x1, y1), radius=8, fill=(255, 255, 255), outline=(216, 220, 226), width=1)
+        head_h = 44
+        draw.line((x0 + 1, y0 + head_h, x1 - 1, y0 + head_h), fill=(232, 235, 240), width=1)
+        tx = x0 + 16
+        if dot_rgb is not None:
+            draw.ellipse((tx, y0 + 14, tx + 16, y0 + 30), fill=dot_rgb, outline=(180, 185, 192))
+            tx += 24
+        draw.text((tx, y0 + 11), title, fill=(32, 36, 42), font=f_card)
+        if right_text:
+            rb = draw.textbbox((0, 0), right_text, font=f_small)
+            rw = rb[2] - rb[0]
+            draw.text((x1 - 16 - rw, y0 + 14), right_text, fill=(92, 99, 110), font=f_small)
+        return (x0 + 16, y0 + head_h + 14, x1 - 16, y1 - 16)
+
+    # 左侧上：原图预览
+    orig_inner = _draw_card(pad, body_top, left_w, cell_h, "原图预览 (Composite RGB)", f"{art.width}×{art.height}px")
+    draw.rectangle(orig_inner, fill=(238, 240, 244))
+    _fit_paste(art, (orig_inner[0] + 8, orig_inner[1] + 8, orig_inner[2] - 8, orig_inner[3] - 8))
+
+    # 左侧下：TAC 超墨区热力叠印图 + 分档图例
+    tac_y0 = body_top + cell_h + gap
+    tac_inner = _draw_card(pad, tac_y0, left_w, cell_h, "TAC 超墨热力叠印", f"限值 {limit:.0f}%")
+    legend_h = 30
+    tac_img_box = (tac_inner[0], tac_inner[1], tac_inner[2], tac_inner[3] - legend_h - 6)
+    draw.rectangle(tac_img_box, fill=(238, 240, 244))
+    _fit_paste(tac_vis, (tac_img_box[0] + 8, tac_img_box[1] + 8, tac_img_box[2] - 8, tac_img_box[3] - 8))
+
+    leg_y = tac_inner[3] - legend_h + 6
+    leg_x = tac_inner[0] + 2
+    for sw_col, sw_txt in (
+        ((176, 180, 186), f"<{warn_low:.0f}% 安全"),
+        ((245, 176, 48), f"{warn_low:.0f}-{limit:.0f}% 预警"),
+        ((232, 28, 128), f">{limit:.0f}% 超限"),
+    ):
+        draw.rectangle((leg_x, leg_y + 3, leg_x + 14, leg_y + 17), fill=sw_col, outline=(160, 165, 172))
+        draw.text((leg_x + 20, leg_y), sw_txt, fill=(68, 74, 84), font=f_small)
+        lb = draw.textbbox((0, 0), sw_txt, font=f_small)
+        leg_x += 20 + (lb[2] - lb[0]) + 18
+
+    # 右侧 2×2：C / M / Y / K 四张独立灰度印版
+    for idx, (ch_key, ch_title, dot_col, ch_arr) in enumerate(plates):
+        gr = idx // 2
+        gc = idx % 2
+        cx0 = right_x + gc * (cell_w + gap)
+        cy0 = body_top + gr * (cell_h + gap)
+        stat_str = f"Mean {mean_ink_pct[ch_key]:.1f}% · Max {max_ink_pct[ch_key]:.1f}%"
+        inner = _draw_card(cx0, cy0, cell_w, cell_h, ch_title, stat_str, dot_rgb=dot_col)
+        draw.rectangle(inner, fill=(238, 240, 244))
+        plate_u8 = np.clip(np.rint((1.0 - ch_arr) * 255.0), 0, 255).astype(np.uint8)
+        plate_img = Image.fromarray(plate_u8, mode="L").convert("RGB")
+        _fit_paste(plate_img, (inner[0] + 8, inner[1] + 8, inner[2] - 8, inner[3] - 8))
+
+    # 底部页脚诚实声明
+    footer_y0 = canvas_h - footer_h
+    draw.rectangle((0, footer_y0, canvas_w, canvas_h), fill=(234, 236, 240))
+    draw.line((0, footer_y0, canvas_w, footer_y0), fill=(210, 214, 222), width=1)
+    footer_note = "注：本图为 GCR 数学近似四色分色校样，正式上机印刷前须以印刷厂 ICC Profile / RIP 挂网分色为准。"
+    draw.text((pad, footer_y0 + 15), footer_note, fill=(84, 90, 100), font=f_small)
+
+    out_path = Path(out_png)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    buf = BytesIO()
+    canvas.save(buf, format="PNG")
+    write_artifact(out_path, buf.getvalue())
+
+    return {
+        "ok": True,
+        "out_png": str(out_path.resolve()),
+        "size": [canvas_w, canvas_h],
+        "mean_ink_pct": mean_ink_pct,
+        "max_ink_pct": max_ink_pct,
+        "max_tac_pct_limit": float(limit),
+        "max_tac_pct_actual": round(max_tac, 2),
+        "over_limit_ratio": round(over_ratio, 6),
+        "passed": bool(passed),
+        "note": "基于 GCR 数学模型的近似四色印版分色校样，正式上机印刷前须以印刷厂 ICC Profile / RIP 分色为准。",
+    }
+
+
 def render(
     html: str,
     size: Size,
@@ -798,6 +1292,8 @@ def render(
     check_tac: bool = False,
     max_tac_pct: float = 300.0,
     tac_heatmap_out: Path | None = None,
+    separate_cmyk: bool = False,
+    cmyk_proof_out: Path | None = None,
 ) -> dict[str, bytes]:
     with open_browser() as browser:
         return render_in_browser(
@@ -807,6 +1303,7 @@ def render(
             psd_grouped=psd_grouped, bleed_mm=bleed_mm, crop_marks=crop_marks,
             prepress_swatches=prepress_swatches, check_tac=check_tac,
             max_tac_pct=max_tac_pct, tac_heatmap_out=tac_heatmap_out,
+            separate_cmyk=separate_cmyk, cmyk_proof_out=cmyk_proof_out,
         )
 
 
@@ -829,6 +1326,8 @@ def render_in_browser(
     check_tac: bool = False,
     max_tac_pct: float = 300.0,
     tac_heatmap_out: Path | None = None,
+    separate_cmyk: bool = False,
+    cmyk_proof_out: Path | None = None,
 ) -> dict[str, bytes]:
     dpr = max(1.0, float(scale))
     page = browser.new_page(viewport=size.viewport, offline=True, device_scale_factor=dpr)
@@ -924,6 +1423,15 @@ def render_in_browser(
             )
             if report is not None:
                 report["tac"] = tac_result
+        if separate_cmyk and cmyk_proof_out is not None:
+            sep_png = outputs.get("png") or poster.screenshot(type="png", animations="disabled")
+            sep_result = render_cmyk_separation_proof(
+                sep_png,
+                cmyk_proof_out,
+                max_tac_pct=max_tac_pct,
+            )
+            if report is not None:
+                report["cmyk_proof"] = sep_result
         return outputs
 
     finally:
@@ -941,7 +1449,75 @@ def write_artifact(path: Path, content: bytes) -> None:
             temp.unlink(missing_ok=True)
 
 
+def _run_impose_cli(sub_argv: list[str]) -> None:
+    parser = argparse.ArgumentParser(
+        prog="poster.py impose",
+        description="N-up 印刷拼版引擎：支持 SRA3/A3/A4 自动排布、双面镜像套印与专业裁切线。",
+    )
+    parser.add_argument("src_pdf", type=Path, help="单件源 PDF（读取第 0 页）")
+    parser.add_argument("--out", required=True, type=Path, help="输出拼版 PDF 路径")
+    parser.add_argument("--sheet", default="SRA3", help="印张规格：A4 | A3 | SRA3（默认 SRA3）")
+    parser.add_argument("--bleed-mm", type=float, default=3.0, help="出血毫米数（默认 3.0）")
+    parser.add_argument("--gutter-mm", type=float, default=4.0, help="行列间距毫米数（默认 4.0）")
+    parser.add_argument("--margin-mm", type=float, default=12.0, help="印张四周安全边距毫米数（默认 12.0）")
+    parser.add_argument("--duplex-back", type=Path, default=None, help="双面印刷背面源 PDF（自动水平镜像套印）")
+    parser.add_argument("--orientation", default="auto", choices=("auto", "portrait", "landscape"), help="印张方向")
+    parser.add_argument("--no-crop-marks", action="store_true", help="关闭外围裁切线、十字套准靶心与印张信息条")
+    parser.add_argument("--json", action="store_true", help="以 JSON 输出结果")
+    args = parser.parse_args(sub_argv)
+    if args.json:
+        configure_utf8_stdio()
+    res = impose_pdf_nup(
+        args.src_pdf,
+        args.out,
+        sheet=args.sheet,
+        bleed_mm=args.bleed_mm,
+        gutter_mm=args.gutter_mm,
+        margin_mm=args.margin_mm,
+        duplex_back_pdf=args.duplex_back,
+        orientation=args.orientation,
+        crop_marks=not args.no_crop_marks,
+    )
+    if args.json:
+        print(json.dumps(res, ensure_ascii=False, separators=(",", ":")))
+    else:
+        print(f"{res['out_pdf']} ({res['sheet']} {res['nup']}-up {res['cols']}x{res['rows']}, pages={res['page_count']})")
+
+
+def _run_separate_cmyk_cli(sub_argv: list[str]) -> None:
+    parser = argparse.ArgumentParser(
+        prog="poster.py separate-cmyk",
+        description="CMYK 四色印版分色与 TAC 超墨校样图生成（GCR 近似）。",
+    )
+    parser.add_argument("image", type=Path, help="输入图像路径（PNG/JPG/WebP）")
+    parser.add_argument("--out", required=True, type=Path, help="输出校样 PNG 路径")
+    parser.add_argument("--max-tac-pct", type=float, default=300.0, help="总墨量上限百分比（默认 300.0）")
+    parser.add_argument("--gcr", type=float, default=0.75, help="GCR 灰成分替代强度 0..1（默认 0.75）")
+    parser.add_argument("--json", action="store_true", help="以 JSON 输出结果")
+    args = parser.parse_args(sub_argv)
+    if args.json:
+        configure_utf8_stdio()
+    res = render_cmyk_separation_proof(
+        args.image,
+        args.out,
+        max_tac_pct=args.max_tac_pct,
+        gcr_strength=args.gcr,
+    )
+    if args.json:
+        print(json.dumps(res, ensure_ascii=False, separators=(",", ":")))
+    else:
+        print(f"{res['out_png']} (Max TAC {res['max_tac_pct_actual']:.1f}%, passed={res['passed']})")
+
+
 def main(argv: list[str] | None = None) -> None:
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    if raw_argv and raw_argv[0] == "impose":
+        _run_impose_cli(raw_argv[1:])
+        return
+    if raw_argv and raw_argv[0] == "separate-cmyk":
+        _run_separate_cmyk_cli(raw_argv[1:])
+        return
+
     parser = argparse.ArgumentParser(description="构建离线可编辑海报，导出本地交付文件。")
     parser.add_argument("source", nargs="?", type=Path, help="海报源稿 HTML")
     dimensions = parser.add_mutually_exclusive_group()
@@ -966,9 +1542,10 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--bleed-mm", type=float, default=0.0, help="印前出血毫米数（如 3 表示 3mm 出血）")
     parser.add_argument("--crop-marks", action="store_true", help="印前裁切线、十字套准标与色标控制条")
     parser.add_argument("--check-tac", action="store_true", help="印前总墨量（TAC 百分比）近似检查并导出热力检查图")
+    parser.add_argument("--separate-cmyk", action="store_true", help="导出 CMYK 四色印版分色与总墨量校样图（GCR 近似）")
     parser.add_argument("--max-tac-pct", type=float, default=300.0, help="印前总墨量上限百分比（默认 300.0）")
     parser.add_argument("--doctor", action="store_true", help="测试当前环境能否实际启动 Chromium")
-    args = parser.parse_args(argv)
+    args = parser.parse_args(raw_argv)
     if args.json:
         configure_utf8_stdio()
     if args.doctor:
@@ -987,6 +1564,36 @@ def main(argv: list[str] | None = None) -> None:
         return
     if args.source is None:
         parser.error("提供海报源稿 HTML，或运行 --doctor 自检。")
+    if args.max_tac_pct <= 0:
+        parser.error("--max-tac-pct 须为正数。")
+
+    # 直接对图片执行 --separate-cmyk 快捷通道
+    if args.separate_cmyk and args.source.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp"}:
+        out = (args.out_dir or args.source.resolve().parent / "dist").resolve()
+        proof_path = out / f"{args.source.stem}-cmyk-proof.png"
+        if proof_path.resolve() == args.source.resolve():
+            parser.error("导出路径不能覆盖源图。")
+        proof_res = render_cmyk_separation_proof(
+            args.source,
+            proof_path,
+            max_tac_pct=args.max_tac_pct,
+        )
+        payload = {
+            "ok": True,
+            "outputs": [str(proof_path)],
+            "issues": [],
+            "cmyk_proof": proof_res,
+        }
+        if args.report:
+            args.report.parent.mkdir(parents=True, exist_ok=True)
+            write_artifact(args.report, (json.dumps(payload, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
+            payload["report"] = str(args.report)
+        if args.json:
+            print(json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
+        else:
+            print(proof_path)
+        return
+
     try:
         sizes = list(dict.fromkeys(parse_size(raw) for raw in args.sizes.split(","))) if args.sizes else [args.size]
     except argparse.ArgumentTypeError as error:
@@ -995,8 +1602,6 @@ def main(argv: list[str] | None = None) -> None:
         parser.error("PSD 画布使用像素尺寸。毫米尺寸可用于单独导出 PDF。")
     if args.bleed_mm < 0:
         parser.error("--bleed-mm 不能为负数。")
-    if args.max_tac_pct <= 0:
-        parser.error("--max-tac-pct 须为正数。")
 
     out = (args.out_dir or args.source.resolve().parent / "dist").resolve()
     data = {"ok": True, "outputs": [], "issues": [], "renders": []}
@@ -1009,6 +1614,9 @@ def main(argv: list[str] | None = None) -> None:
     if args.check_tac:
         for size in sizes:
             destinations.add((out / f"poster-{size.label}-tac-heatmap.png").resolve())
+    if args.separate_cmyk:
+        for size in sizes:
+            destinations.add((out / f"poster-{size.label}-cmyk-proof.png").resolve())
     if inputs & destinations:
         parser.error("导出路径不能覆盖源稿或主题。")
     if args.report and (args.report.resolve() in inputs | destinations or args.report.suffix.lower() in MEDIA_TYPES):
@@ -1032,6 +1640,7 @@ def main(argv: list[str] | None = None) -> None:
             or (args.bleed_mm > 0)
             or args.crop_marks
             or args.check_tac
+            or args.separate_cmyk
         )
         with (nullcontext() if not need_browser else open_browser()) as browser:
             for size in sizes:
@@ -1040,6 +1649,7 @@ def main(argv: list[str] | None = None) -> None:
                 outputs = {"html": html.encode("utf-8")} if "html" in args.formats else {}
                 receipt = {"size": current_size, "scale": args.scale}
                 tac_heatmap_path = (out / f"poster-{size.label}-tac-heatmap.png") if args.check_tac else None
+                cmyk_proof_path = (out / f"poster-{size.label}-cmyk-proof.png") if args.separate_cmyk else None
                 if browser is not None:
                     outputs.update(render_in_browser(
                         browser, html, size, args.formats, report=receipt,
@@ -1050,6 +1660,8 @@ def main(argv: list[str] | None = None) -> None:
                         prepress_swatches=prepress_swatches,
                         check_tac=args.check_tac, max_tac_pct=args.max_tac_pct,
                         tac_heatmap_out=tac_heatmap_path,
+                        separate_cmyk=args.separate_cmyk,
+                        cmyk_proof_out=cmyk_proof_path,
                     ))
                 data["renders"].append(receipt)
                 out.mkdir(parents=True, exist_ok=True)
@@ -1068,6 +1680,10 @@ def main(argv: list[str] | None = None) -> None:
                     data["outputs"].append(str(tac_heatmap_path))
                     if not args.json:
                         print(tac_heatmap_path)
+                if cmyk_proof_path is not None and cmyk_proof_path.is_file():
+                    data["outputs"].append(str(cmyk_proof_path))
+                    if not args.json:
+                        print(cmyk_proof_path)
     except (OSError, ValueError, RuntimeError, ImportError) as error:
         if not (args.json or args.report):
             raise

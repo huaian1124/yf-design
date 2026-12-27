@@ -1,4 +1,4 @@
-# 位图转分层 PSD、内容感知智能裁切、商业调色与物理阴影实景合成（v5.10.0）
+# 位图转分层 PSD、分层矢量化转 SVG、智能裁切、商业调色与物理阴影合成（v5.17.0）
 
 原图、背景、蒙版和方案与导出结果分开存放。批量导出前核对同名文件，核验图另选独立目录。
 
@@ -22,12 +22,13 @@ python -m pip install "psd-tools>=1.27,<2" opencv-python-headless
 python -X utf8 "<技能目录>/scripts/image_to_psd.py" "产品照.jpg" --out "产品分层.psd" --engine auto --editable-masks --decontaminate --review-dir "边缘核验" --json
 # 抠图去色溢并一步生成带近地接触影 + 环境投影 + 边缘光回渗的实景合成图：
 python -X utf8 "<技能目录>/scripts/image_to_psd.py" "产品照.jpg" --out "产品分层.psd" --decontaminate --composite-bg "#F5EFE6" --out-composite "实景合成.png" --json
-# 独立执行内容感知智能裁切（smart_crop，不切主体）与 5 套工作室商业调色（grade_studio_photo）：
+# 独立执行内容感知智能裁切（smart_crop）、5 套工作室商业调色（grade）与位图分层矢量化转可编辑 SVG（vectorize）：
 python -X utf8 "<技能目录>/scripts/image_to_psd.py" "实拍图.jpg" --smart-crop 1080x1080 --out-crop "方图裁切.png" --json
 python -X utf8 "<技能目录>/scripts/image_to_psd.py" "暗灰照片.jpg" --grade editorial-film --palette warm-editorial --out-graded "杂志调色.png" --json
+python -X utf8 "<技能目录>/scripts/image_to_psd.py" vectorize "标志位图.png" --out "矢量标志.svg" --colors 6 --mode color --smooth 0.25 --json
 ```
 
-`--decontaminate` 基于 `PyMatting` 抠图方程（$I = \alpha F + (1-\alpha)B$）用纯 NumPy/OpenCV 执行多尺度前景去色溢，消除换新底色后的边缘彩边/白边；`--composite-bg`（支持 hex 色值或底图路径）自动叠加近地接触阴影、柔和环境投影与边缘环境光回渗（Light-Wrap）；`--smart-crop WxH` 对标 `smartcrop.js`（Lab 边缘密度 + 色度 + 边缘背景 ΔE + 5% 外缘防截断惩罚 + 三分线引导）智能裁切多比例主图；`--grade` 支持 `studio-clean` / `editorial-film` / `warm-matte` / `duotone` / `risograph` 5 套工作室级离线调色与确定性单色微粒（完整保留 Alpha）。
+`--decontaminate` 基于 `PyMatting` 抠图方程（$I = \alpha F + (1-\alpha)B$）用纯 NumPy/OpenCV 执行多尺度前景去色溢；`--composite-bg` 自动叠加近地接触影、环境投影与边缘光回渗；`--smart-crop WxH` 对标 `smartcrop.js` 智能裁切；`--grade` 支持 5 套工作室离线调色；`vectorize` 子命令融合 `vtracer` 分层堆叠策略（CIE Lab K-Means 量化 + `RETR_CCOMP` 镂空 `evenodd` 保留 + 按面积排序保角三次贝塞尔拟合 + SSIM 自检），专注标志、图标、印章与扁平插画矢量化（不替代写实人像摄影）。
 
 建议用 Python 3.11 或更新版本安装本地模型的依赖。首次自动抠图下载约 224 MB 模型，随后可复用缓存。模型在本机处理图片。需要限制缓存位置时，可在当前终端设置 `U2NET_HOME` 到项目内的模型缓存目录。透明源图、人工蒙版和矩形分层可跳过模型。背景已知为纯色时，分层方案可直接指定颜色。以上位图流程无需 Chromium。
 

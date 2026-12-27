@@ -273,7 +273,7 @@ class V5130MockupDielineBarcodeTests(unittest.TestCase):
             self.assertEqual(p_list.returncode, 0, p_list.stderr)
             d_list = json.loads(p_list.stdout)
             self.assertEqual(len(d_list["mockup_scenes"]), 5)
-            self.assertEqual(len(d_list["dieline_types"]), 2)
+            self.assertEqual(len(d_list["dieline_types"]), 5)
             self.assertEqual(len(d_list["barcode_symbologies"]), 2)
 
             bc_svg = root / "cli_bc.svg"

@@ -37,7 +37,13 @@ MOCKUP_SCENES: tuple[str, ...] = (
     "tote-studio",
 )
 
-DIELINE_TYPES: tuple[str, ...] = ("tuck-box", "bottle-label")
+DIELINE_TYPES: tuple[str, ...] = (
+    "tuck-box",
+    "bottle-label",
+    "mailer-box",
+    "pillow-box",
+    "trifold-brochure",
+)
 
 _FONT_STACK_SANS = (
     "'Noto Sans SC','Source Han Sans SC','Microsoft YaHei','PingFang SC','Segoe UI',sans-serif"
@@ -2197,6 +2203,707 @@ def _build_bottle_label_svg(
     return svg_text, sheet_w, sheet_h
 
 
+def _build_mailer_box_svg(
+    *,
+    W: float,
+    D: float,
+    H: float,
+    bleed: float,
+    brand: str,
+    subtitle: str,
+    product_name: str,
+    net_content: str,
+    barcode_res: dict[str, Any],
+    theme: dict[str, Any],
+    style: str,
+) -> tuple[str, float, float]:
+    """构建 FEFCO 0427 电商飞机盒（mailer-box）1:1 物理毫米刀版 SVG。"""
+    b = float(bleed)
+    tuck_h = min(H, 48.0)
+    wing_w = min(H * 0.78, 36.0)
+    ear_h = min(H * 0.85, 38.0)
+    lip_h = min(H * 0.42, 20.0)
+    bevel = min(8.0, wing_w * 0.28)
+    r_tuck = min(5.0, tuck_h * 0.18)
+    ear_bevel = min(5.0, H * 0.14)
+
+    margin_l, margin_r = 34.0, 34.0
+    margin_t, margin_b = 34.0, 32.0
+
+    # 水平节点：左内翻折壁 H + 左外侧壁 H + 底板/顶盖 W + 右外侧壁 H + 右内翻折壁 H
+    x_li = margin_l
+    x_lo = x_li + H
+    x_bl = x_lo + H
+    x_br = x_bl + W
+    x_ro = x_br + H
+    x_ri = x_ro + H
+
+    # 垂直节点：顶盖前锁舌 tuck_h + 顶盖 D + 背墙 H + 底板 D + 前卷折墙 H + 折叠插耳 lip_h
+    y_tuck = margin_t
+    y_lid = y_tuck + tuck_h
+    y_back = y_lid + D
+    y_base = y_back + H
+    y_front = y_base + D
+    y_lip = y_front + H
+    y_end = y_lip + lip_h
+
+    # 双侧壁 4 个长圆锁口与配套 4 个外凸倒角圆头锁扣插舌几何参数
+    slot_len = min(18.0, D * 0.16)
+    slot_w = 3.2
+    slot_y1 = y_base + D * 0.25 - slot_len * 0.5
+    slot_y2 = y_base + D * 0.75 - slot_len * 0.5
+    tab_depth = round(min(8.5, H * 0.20), 2)
+    tab_chamfer = round(min(2.2, slot_len * 0.14), 2)
+    r_tab = round(min(1.8, tab_depth * 0.22), 2)
+
+    sheet_w = round(x_ri + margin_r, 2)
+    sheet_h = round(y_end + margin_b, 2)
+
+    bg_hex = theme.get("bg", "#F3F5F2")
+    ink_hex = theme.get("ink", "#18221D")
+    accent_hex = theme.get("accent", "#1F5E51")
+    L_val, C_val, hue = hex_to_oklch(accent_hex)
+    side_tint = nudge_away_from_tailwind(
+        oklch_to_hex(min(0.95, max(0.88, L_val + 0.42)), min(0.025, C_val * 0.35), hue)
+    )
+
+    def _right_tab_cut(ty0: float, ty1: float) -> str:
+        tx_out = x_ri + tab_depth
+        return (
+            f"L{_fmt_num(x_ri)} {_fmt_num(ty0)} "
+            f"L{_fmt_num(tx_out - r_tab)} {_fmt_num(ty0 + tab_chamfer)} "
+            f"Q{_fmt_num(tx_out)} {_fmt_num(ty0 + tab_chamfer)} {_fmt_num(tx_out)} {_fmt_num(ty0 + tab_chamfer + r_tab)} "
+            f"L{_fmt_num(tx_out)} {_fmt_num(ty1 - tab_chamfer - r_tab)} "
+            f"Q{_fmt_num(tx_out)} {_fmt_num(ty1 - tab_chamfer)} {_fmt_num(tx_out - r_tab)} {_fmt_num(ty1 - tab_chamfer)} "
+            f"L{_fmt_num(x_ri)} {_fmt_num(ty1)} "
+        )
+
+    def _left_tab_cut(ty0: float, ty1: float) -> str:
+        tx_out = x_li - tab_depth
+        return (
+            f"L{_fmt_num(x_li)} {_fmt_num(ty1)} "
+            f"L{_fmt_num(tx_out + r_tab)} {_fmt_num(ty1 - tab_chamfer)} "
+            f"Q{_fmt_num(tx_out)} {_fmt_num(ty1 - tab_chamfer)} {_fmt_num(tx_out)} {_fmt_num(ty1 - tab_chamfer - r_tab)} "
+            f"L{_fmt_num(tx_out)} {_fmt_num(ty0 + tab_chamfer + r_tab)} "
+            f"Q{_fmt_num(tx_out)} {_fmt_num(ty0 + tab_chamfer)} {_fmt_num(tx_out + r_tab)} {_fmt_num(ty0 + tab_chamfer)} "
+            f"L{_fmt_num(x_li)} {_fmt_num(ty0)} "
+        )
+
+    def _right_tab_bleed(ty0: float, ty1: float) -> str:
+        tx_out = x_ri + tab_depth + b
+        return (
+            f"L{_fmt_num(x_ri + b)} {_fmt_num(ty0 - b)} "
+            f"L{_fmt_num(tx_out - r_tab)} {_fmt_num(ty0 + tab_chamfer - b)} "
+            f"Q{_fmt_num(tx_out)} {_fmt_num(ty0 + tab_chamfer - b)} {_fmt_num(tx_out)} {_fmt_num(ty0 + tab_chamfer + r_tab - b * 0.5)} "
+            f"L{_fmt_num(tx_out)} {_fmt_num(ty1 - tab_chamfer - r_tab + b * 0.5)} "
+            f"Q{_fmt_num(tx_out)} {_fmt_num(ty1 - tab_chamfer + b)} {_fmt_num(tx_out - r_tab)} {_fmt_num(ty1 - tab_chamfer + b)} "
+            f"L{_fmt_num(x_ri + b)} {_fmt_num(ty1 + b)} "
+        )
+
+    def _left_tab_bleed(ty0: float, ty1: float) -> str:
+        tx_out = x_li - tab_depth - b
+        return (
+            f"L{_fmt_num(x_li - b)} {_fmt_num(ty1 + b)} "
+            f"L{_fmt_num(tx_out + r_tab)} {_fmt_num(ty1 - tab_chamfer + b)} "
+            f"Q{_fmt_num(tx_out)} {_fmt_num(ty1 - tab_chamfer + b)} {_fmt_num(tx_out)} {_fmt_num(ty1 - tab_chamfer - r_tab + b * 0.5)} "
+            f"L{_fmt_num(tx_out)} {_fmt_num(ty0 + tab_chamfer + r_tab - b * 0.5)} "
+            f"Q{_fmt_num(tx_out)} {_fmt_num(ty0 + tab_chamfer - b)} {_fmt_num(tx_out + r_tab)} {_fmt_num(ty0 + tab_chamfer - b)} "
+            f"L{_fmt_num(x_li - b)} {_fmt_num(ty0 - b)} "
+        )
+
+    # 1) 完整外模切轮廓 +bleed 闭合外出血路径（紧贴外轮廓与 4 个凸出锁扣插舌外扩）
+    rb = r_tuck + b
+    bleed_path_d = (
+        f"M{_fmt_num(x_bl - b)} {_fmt_num(y_tuck - b + rb)} "
+        f"Q{_fmt_num(x_bl - b)} {_fmt_num(y_tuck - b)} {_fmt_num(x_bl - b + rb)} {_fmt_num(y_tuck - b)} "
+        f"L{_fmt_num(x_br + b - rb)} {_fmt_num(y_tuck - b)} "
+        f"Q{_fmt_num(x_br + b)} {_fmt_num(y_tuck - b)} {_fmt_num(x_br + b)} {_fmt_num(y_tuck - b + rb)} "
+        f"L{_fmt_num(x_br + b)} {_fmt_num(y_lid - b)} "
+        # 顶盖右侧倒角防尘插翼外出血
+        f"L{_fmt_num(x_br + wing_w + b)} {_fmt_num(y_lid + bevel - b)} "
+        f"L{_fmt_num(x_br + wing_w + b)} {_fmt_num(y_back - bevel + b)} "
+        f"L{_fmt_num(x_br + b)} {_fmt_num(y_back + b)} "
+        # 背墙右侧与右外侧壁上方梯形防尘耳翼外出血
+        f"L{_fmt_num(x_br + b)} {_fmt_num(y_base - ear_h - b)} "
+        f"L{_fmt_num(x_ro - ear_bevel + b)} {_fmt_num(y_base - ear_h - b)} "
+        f"L{_fmt_num(x_ro + b)} {_fmt_num(y_base - b)} "
+        # 右双层侧壁外轮廓外出血（含 2 个外凸锁扣插舌绕行）
+        f"L{_fmt_num(x_ri + b)} {_fmt_num(y_base - b)} "
+        + _right_tab_bleed(slot_y1, slot_y1 + slot_len)
+        + _right_tab_bleed(slot_y2, slot_y2 + slot_len)
+        + f"L{_fmt_num(x_ri + b)} {_fmt_num(y_front + b)} "
+        f"L{_fmt_num(x_ro + b)} {_fmt_num(y_front + b)} "
+        # 右外侧壁下方梯形防尘耳翼外出血
+        f"L{_fmt_num(x_ro - ear_bevel + b)} {_fmt_num(y_front + ear_h + b)} "
+        f"L{_fmt_num(x_br + b)} {_fmt_num(y_front + ear_h + b)} "
+        # 前卷折墙与底部折叠插耳外出血
+        f"L{_fmt_num(x_br + b)} {_fmt_num(y_lip + b)} "
+        f"L{_fmt_num(x_br - bevel + b)} {_fmt_num(y_end + b)} "
+        f"L{_fmt_num(x_bl + bevel - b)} {_fmt_num(y_end + b)} "
+        f"L{_fmt_num(x_bl - b)} {_fmt_num(y_lip + b)} "
+        # 左外侧壁下方梯形防尘耳翼外出血
+        f"L{_fmt_num(x_bl - b)} {_fmt_num(y_front + ear_h + b)} "
+        f"L{_fmt_num(x_lo + ear_bevel - b)} {_fmt_num(y_front + ear_h + b)} "
+        f"L{_fmt_num(x_lo - b)} {_fmt_num(y_front + b)} "
+        # 左双层侧壁外轮廓外出血（含 2 个外凸锁扣插舌绕行）
+        f"L{_fmt_num(x_li - b)} {_fmt_num(y_front + b)} "
+        + _left_tab_bleed(slot_y2, slot_y2 + slot_len)
+        + _left_tab_bleed(slot_y1, slot_y1 + slot_len)
+        + f"L{_fmt_num(x_li - b)} {_fmt_num(y_base - b)} "
+        f"L{_fmt_num(x_lo - b)} {_fmt_num(y_base - b)} "
+        # 左外侧壁上方梯形防尘耳翼外出血
+        f"L{_fmt_num(x_lo + ear_bevel - b)} {_fmt_num(y_base - ear_h - b)} "
+        f"L{_fmt_num(x_bl - b)} {_fmt_num(y_base - ear_h - b)} "
+        # 背墙左侧与顶盖左侧倒角防尘插翼外出血
+        f"L{_fmt_num(x_bl - b)} {_fmt_num(y_back + b)} "
+        f"L{_fmt_num(x_bl - wing_w - b)} {_fmt_num(y_back - bevel + b)} "
+        f"L{_fmt_num(x_bl - wing_w - b)} {_fmt_num(y_lid + bevel - b)} "
+        f"L{_fmt_num(x_bl - b)} {_fmt_num(y_lid - b)} Z"
+    )
+    bleed_svg = (
+        f'<g id="layer-bleed" fill="none" stroke="#2D8659" stroke-width="0.32" '
+        f'stroke-dasharray="1.5,1.5" stroke-linejoin="round">'
+        f'<path d="{bleed_path_d}"/>'
+        f"</g>"
+    )
+
+    # 2) 印前画面图层（顶盖品牌主视觉旋转 180° 确保正面开盒正向阅读 + 底板规格与 EAN-13 条形码）
+    cx = x_bl + W * 0.5
+    lid_cx = cx
+    lid_cy = y_lid + D * 0.5
+    mark_size = min(W * 0.22, D * 0.34, 34.0)
+    mark_group = _build_mark_svg_group(brand, theme, style, cx, y_lid + D * 0.30, mark_size)
+
+    bc_w = min(W * 0.36, 46.0)
+    bc_h = round(bc_w * (barcode_res["height"] / max(1.0, float(barcode_res["width"]))), 2)
+    bc_x = cx - bc_w * 0.5
+    bc_y = y_front - bc_h - 14.0
+    bc_embed = _embed_barcode_in_mm(barcode_res, bc_x, bc_y, bc_w, bc_h)
+
+    artwork_svg = (
+        f'<g id="layer-artwork">'
+        f'<g clip-path="url(#mailer-bleed-clip)">'
+        f'<path d="{bleed_path_d}" fill="{html.escape(bg_hex)}"/>'
+        f'<rect x="{_fmt_num(x_li - tab_depth - b)}" y="{_fmt_num(y_base - ear_h - b)}" '
+        f'width="{_fmt_num(H * 2 + tab_depth + b)}" height="{_fmt_num(D + ear_h * 2 + b * 2)}" fill="{html.escape(side_tint)}"/>'
+        f'<rect x="{_fmt_num(x_br)}" y="{_fmt_num(y_base - ear_h - b)}" '
+        f'width="{_fmt_num(H * 2 + tab_depth + b)}" height="{_fmt_num(D + ear_h * 2 + b * 2)}" fill="{html.escape(side_tint)}"/>'
+        f'<rect x="{_fmt_num(x_bl - b)}" y="{_fmt_num(y_back)}" width="{_fmt_num(W + b * 2)}" height="{_fmt_num(H)}" fill="{html.escape(side_tint)}"/>'
+        f'<rect x="{_fmt_num(x_bl - b)}" y="{_fmt_num(y_front)}" width="{_fmt_num(W + b * 2)}" height="{_fmt_num(H + lip_h + b)}" fill="{html.escape(side_tint)}"/>'
+        f"</g>"
+        f'<g id="mailer-lid-artwork" transform="rotate(180 {_fmt_num(lid_cx)} {_fmt_num(lid_cy)})">'
+        f'<rect x="{_fmt_num(x_bl + 6.0)}" y="{_fmt_num(y_lid + 6.0)}" width="{_fmt_num(W - 12.0)}" '
+        f'height="{_fmt_num(D - 12.0)}" fill="none" stroke="{html.escape(accent_hex)}" stroke-opacity="0.35" stroke-width="0.32"/>'
+        f"{mark_group}"
+        f'<text x="{_fmt_num(cx)}" y="{_fmt_num(y_lid + D * 0.58)}" text-anchor="middle" '
+        f'font-family="{_FONT_STACK_SERIF}" font-size="8.0" font-weight="700" fill="{html.escape(ink_hex)}">{html.escape(brand)}</text>'
+        f'<text x="{_fmt_num(cx)}" y="{_fmt_num(y_lid + D * 0.67)}" text-anchor="middle" '
+        f'font-family="{_FONT_STACK_SANS}" font-size="3.2" letter-spacing="0.22em" fill="{html.escape(accent_hex)}">{html.escape(subtitle)}</text>'
+        f'<line x1="{_fmt_num(cx - 22.0)}" y1="{_fmt_num(y_lid + D * 0.73)}" x2="{_fmt_num(cx + 22.0)}" y2="{_fmt_num(y_lid + D * 0.73)}" '
+        f'stroke="{html.escape(accent_hex)}" stroke-width="0.38"/>'
+        f'<text x="{_fmt_num(cx)}" y="{_fmt_num(y_lid + D * 0.83)}" text-anchor="middle" '
+        f'font-family="{_FONT_STACK_SANS}" font-size="4.6" font-weight="600" fill="{html.escape(ink_hex)}">{html.escape(product_name)}</text>'
+        f"</g>"
+        f'<text x="{_fmt_num(cx)}" y="{_fmt_num(y_back + H * 0.56)}" text-anchor="middle" '
+        f'font-family="{_FONT_STACK_SANS}" font-size="3.4" letter-spacing="0.20em" fill="{html.escape(accent_hex)}">{html.escape(subtitle)}</text>'
+        f'<text x="{_fmt_num(cx)}" y="{_fmt_num(y_base + 18.0)}" text-anchor="middle" '
+        f'font-family="{_FONT_STACK_SANS}" font-size="4.4" font-weight="600" fill="{html.escape(ink_hex)}">{html.escape(product_name)}</text>'
+        f'<text x="{_fmt_num(cx)}" y="{_fmt_num(y_base + 26.0)}" text-anchor="middle" '
+        f'font-family="{_FONT_STACK_SANS}" font-size="3.0" fill="{html.escape(ink_hex)}" fill-opacity="0.78">品牌方：{html.escape(brand)} · {html.escape(net_content)}</text>'
+        f'<text x="{_fmt_num(cx)}" y="{_fmt_num(y_base + 33.5)}" text-anchor="middle" '
+        f'font-family="{_FONT_STACK_MONO}" font-size="2.8" fill="{html.escape(ink_hex)}" fill-opacity="0.72">'
+        f"FEFCO 0427 · {int(round(W))} × {int(round(D))} × {int(round(H))} mm · 瓦楞 E 坑建议</text>"
+        f'<line x1="{_fmt_num(x_bl + 18.0)}" y1="{_fmt_num(y_base + 40.0)}" x2="{_fmt_num(x_br - 18.0)}" y2="{_fmt_num(y_base + 40.0)}" '
+        f'stroke="{html.escape(ink_hex)}" stroke-opacity="0.20" stroke-width="0.25"/>'
+        f"{bc_embed}"
+        f"</g>"
+    )
+
+    # 3) 压痕折线图层（#0077B6 虚线；底板左右压痕在 4 个品红长圆锁口处分段断开避让）
+    crease_lines = [
+        (x_bl, y_lid, x_br, y_lid),
+        (x_bl, y_back, x_br, y_back),
+        (x_lo, y_base, x_ro, y_base),
+        (x_lo, y_front, x_ro, y_front),
+        (x_bl, y_lip, x_br, y_lip),
+        (x_bl, y_lid, x_bl, y_back),
+        (x_br, y_lid, x_br, y_back),
+        (x_lo, y_base, x_lo, y_front),
+        (x_bl, y_base, x_bl, slot_y1),
+        (x_bl, slot_y1 + slot_len, x_bl, slot_y2),
+        (x_bl, slot_y2 + slot_len, x_bl, y_front),
+        (x_br, y_base, x_br, slot_y1),
+        (x_br, slot_y1 + slot_len, x_br, slot_y2),
+        (x_br, slot_y2 + slot_len, x_br, y_front),
+        (x_ro, y_base, x_ro, y_front),
+    ]
+    crease_svg = (
+        '<g id="layer-crease" fill="none" stroke="#0077B6" stroke-width="0.32" stroke-dasharray="2.5,1.8">'
+        + "".join(
+            f'<line x1="{_fmt_num(a)}" y1="{_fmt_num(b)}" x2="{_fmt_num(c)}" y2="{_fmt_num(d)}"/>'
+            for a, b, c, d in crease_lines
+        )
+        + "</g>"
+    )
+
+    # 4) 模切实线图层（#E81C6B 实线，含 4 条前后墙/防尘翼垂直开刀线、4 个锁口槽与 4 个外凸锁扣插舌）
+    cut_paths = [
+        f"M{_fmt_num(x_bl)} {_fmt_num(y_lid)} L{_fmt_num(x_bl)} {_fmt_num(y_tuck + r_tuck)} "
+        f"Q{_fmt_num(x_bl)} {_fmt_num(y_tuck)} {_fmt_num(x_bl + r_tuck)} {_fmt_num(y_tuck)} "
+        f"L{_fmt_num(x_br - r_tuck)} {_fmt_num(y_tuck)} "
+        f"Q{_fmt_num(x_br)} {_fmt_num(y_tuck)} {_fmt_num(x_br)} {_fmt_num(y_tuck + r_tuck)} "
+        f"L{_fmt_num(x_br)} {_fmt_num(y_lid)} "
+        f"L{_fmt_num(x_br + wing_w)} {_fmt_num(y_lid + bevel)} "
+        f"L{_fmt_num(x_br + wing_w)} {_fmt_num(y_back - bevel)} "
+        f"L{_fmt_num(x_br)} {_fmt_num(y_back)} L{_fmt_num(x_br)} {_fmt_num(y_base)}",
+        f"M{_fmt_num(x_br)} {_fmt_num(y_base)} L{_fmt_num(x_br)} {_fmt_num(y_base - ear_h)} "
+        f"L{_fmt_num(x_ro - ear_bevel)} {_fmt_num(y_base - ear_h)} L{_fmt_num(x_ro)} {_fmt_num(y_base)} "
+        f"L{_fmt_num(x_ri)} {_fmt_num(y_base)} "
+        + _right_tab_cut(slot_y1, slot_y1 + slot_len)
+        + _right_tab_cut(slot_y2, slot_y2 + slot_len)
+        + f"L{_fmt_num(x_ri)} {_fmt_num(y_front)} "
+        f"L{_fmt_num(x_ro)} {_fmt_num(y_front)} L{_fmt_num(x_ro - ear_bevel)} {_fmt_num(y_front + ear_h)} "
+        f"L{_fmt_num(x_br)} {_fmt_num(y_front + ear_h)} L{_fmt_num(x_br)} {_fmt_num(y_front)}",
+        f"M{_fmt_num(x_br)} {_fmt_num(y_front)} L{_fmt_num(x_br)} {_fmt_num(y_lip)} "
+        f"L{_fmt_num(x_br - bevel)} {_fmt_num(y_end)} L{_fmt_num(x_bl + bevel)} {_fmt_num(y_end)} "
+        f"L{_fmt_num(x_bl)} {_fmt_num(y_lip)} L{_fmt_num(x_bl)} {_fmt_num(y_front)}",
+        f"M{_fmt_num(x_bl)} {_fmt_num(y_front)} L{_fmt_num(x_bl)} {_fmt_num(y_front + ear_h)} "
+        f"L{_fmt_num(x_lo + ear_bevel)} {_fmt_num(y_front + ear_h)} L{_fmt_num(x_lo)} {_fmt_num(y_front)} "
+        f"L{_fmt_num(x_li)} {_fmt_num(y_front)} "
+        + _left_tab_cut(slot_y2, slot_y2 + slot_len)
+        + _left_tab_cut(slot_y1, slot_y1 + slot_len)
+        + f"L{_fmt_num(x_li)} {_fmt_num(y_base)} "
+        f"L{_fmt_num(x_lo)} {_fmt_num(y_base)} L{_fmt_num(x_lo + ear_bevel)} {_fmt_num(y_base - ear_h)} "
+        f"L{_fmt_num(x_bl)} {_fmt_num(y_base - ear_h)} L{_fmt_num(x_bl)} {_fmt_num(y_base)}",
+        f"M{_fmt_num(x_bl)} {_fmt_num(y_base)} L{_fmt_num(x_bl)} {_fmt_num(y_back)} "
+        f"L{_fmt_num(x_bl - wing_w)} {_fmt_num(y_back - bevel)} "
+        f"L{_fmt_num(x_bl - wing_w)} {_fmt_num(y_lid + bevel)} L{_fmt_num(x_bl)} {_fmt_num(y_lid)}",
+    ]
+    ear_cut_slits = [
+        (x_bl, y_back, x_bl, y_base),
+        (x_br, y_back, x_br, y_base),
+        (x_bl, y_front, x_bl, y_lip),
+        (x_br, y_front, x_br, y_lip),
+    ]
+    lock_slots = [
+        (x_bl - slot_w * 0.5, slot_y1, slot_w, slot_len),
+        (x_bl - slot_w * 0.5, slot_y2, slot_w, slot_len),
+        (x_br - slot_w * 0.5, slot_y1, slot_w, slot_len),
+        (x_br - slot_w * 0.5, slot_y2, slot_w, slot_len),
+    ]
+    cut_svg = (
+        '<g id="layer-cut" data-lock-tabs="4" fill="none" stroke="#E81C6B" stroke-width="0.38" stroke-linejoin="round">'
+        + "".join(f'<path d="{p}"/>' for p in cut_paths)
+        + "".join(
+            f'<line data-role="ear-cut-slit" x1="{_fmt_num(a)}" y1="{_fmt_num(b)}" x2="{_fmt_num(c)}" y2="{_fmt_num(d)}"/>'
+            for a, b, c, d in ear_cut_slits
+        )
+        + "".join(
+            f'<rect x="{_fmt_num(sx0)}" y="{_fmt_num(sy0)}" width="{_fmt_num(sw)}" height="{_fmt_num(sh)}" rx="0.8"/>'
+            for sx0, sy0, sw, sh in lock_slots
+        )
+        + "</g>"
+    )
+
+    # 5) 尺寸标注与图例
+    dim_y_top = margin_t - 7.5
+    dims_svg = (
+        '<g id="layer-dimensions">'
+        + _dim_h(x_li, x_lo, dim_y_top, f"H {int(round(H))}mm")
+        + _dim_h(x_lo, x_bl, dim_y_top, f"H {int(round(H))}mm")
+        + _dim_h(x_bl, x_br, dim_y_top, f"W {int(round(W))}mm")
+        + _dim_h(x_br, x_ro, dim_y_top, f"H {int(round(H))}mm")
+        + _dim_h(x_ro, x_ri, dim_y_top, f"H {int(round(H))}mm")
+        + _dim_v(x_li - tab_depth - 10.0, y_lid, y_back, f"顶盖 D {int(round(D))}mm", text_left=True)
+        + _dim_v(x_li - tab_depth - 10.0, y_base, y_front, f"底板 D {int(round(D))}mm", text_left=True)
+        + _dim_v(x_ri + tab_depth + 10.0, y_back, y_base, f"背墙 H {int(round(H))}mm", text_left=False)
+        + _dim_v(x_ri + tab_depth + 10.0, y_front, y_lip, f"前墙 H {int(round(H))}mm", text_left=False)
+        + _legend_and_footer(
+            sheet_w,
+            sheet_h,
+            bleed,
+            f"MAILER-BOX 飞机盒刀版图 (FEFCO 0427) · {brand}",
+            subtitle_text=f"{int(round(W))}×{int(round(D))}×{int(round(H))} mm · 1:1 物理尺寸",
+            crease_label="CREASE 压痕折线",
+        )
+        + "</g>"
+    )
+
+    svg_text = (
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{sheet_w:.2f}mm" height="{sheet_h:.2f}mm" '
+        f'viewBox="0 0 {sheet_w:.2f} {sheet_h:.2f}">\n'
+        f'  <defs><clipPath id="mailer-bleed-clip"><path d="{bleed_path_d}"/></clipPath></defs>\n'
+        f'  <rect width="100%" height="100%" fill="#FFFFFF"/>\n'
+        f"  {artwork_svg}\n"
+        f"  {bleed_svg}\n"
+        f"  {crease_svg}\n"
+        f"  {cut_svg}\n"
+        f"  {dims_svg}\n"
+        f"</svg>\n"
+    )
+    return svg_text, sheet_w, sheet_h
+
+
+def _build_pillow_box_svg(
+    *,
+    W: float,
+    H: float,
+    bleed: float,
+    brand: str,
+    subtitle: str,
+    product_name: str,
+    net_content: str,
+    barcode_res: dict[str, Any],
+    theme: dict[str, Any],
+    style: str,
+) -> tuple[str, float, float]:
+    """构建弧形枕头礼盒（pillow-box）1:1 物理毫米刀版 SVG。"""
+    b = float(bleed)
+    arc_h = round(min(26.0, W * 0.22), 2)
+    glue_w = 14.0
+    glue_bevel = min(8.0, H * 0.08)
+    r_notch = 8.0
+
+    # 经过弧端点与弧顶点的真实圆弧半径 R = ((W/2)^2 + arc_h^2) / (2 * arc_h)
+    half_w = W * 0.5
+    R = ((half_w * half_w) + (arc_h * arc_h)) / max(2.0 * arc_h, 1e-6)
+    R_b = R + b
+
+    margin_l, margin_r = 24.0, 24.0
+    margin_t, margin_b = 34.0, 32.0
+
+    x_front = margin_l
+    x_back = x_front + W
+    x_glue = x_back + W
+    x_end = x_glue + glue_w
+
+    y_top_peak = margin_t
+    y_body_top = y_top_peak + arc_h
+    y_body_bot = y_body_top + H
+    y_bot_peak = y_body_bot + arc_h
+
+    sheet_w = round(x_end + margin_r, 2)
+    sheet_h = round(y_bot_peak + margin_b, 2)
+
+    bg_hex = theme.get("bg", "#F3F5F2")
+    ink_hex = theme.get("ink", "#18221D")
+    accent_hex = theme.get("accent", "#1F5E51")
+    L_val, C_val, hue = hex_to_oklch(accent_hex)
+    back_tint = nudge_away_from_tailwind(
+        oklch_to_hex(min(0.96, max(0.89, L_val + 0.44)), min(0.022, C_val * 0.30), hue)
+    )
+
+    # 1) 外出血闭合轮廓（外凸圆弧按 R+b 外扩 + 右侧粘口外扩）
+    bleed_path_d = (
+        f"M{_fmt_num(x_front - b)} {_fmt_num(y_body_top)} "
+        f"A{_fmt_num(R_b)} {_fmt_num(R_b)} 0 0 1 {_fmt_num(x_back)} {_fmt_num(y_body_top - b)} "
+        f"A{_fmt_num(R_b)} {_fmt_num(R_b)} 0 0 1 {_fmt_num(x_glue + b)} {_fmt_num(y_body_top)} "
+        f"L{_fmt_num(x_end + b)} {_fmt_num(y_body_top + glue_bevel - b * 0.3)} "
+        f"L{_fmt_num(x_end + b)} {_fmt_num(y_body_bot - glue_bevel + b * 0.3)} "
+        f"L{_fmt_num(x_glue + b)} {_fmt_num(y_body_bot)} "
+        f"A{_fmt_num(R_b)} {_fmt_num(R_b)} 0 0 1 {_fmt_num(x_back)} {_fmt_num(y_body_bot + b)} "
+        f"A{_fmt_num(R_b)} {_fmt_num(R_b)} 0 0 1 {_fmt_num(x_front - b)} {_fmt_num(y_body_bot)} Z"
+    )
+    bleed_svg = (
+        f'<g id="layer-bleed" fill="none" stroke="#2D8659" stroke-width="0.32" '
+        f'stroke-dasharray="1.5,1.5" stroke-linejoin="round">'
+        f'<path d="{bleed_path_d}"/>'
+        f"</g>"
+    )
+
+    # 2) 印前画面（严格位于前板与背板中央安全区，避开上下内凹弧线）
+    front_cx = x_front + W * 0.5
+    back_cx = x_back + W * 0.5
+    safe_top = y_body_top + arc_h + 6.0
+    safe_bot = y_body_bot - arc_h - 6.0
+    safe_h = max(30.0, safe_bot - safe_top)
+
+    mark_size = min(W * 0.34, safe_h * 0.36, 28.0)
+    mark_group = _build_mark_svg_group(brand, theme, style, front_cx, safe_top + safe_h * 0.28, mark_size)
+
+    bc_w = min(W - 20.0, 42.0)
+    bc_h = round(bc_w * (barcode_res["height"] / max(1.0, float(barcode_res["width"]))), 2)
+    bc_y = safe_bot - bc_h - 4.0
+    bc_embed = _embed_barcode_in_mm(barcode_res, back_cx - bc_w * 0.5, bc_y, bc_w, bc_h)
+
+    artwork_svg = (
+        f'<g id="layer-artwork">'
+        f'<g clip-path="url(#pillow-bleed-clip)">'
+        f'<path d="{bleed_path_d}" fill="{html.escape(bg_hex)}"/>'
+        f'<rect x="{_fmt_num(x_back)}" y="{_fmt_num(y_top_peak - b - 10.0)}" '
+        f'width="{_fmt_num(W + glue_w + b + 10.0)}" height="{_fmt_num(y_bot_peak - y_top_peak + b * 2 + 20.0)}" '
+        f'fill="{html.escape(back_tint)}"/>'
+        f"</g>"
+        f"{mark_group}"
+        f'<text x="{_fmt_num(front_cx)}" y="{_fmt_num(safe_top + safe_h * 0.62)}" text-anchor="middle" '
+        f'font-family="{_FONT_STACK_SERIF}" font-size="6.8" font-weight="700" fill="{html.escape(ink_hex)}">{html.escape(brand)}</text>'
+        f'<text x="{_fmt_num(front_cx)}" y="{_fmt_num(safe_top + safe_h * 0.72)}" text-anchor="middle" '
+        f'font-family="{_FONT_STACK_SANS}" font-size="2.9" letter-spacing="0.18em" fill="{html.escape(accent_hex)}">{html.escape(subtitle)}</text>'
+        f'<line x1="{_fmt_num(front_cx - 14.0)}" y1="{_fmt_num(safe_top + safe_h * 0.79)}" x2="{_fmt_num(front_cx + 14.0)}" y2="{_fmt_num(safe_top + safe_h * 0.79)}" '
+        f'stroke="{html.escape(accent_hex)}" stroke-width="0.34"/>'
+        f'<text x="{_fmt_num(front_cx)}" y="{_fmt_num(safe_top + safe_h * 0.90)}" text-anchor="middle" '
+        f'font-family="{_FONT_STACK_SANS}" font-size="4.0" font-weight="600" fill="{html.escape(ink_hex)}">{html.escape(product_name)}</text>'
+        f'<text x="{_fmt_num(back_cx)}" y="{_fmt_num(safe_top + 10.0)}" text-anchor="middle" '
+        f'font-family="{_FONT_STACK_SANS}" font-size="4.0" font-weight="600" fill="{html.escape(ink_hex)}">{html.escape(product_name)}</text>'
+        f'<text x="{_fmt_num(back_cx)}" y="{_fmt_num(safe_top + 18.0)}" text-anchor="middle" '
+        f'font-family="{_FONT_STACK_SANS}" font-size="2.8" fill="{html.escape(ink_hex)}" fill-opacity="0.78">品牌方：{html.escape(brand)}</text>'
+        f'<text x="{_fmt_num(back_cx)}" y="{_fmt_num(safe_top + 25.0)}" text-anchor="middle" '
+        f'font-family="{_FONT_STACK_MONO}" font-size="2.6" fill="{html.escape(ink_hex)}" fill-opacity="0.75">{html.escape(net_content)}</text>'
+        f'<text x="{_fmt_num(back_cx)}" y="{_fmt_num(safe_top + 32.0)}" text-anchor="middle" '
+        f'font-family="{_FONT_STACK_SANS}" font-size="2.5" fill="{html.escape(ink_hex)}" fill-opacity="0.68">'
+        f"尺寸：{int(round(W))} × {int(round(H))} mm · 弧弦高 {_fmt_num(arc_h)} mm</text>"
+        f"{bc_embed}"
+        f"</g>"
+    )
+
+    # 3) 压痕折线图层：竖直折痕 + 上下两端内凹圆弧压痕（真实圆半径 R）
+    crease_svg = (
+        '<g id="layer-crease" fill="none" stroke="#0077B6" stroke-width="0.32" stroke-dasharray="2.5,1.8">'
+        f'<line x1="{_fmt_num(x_back)}" y1="{_fmt_num(y_body_top)}" x2="{_fmt_num(x_back)}" y2="{_fmt_num(y_body_bot)}"/>'
+        f'<line x1="{_fmt_num(x_glue)}" y1="{_fmt_num(y_body_top)}" x2="{_fmt_num(x_glue)}" y2="{_fmt_num(y_body_bot)}"/>'
+        f'<path d="M{_fmt_num(x_front)} {_fmt_num(y_body_top)} A{_fmt_num(R)} {_fmt_num(R)} 0 0 0 {_fmt_num(x_back)} {_fmt_num(y_body_top)}"/>'
+        f'<path d="M{_fmt_num(x_back)} {_fmt_num(y_body_top)} A{_fmt_num(R)} {_fmt_num(R)} 0 0 0 {_fmt_num(x_glue)} {_fmt_num(y_body_top)}"/>'
+        f'<path d="M{_fmt_num(x_front)} {_fmt_num(y_body_bot)} A{_fmt_num(R)} {_fmt_num(R)} 0 0 1 {_fmt_num(x_back)} {_fmt_num(y_body_bot)}"/>'
+        f'<path d="M{_fmt_num(x_back)} {_fmt_num(y_body_bot)} A{_fmt_num(R)} {_fmt_num(R)} 0 0 1 {_fmt_num(x_glue)} {_fmt_num(y_body_bot)}"/>'
+        "</g>"
+    )
+
+    # 4) 模切外轮廓实线：外凸圆弧模切盖边 + 背板弧口中央 r=8mm 半圆指抠缺口 + 右侧倒角粘口
+    notch_dy = R - math.sqrt(max(1.0, R * R - r_notch * r_notch))
+    top_notch_y = y_top_peak + notch_dy
+    bot_notch_y = y_bot_peak - notch_dy
+    cut_path_d = (
+        f"M{_fmt_num(x_front)} {_fmt_num(y_body_bot)} "
+        f"L{_fmt_num(x_front)} {_fmt_num(y_body_top)} "
+        f"A{_fmt_num(R)} {_fmt_num(R)} 0 0 1 {_fmt_num(x_back)} {_fmt_num(y_body_top)} "
+        f"A{_fmt_num(R)} {_fmt_num(R)} 0 0 1 {_fmt_num(back_cx - r_notch)} {_fmt_num(top_notch_y)} "
+        f"A{_fmt_num(r_notch)} {_fmt_num(r_notch)} 0 0 0 {_fmt_num(back_cx + r_notch)} {_fmt_num(top_notch_y)} "
+        f"A{_fmt_num(R)} {_fmt_num(R)} 0 0 1 {_fmt_num(x_glue)} {_fmt_num(y_body_top)} "
+        f"L{_fmt_num(x_end)} {_fmt_num(y_body_top + glue_bevel)} "
+        f"L{_fmt_num(x_end)} {_fmt_num(y_body_bot - glue_bevel)} "
+        f"L{_fmt_num(x_glue)} {_fmt_num(y_body_bot)} "
+        f"A{_fmt_num(R)} {_fmt_num(R)} 0 0 1 {_fmt_num(back_cx + r_notch)} {_fmt_num(bot_notch_y)} "
+        f"A{_fmt_num(r_notch)} {_fmt_num(r_notch)} 0 0 0 {_fmt_num(back_cx - r_notch)} {_fmt_num(bot_notch_y)} "
+        f"A{_fmt_num(R)} {_fmt_num(R)} 0 0 1 {_fmt_num(x_back)} {_fmt_num(y_body_bot)} "
+        f"A{_fmt_num(R)} {_fmt_num(R)} 0 0 1 {_fmt_num(x_front)} {_fmt_num(y_body_bot)} Z"
+    )
+    cut_svg = (
+        f'<g id="layer-cut" fill="none" stroke="#E81C6B" stroke-width="0.38" stroke-linejoin="round">'
+        f'<path d="{cut_path_d}"/>'
+        f"</g>"
+    )
+
+    # 5) 尺寸标注与图例
+    dim_y_top = margin_t - 7.5
+    dims_svg = (
+        '<g id="layer-dimensions">'
+        + _dim_h(x_front, x_back, dim_y_top, f"前板 W {int(round(W))}mm")
+        + _dim_h(x_back, x_glue, dim_y_top, f"背板 W {int(round(W))}mm（指抠 r={int(r_notch)}mm）")
+        + _dim_h(x_glue, x_end, dim_y_top, f"G {int(round(glue_w))}mm")
+        + _dim_v(margin_l - 9.5, y_body_top, y_body_bot, f"主体 H {int(round(H))}mm", text_left=True)
+        + _dim_v(x_end + 9.5, y_top_peak, y_body_top, f"弧高 {_fmt_num(arc_h)}mm", text_left=False)
+        + _legend_and_footer(
+            sheet_w,
+            sheet_h,
+            bleed,
+            f"PILLOW-BOX 弧形枕头礼盒刀版图 · {brand}",
+            subtitle_text=f"{int(round(W))}×{int(round(H))} mm · 弧半径 R={_fmt_num(R)}mm · 1:1 物理尺寸",
+            crease_label="CREASE 内凹弧压痕",
+        )
+        + "</g>"
+    )
+
+    svg_text = (
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{sheet_w:.2f}mm" height="{sheet_h:.2f}mm" '
+        f'viewBox="0 0 {sheet_w:.2f} {sheet_h:.2f}">\n'
+        f'  <defs><clipPath id="pillow-bleed-clip"><path d="{bleed_path_d}"/></clipPath></defs>\n'
+        f'  <rect width="100%" height="100%" fill="#FFFFFF"/>\n'
+        f"  {artwork_svg}\n"
+        f"  {bleed_svg}\n"
+        f"  {crease_svg}\n"
+        f"  {cut_svg}\n"
+        f"  {dims_svg}\n"
+        f"</svg>\n"
+    )
+    return svg_text, sheet_w, sheet_h
+
+
+def _build_trifold_brochure_svg(
+    *,
+    W: float,
+    H: float,
+    panel_widths: tuple[float, float, float],
+    bleed: float,
+    brand: str,
+    subtitle: str,
+    product_name: str,
+    net_content: str,
+    barcode_res: dict[str, Any],
+    theme: dict[str, Any],
+    style: str,
+) -> tuple[str, float, float]:
+    """构建 A4 三折页宣传册（trifold-brochure，外页自左至右 98mm 内折门 + 99mm 封底 + 100mm 封面，标准包心折 C-fold）1:1 物理毫米刀版 SVG。"""
+    p1, p2, p3 = panel_widths
+    b = float(bleed)
+    safe_inset = 8.0
+
+    margin_l, margin_r = 24.0, 24.0
+    margin_t, margin_b = 42.0, 32.0
+
+    x0 = margin_l
+    x_c1 = x0 + p1
+    x_c2 = x_c1 + p2
+    x1 = x0 + W
+    y0 = margin_t
+    y1 = y0 + H
+
+    sheet_w = round(x1 + margin_r, 2)
+    sheet_h = round(y1 + margin_b, 2)
+
+    bg_hex = theme.get("bg", "#F3F5F2")
+    ink_hex = theme.get("ink", "#18221D")
+    accent_hex = theme.get("accent", "#1F5E51")
+    L_val, C_val, hue = hex_to_oklch(accent_hex)
+    flap_tint = nudge_away_from_tailwind(
+        oklch_to_hex(min(0.95, max(0.88, L_val + 0.42)), min(0.026, C_val * 0.36), hue)
+    )
+
+    # 1) 外围 3mm 闭合出血框
+    bleed_svg = (
+        f'<g id="layer-bleed" fill="none" stroke="#2D8659" stroke-width="0.32" stroke-dasharray="1.5,1.5">'
+        f'<rect x="{_fmt_num(x0 - b)}" y="{_fmt_num(y0 - b)}" '
+        f'width="{_fmt_num(W + b * 2)}" height="{_fmt_num(H + b * 2)}"/>'
+        f"</g>"
+    )
+
+    # 2) 标准包心三折外页三栏版面：左栏 98mm 内折门、中栏 99mm 封底、右栏 100mm 封面
+    c1_x0 = x0 + safe_inset + 4.0
+    c2_cx = x_c1 + p2 * 0.5
+    c3_cx = x_c2 + p3 * 0.5
+
+    mark_size = min(p3 * 0.36, 32.0)
+    mark_group = _build_mark_svg_group(brand, theme, style, c3_cx, y0 + H * 0.30, mark_size)
+
+    bc_w = min(p2 - safe_inset * 2 - 8.0, 42.0)
+    bc_h = round(bc_w * (barcode_res["height"] / max(1.0, float(barcode_res["width"]))), 2)
+    bc_y = y1 - safe_inset - bc_h - 10.0
+    bc_embed = _embed_barcode_in_mm(barcode_res, c2_cx - bc_w * 0.5, bc_y, bc_w, bc_h)
+
+    artwork_svg = (
+        f'<g id="layer-artwork">'
+        f'<g clip-path="url(#trifold-bleed-clip)">'
+        f'<rect x="{_fmt_num(x0 - b)}" y="{_fmt_num(y0 - b)}" width="{_fmt_num(W + b * 2)}" '
+        f'height="{_fmt_num(H + b * 2)}" fill="{html.escape(bg_hex)}"/>'
+        f'<rect x="{_fmt_num(x0 - b)}" y="{_fmt_num(y0 - b)}" width="{_fmt_num(p1 + b)}" '
+        f'height="{_fmt_num(H + b * 2)}" fill="{html.escape(flap_tint)}"/>'
+        f'<rect x="{_fmt_num(x_c2)}" y="{_fmt_num(y0 - b)}" width="{_fmt_num(p3 + b)}" '
+        f'height="{_fmt_num(10.0 + b)}" fill="{html.escape(accent_hex)}"/>'
+        f"</g>"
+        f'<rect x="{_fmt_num(x_c2 + safe_inset)}" y="{_fmt_num(y0 + 16.0)}" width="{_fmt_num(p3 - safe_inset * 2)}" '
+        f'height="{_fmt_num(H - 24.0)}" fill="none" stroke="{html.escape(accent_hex)}" stroke-opacity="0.32" stroke-width="0.30"/>'
+        # 左栏（98mm 内折门 Inner Tuck Flap）
+        f'<text x="{_fmt_num(c1_x0)}" y="{_fmt_num(y0 + 26.0)}" '
+        f'font-family="{_FONT_STACK_SERIF}" font-size="4.8" font-weight="700" fill="{html.escape(ink_hex)}">核心亮点</text>'
+        f'<line x1="{_fmt_num(c1_x0)}" y1="{_fmt_num(y0 + 31.0)}" x2="{_fmt_num(x_c1 - safe_inset - 4.0)}" y2="{_fmt_num(y0 + 31.0)}" '
+        f'stroke="{html.escape(accent_hex)}" stroke-width="0.40"/>'
+        f'<text x="{_fmt_num(c1_x0)}" y="{_fmt_num(y0 + 46.0)}" font-family="{_FONT_STACK_SANS}" font-size="3.2" font-weight="600" fill="{html.escape(accent_hex)}">01 · 工艺标准</text>'
+        f'<text x="{_fmt_num(c1_x0)}" y="{_fmt_num(y0 + 53.0)}" font-family="{_FONT_STACK_SANS}" font-size="2.6" fill="{html.escape(ink_hex)}" fill-opacity="0.78">157g–200g 哑粉纸包心三折</text>'
+        f'<text x="{_fmt_num(c1_x0)}" y="{_fmt_num(y0 + 74.0)}" font-family="{_FONT_STACK_SANS}" font-size="3.2" font-weight="600" fill="{html.escape(accent_hex)}">02 · 版心安全</text>'
+        f'<text x="{_fmt_num(c1_x0)}" y="{_fmt_num(y0 + 81.0)}" font-family="{_FONT_STACK_SANS}" font-size="2.6" fill="{html.escape(ink_hex)}" fill-opacity="0.78">三栏均保留 8mm 安全内缩版心</text>'
+        f'<text x="{_fmt_num(c1_x0)}" y="{_fmt_num(y0 + 102.0)}" font-family="{_FONT_STACK_SANS}" font-size="3.2" font-weight="600" fill="{html.escape(accent_hex)}">03 · 折门公差</text>'
+        f'<text x="{_fmt_num(c1_x0)}" y="{_fmt_num(y0 + 109.0)}" font-family="{_FONT_STACK_SANS}" font-size="2.6" fill="{html.escape(ink_hex)}" fill-opacity="0.78">内折门内缩 2mm 避免合页鼓包</text>'
+        f'<rect x="{_fmt_num(c1_x0)}" y="{_fmt_num(y1 - 36.0)}" width="{_fmt_num(max(20.0, p1 - safe_inset * 2 - 8.0))}" height="18.0" rx="1.4" '
+        f'fill="#FFFFFF" fill-opacity="0.75" stroke="{html.escape(accent_hex)}" stroke-opacity="0.35" stroke-width="0.28"/>'
+        f'<text x="{_fmt_num(c1_x0 + 4.0)}" y="{_fmt_num(y1 - 28.5)}" font-family="{_FONT_STACK_MONO}" font-size="2.5" fill="{html.escape(ink_hex)}">ROLL-FOLD TOLERANCE</text>'
+        f'<text x="{_fmt_num(c1_x0 + 4.0)}" y="{_fmt_num(y1 - 22.0)}" font-family="{_FONT_STACK_SANS}" font-size="2.4" fill="{html.escape(accent_hex)}">'
+        f"{_fmt_num(p1)} + {_fmt_num(p2)} + {_fmt_num(p3)} = {_fmt_num(W)} mm</text>"
+        # 中栏（99mm 封底 Back Cover）
+        f'<text x="{_fmt_num(c2_cx)}" y="{_fmt_num(y0 + 24.0)}" text-anchor="middle" '
+        f'font-family="{_FONT_STACK_SERIF}" font-size="5.6" font-weight="700" fill="{html.escape(ink_hex)}">{html.escape(brand)}</text>'
+        f'<text x="{_fmt_num(c2_cx)}" y="{_fmt_num(y0 + 32.0)}" text-anchor="middle" '
+        f'font-family="{_FONT_STACK_SANS}" font-size="2.7" letter-spacing="0.18em" fill="{html.escape(accent_hex)}">{html.escape(subtitle)}</text>'
+        f'<line x1="{_fmt_num(x_c1 + 16.0)}" y1="{_fmt_num(y0 + 40.0)}" x2="{_fmt_num(x_c2 - 16.0)}" y2="{_fmt_num(y0 + 40.0)}" '
+        f'stroke="{html.escape(ink_hex)}" stroke-opacity="0.22" stroke-width="0.26"/>'
+        f'<text x="{_fmt_num(c2_cx)}" y="{_fmt_num(y0 + 52.0)}" text-anchor="middle" '
+        f'font-family="{_FONT_STACK_SANS}" font-size="3.2" font-weight="600" fill="{html.escape(ink_hex)}">品牌联络与发行信息</text>'
+        f'<text x="{_fmt_num(c2_cx)}" y="{_fmt_num(y0 + 62.0)}" text-anchor="middle" '
+        f'font-family="{_FONT_STACK_SANS}" font-size="2.6" fill="{html.escape(ink_hex)}" fill-opacity="0.76">{html.escape(product_name)}</text>'
+        f'<text x="{_fmt_num(c2_cx)}" y="{_fmt_num(y0 + 70.0)}" text-anchor="middle" '
+        f'font-family="{_FONT_STACK_MONO}" font-size="2.5" fill="{html.escape(ink_hex)}" fill-opacity="0.72">{html.escape(net_content)}</text>'
+        f'<text x="{_fmt_num(c2_cx)}" y="{_fmt_num(y0 + 82.0)}" text-anchor="middle" '
+        f'font-family="{_FONT_STACK_SANS}" font-size="2.5" fill="{html.escape(ink_hex)}" fill-opacity="0.68">封底版面 · 展开中栏 {_fmt_num(p2)}mm</text>'
+        f"{bc_embed}"
+        # 右栏（100mm 封面 Front Cover）
+        f"{mark_group}"
+        f'<text x="{_fmt_num(c3_cx)}" y="{_fmt_num(y0 + H * 0.54)}" text-anchor="middle" '
+        f'font-family="{_FONT_STACK_SERIF}" font-size="7.6" font-weight="700" fill="{html.escape(ink_hex)}">{html.escape(brand)}</text>'
+        f'<text x="{_fmt_num(c3_cx)}" y="{_fmt_num(y0 + H * 0.61)}" text-anchor="middle" '
+        f'font-family="{_FONT_STACK_SANS}" font-size="3.0" letter-spacing="0.20em" fill="{html.escape(accent_hex)}">{html.escape(subtitle)}</text>'
+        f'<line x1="{_fmt_num(c3_cx - 16.0)}" y1="{_fmt_num(y0 + H * 0.66)}" x2="{_fmt_num(c3_cx + 16.0)}" y2="{_fmt_num(y0 + H * 0.66)}" '
+        f'stroke="{html.escape(accent_hex)}" stroke-width="0.40"/>'
+        f'<text x="{_fmt_num(c3_cx)}" y="{_fmt_num(y0 + H * 0.74)}" text-anchor="middle" '
+        f'font-family="{_FONT_STACK_SANS}" font-size="4.4" font-weight="600" fill="{html.escape(ink_hex)}">{html.escape(product_name)}</text>'
+        f'<text x="{_fmt_num(c3_cx)}" y="{_fmt_num(y1 - 18.0)}" text-anchor="middle" '
+        f'font-family="{_FONT_STACK_MONO}" font-size="2.6" fill="{html.escape(ink_hex)}" fill-opacity="0.72">COVER · {_fmt_num(p3)} × {_fmt_num(H)} mm</text>'
+        f'<g fill="none" stroke="{html.escape(accent_hex)}" stroke-opacity="0.28" stroke-width="0.22" stroke-dasharray="1.8,1.8">'
+        f'<rect x="{_fmt_num(x0 + safe_inset)}" y="{_fmt_num(y0 + safe_inset)}" width="{_fmt_num(p1 - safe_inset * 2)}" height="{_fmt_num(H - safe_inset * 2)}"/>'
+        f'<rect x="{_fmt_num(x_c1 + safe_inset)}" y="{_fmt_num(y0 + safe_inset)}" width="{_fmt_num(p2 - safe_inset * 2)}" height="{_fmt_num(H - safe_inset * 2)}"/>'
+        f'<rect x="{_fmt_num(x_c2 + safe_inset)}" y="{_fmt_num(y0 + safe_inset)}" width="{_fmt_num(p3 - safe_inset * 2)}" height="{_fmt_num(H - safe_inset * 2)}"/>'
+        f"</g>"
+        f"</g>"
+    )
+
+    # 3) 两条纵向压痕虚线（严格位于 x = x0 + p1 与 x = x0 + p1 + p2）
+    crease_svg = (
+        '<g id="layer-crease" fill="none" stroke="#0077B6" stroke-width="0.34" stroke-dasharray="2.5,1.8">'
+        f'<line x1="{_fmt_num(x_c1)}" y1="{_fmt_num(y0)}" x2="{_fmt_num(x_c1)}" y2="{_fmt_num(y1)}"/>'
+        f'<line x1="{_fmt_num(x_c2)}" y1="{_fmt_num(y0)}" x2="{_fmt_num(x_c2)}" y2="{_fmt_num(y1)}"/>'
+        "</g>"
+    )
+
+    # 4) 模切成品外框实线
+    cut_svg = (
+        '<g id="layer-cut" fill="none" stroke="#E81C6B" stroke-width="0.38">'
+        f'<rect x="{_fmt_num(x0)}" y="{_fmt_num(y0)}" width="{_fmt_num(W)}" height="{_fmt_num(H)}"/>'
+        "</g>"
+    )
+
+    # 5) 尺寸标注与图例
+    dims_svg = (
+        '<g id="layer-dimensions">'
+        + _dim_h(x0, x1, y0 - 15.5, f"总宽 {_fmt_num(W)}mm")
+        + _dim_h(x0, x_c1, y0 - 7.0, f"内折门 {_fmt_num(p1)}mm (-2mm 防鼓包)")
+        + _dim_h(x_c1, x_c2, y0 - 7.0, f"封底 {_fmt_num(p2)}mm")
+        + _dim_h(x_c2, x1, y0 - 7.0, f"封面 {_fmt_num(p3)}mm")
+        + _dim_v(x0 - 9.5, y0, y1, f"总高 {_fmt_num(H)}mm", text_left=True)
+        + _legend_and_footer(
+            sheet_w,
+            sheet_h,
+            bleed,
+            f"TRIFOLD-BROCHURE 三折页刀版图 · {brand}",
+            subtitle_text=f"{_fmt_num(p1)}+{_fmt_num(p2)}+{_fmt_num(p3)}={_fmt_num(W)}×{_fmt_num(H)} mm · 1:1 物理尺寸",
+            crease_label="CREASE 纵向压痕折线",
+        )
+        + "</g>"
+    )
+
+    svg_text = (
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{sheet_w:.2f}mm" height="{sheet_h:.2f}mm" '
+        f'viewBox="0 0 {sheet_w:.2f} {sheet_h:.2f}">\n'
+        f'  <defs><clipPath id="trifold-bleed-clip">'
+        f'<rect x="{_fmt_num(x0 - b)}" y="{_fmt_num(y0 - b)}" width="{_fmt_num(W + b * 2)}" height="{_fmt_num(H + b * 2)}"/>'
+        f"</clipPath></defs>\n"
+        f'  <rect width="100%" height="100%" fill="#FFFFFF"/>\n'
+        f"  {artwork_svg}\n"
+        f"  {bleed_svg}\n"
+        f"  {crease_svg}\n"
+        f"  {cut_svg}\n"
+        f"  {dims_svg}\n"
+        f"</svg>\n"
+    )
+    return svg_text, sheet_w, sheet_h
+
+
 def build_packaging_dieline(
     dieline_type: str,
     out_dir: Path | str,
@@ -2258,7 +2965,7 @@ def build_packaging_dieline(
             theme=theme,
             style=style,
         )
-    else:
+    elif dtype == "bottle-label":
         W = float(width_mm if width_mm is not None else 188.0)
         H = float(height_mm if height_mm is not None else 74.0)
         if W <= 0 or H <= 0:
@@ -2282,6 +2989,108 @@ def build_packaging_dieline(
         svg_text, sheet_w, sheet_h = _build_bottle_label_svg(
             W=W,
             H=H,
+            bleed=float(bleed_mm),
+            brand=brand,
+            subtitle=subtitle,
+            product_name=product_name,
+            net_content=net_content,
+            barcode_res=barcode_res,
+            theme=theme,
+            style=style,
+        )
+    elif dtype == "mailer-box":
+        W = float(width_mm if width_mm is not None else 180.0)
+        D = float(depth_mm if depth_mm is not None else 120.0)
+        H = float(height_mm if height_mm is not None else 48.0)
+        if W <= 0 or D <= 0 or H <= 0:
+            raise ValueError("mailer-box 的 width_mm / depth_mm / height_mm 必须均为正数。")
+        bc_w_mm = min(W * 0.36, 46.0)
+        target_bar_mm = min(22.0, max(14.0, D * 0.20))
+        bar_h_px = round(target_bar_mm / max(0.05, bc_w_mm / total_ean13_px), 2)
+        barcode_res = generate_barcode_svg(
+            barcode_data,
+            symbology="ean13",
+            fg_hex="#16181A",
+            bg_hex="#FFFFFF",
+            module_px=module_px,
+            bar_height=bar_h_px,
+            show_text=True,
+        )
+        dims = {"width_mm": W, "depth_mm": D, "height_mm": H, "bleed_mm": float(bleed_mm)}
+        svg_text, sheet_w, sheet_h = _build_mailer_box_svg(
+            W=W,
+            D=D,
+            H=H,
+            bleed=float(bleed_mm),
+            brand=brand,
+            subtitle=subtitle,
+            product_name=product_name,
+            net_content=net_content,
+            barcode_res=barcode_res,
+            theme=theme,
+            style=style,
+        )
+    elif dtype == "pillow-box":
+        W = float(width_mm if width_mm is not None else 115.0)
+        H = float(height_mm if height_mm is not None else 155.0)
+        if W <= 0 or H <= 0:
+            raise ValueError("pillow-box 的 width_mm / height_mm 必须均为正数。")
+        arc_h = round(min(26.0, W * 0.22), 2)
+        bc_w_mm = min(W - 20.0, 42.0)
+        target_bar_mm = min(19.5, max(12.0, (H - arc_h * 2) * 0.22))
+        bar_h_px = round(target_bar_mm / max(0.05, bc_w_mm / total_ean13_px), 2)
+        barcode_res = generate_barcode_svg(
+            barcode_data,
+            symbology="ean13",
+            fg_hex="#16181A",
+            bg_hex="#FFFFFF",
+            module_px=module_px,
+            bar_height=bar_h_px,
+            show_text=True,
+        )
+        dims = {"width_mm": W, "height_mm": H, "arc_height_mm": arc_h, "bleed_mm": float(bleed_mm)}
+        svg_text, sheet_w, sheet_h = _build_pillow_box_svg(
+            W=W,
+            H=H,
+            bleed=float(bleed_mm),
+            brand=brand,
+            subtitle=subtitle,
+            product_name=product_name,
+            net_content=net_content,
+            barcode_res=barcode_res,
+            theme=theme,
+            style=style,
+        )
+    else:
+        W = float(width_mm if width_mm is not None else 297.0)
+        H = float(height_mm if height_mm is not None else 210.0)
+        if W <= 0 or H <= 0:
+            raise ValueError("trifold-brochure 的 width_mm / height_mm 必须均为正数。")
+        p1 = round(W * (98.0 / 297.0), 2)
+        p2 = round(W * (99.0 / 297.0), 2)
+        p3 = round(W - p1 - p2, 2)
+        bc_w_mm = min(p2 - 24.0, 42.0)
+        target_bar_mm = min(20.0, max(14.0, H * 0.11))
+        bar_h_px = round(target_bar_mm / max(0.05, bc_w_mm / total_ean13_px), 2)
+        barcode_res = generate_barcode_svg(
+            barcode_data,
+            symbology="ean13",
+            fg_hex="#16181A",
+            bg_hex="#FFFFFF",
+            module_px=module_px,
+            bar_height=bar_h_px,
+            show_text=True,
+        )
+        dims = {
+            "width_mm": W,
+            "height_mm": H,
+            "panel_widths_mm": [p1, p2, p3],
+            "bleed_mm": float(bleed_mm),
+        }
+        svg_text, sheet_w, sheet_h = _build_trifold_brochure_svg(
+            W=W,
+            H=H,
+            panel_widths=(p1, p2, p3),
             bleed=float(bleed_mm),
             brand=brand,
             subtitle=subtitle,
