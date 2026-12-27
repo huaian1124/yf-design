@@ -52,6 +52,9 @@
 # 执行技能卫生与上下文预算硬门禁（SKILL.md <= 50 行、断链与缺失脚本检测）
 .yf-design-runtime\Scripts\python.exe -X utf8 tools\release.py --hygiene-only
 
-# 一键验收、打包、同步本机多端并发布 GitHub Release
+# 一键验收、打包、同步本机多端并发布 GitHub Release（默认自动清理旧验证目录与旧 GitHub Releases，仅留最近 2 版，始终保留全部 Git Tags）
 .yf-design-runtime\Scripts\python.exe -X utf8 tools\release.py --version 5.11.0 --sync --publish
+
+# 单独执行旧版清理（加 --dry-run 可先预览，--keep-releases N 自定义保留版数）
+.yf-design-runtime\Scripts\python.exe -X utf8 tools\release.py --prune-only --prune-remote --keep-releases 2
 ```

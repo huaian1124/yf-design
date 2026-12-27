@@ -42,8 +42,143 @@ def read_skill_version() -> tuple[str, int]:
 
 SKILL_MD_LINE_LIMIT = 50
 REFERENCE_LINE_LIMIT = 90
+DEFAULT_KEEP_RELEASES = 2
 MD_LINK_RE = re.compile(r"\]\(([^)]+)\)")
 SCRIPT_REF_RE = re.compile(r"scripts/([a-zA-Z0-9_]+\.py)")
+SEMVER_DOTTED_RE = re.compile(r"v?(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$")
+VERIFY_DIR_RE = re.compile(r"^yf-design-v(\d+(?:\.\d+\.\d+)?)-(?:verify|dogfood)$", re.IGNORECASE)
+VERIFY_SCRIPT_RE = re.compile(r"^run_v(\d+(?:\.\d+\.\d+)?)_(?:verify|dogfood)\.py$", re.IGNORECASE)
+
+
+def parse_semver_key(raw: str) -> tuple[int, int, int] | None:
+    """将标准标签（v5.11.0）或紧凑版本编号（5110/590/410）解析为可比较的三元组。"""
+    s = str(raw or "").strip()
+    m = SEMVER_DOTTED_RE.fullmatch(s)
+    if m:
+        return (int(m.group(1)), int(m.group(2)), int(m.group(3)))
+    compact = s[1:] if s.lower().startswith("v") else s
+    if compact.isdigit():
+        if len(compact) == 3:
+            return (int(compact[0]), int(compact[1]), int(compact[2]))
+        if len(compact) >= 4:
+            return (int(compact[0]), int(compact[1:-1]), int(compact[-1]))
+    return None
+
+
+def _dir_size_bytes(path: Path) -> int:
+    total = 0
+    for f in path.rglob("*"):
+        if f.is_file():
+            try:
+                total += f.stat().st_size
+            except OSError:
+                pass
+    return total
+
+
+def prune_local_verify_dirs(
+    parent_dir: Path | None = None,
+    *,
+    keep: int = DEFAULT_KEEP_RELEASES,
+    dry_run: bool = False,
+) -> dict:
+    """清理主仓库同级的旧版验证目录（yf-design-v*-verify / dogfood），仅保留最新 keep 个版本。"""
+    root = Path(parent_dir) if parent_dir is not None else REPO.parent
+    keep_n = max(1, int(keep))
+    candidates: list[tuple[tuple[int, int, int], float, Path]] = []
+    if root.is_dir():
+        for entry in root.iterdir():
+            if not entry.is_dir():
+                continue
+            m = VERIFY_DIR_RE.fullmatch(entry.name)
+            if not m:
+                continue
+            ver_key = parse_semver_key(m.group(1))
+            if ver_key is None:
+                continue
+            try:
+                mtime = entry.stat().st_mtime
+            except OSError:
+                mtime = 0.0
+            candidates.append((ver_key, mtime, entry))
+
+    candidates.sort(key=lambda item: (item[0], item[1], item[2].name), reverse=True)
+    kept_items = candidates[:keep_n]
+    stale_items = candidates[keep_n:]
+    deleted: list[str] = []
+    freed_bytes = 0
+    for _, _, stale_dir in stale_items:
+        freed_bytes += _dir_size_bytes(stale_dir)
+        if not dry_run:
+            shutil.rmtree(stale_dir, ignore_errors=False)
+        deleted.append(str(stale_dir))
+
+    return {
+        "ok": True,
+        "parent_dir": str(root),
+        "keep": keep_n,
+        "dry_run": bool(dry_run),
+        "kept": [str(p) for _, _, p in kept_items],
+        "deleted": deleted,
+        "deleted_count": len(deleted),
+        "freed_mb": round(freed_bytes / (1024 * 1024), 2),
+    }
+
+
+def prune_github_releases(
+    repo: str,
+    *,
+    keep: int = DEFAULT_KEEP_RELEASES,
+    dry_run: bool = False,
+    env: dict[str, str] | None = None,
+) -> dict:
+    """清理旧版 GitHub Releases，仅保留最新 keep 个正式版；严格保留全部历史 Git Tags（绝不传 --cleanup-tag）。"""
+    keep_n = max(1, int(keep))
+    run_env = env if env is not None else _proxy_env()
+    proc = subprocess.run(
+        ["gh", "release", "list", "-R", repo, "--limit", "200", "--json", "tagName,publishedAt"],
+        env=run_env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+    )
+    rows = json.loads(proc.stdout or "[]")
+    parsed: list[tuple[tuple[int, int, int], str, str]] = []
+    for row in rows:
+        tag = str(row.get("tagName") or "").strip()
+        ver_key = parse_semver_key(tag)
+        if ver_key is None:
+            continue
+        parsed.append((ver_key, str(row.get("publishedAt") or ""), tag))
+
+    parsed.sort(key=lambda item: (item[0], item[1], item[2]), reverse=True)
+    kept_tags = [tag for _, _, tag in parsed[:keep_n]]
+    stale_tags = [tag for _, _, tag in parsed[keep_n:]]
+    deleted_tags: list[str] = []
+    for tag in stale_tags:
+        if not dry_run:
+            # 注意：严禁传 --cleanup-tag，确保本地与远端全部历史 Git Tags 完整保留以便回溯
+            subprocess.run(
+                ["gh", "release", "delete", tag, "-R", repo, "--yes"],
+                env=run_env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                check=True,
+            )
+        deleted_tags.append(tag)
+
+    return {
+        "ok": True,
+        "repo": repo,
+        "keep": keep_n,
+        "dry_run": bool(dry_run),
+        "preserved_git_tags": True,
+        "kept": kept_tags,
+        "deleted": deleted_tags,
+        "deleted_count": len(deleted_tags),
+    }
 
 
 def audit_skill_hygiene() -> dict:
@@ -179,8 +314,24 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--title", help="GitHub Release 标题")
     parser.add_argument("--notes", help="GitHub Release 说明文本")
     parser.add_argument("--hygiene-only", action="store_true", help="仅执行技能卫生与上下文预算审计并输出 JSON")
-    parser.add_argument("--dry-run", action="store_true", help="仅做检查和演练，不写本地安装目录也不推送远端")
+    parser.add_argument("--keep-releases", type=int, default=DEFAULT_KEEP_RELEASES,
+                        help=f"自动清理时保留的最新版本数量（默认 {DEFAULT_KEEP_RELEASES}；设为 0 禁用）")
+    parser.add_argument("--no-prune", action="store_true", help="发布时不自动清理旧版验证目录与旧 GitHub Releases")
+    parser.add_argument("--prune-only", action="store_true", help="仅执行旧版自动清理（默认清理本地验证目录；加 --prune-remote 同步清理旧 GitHub Releases，始终保留全部 Git Tags）")
+    parser.add_argument("--prune-remote", action="store_true", help="与 --prune-only 搭配使用，同步清理旧版 GitHub Releases（不删 Git Tags）")
+    parser.add_argument("--dry-run", action="store_true", help="仅做检查和演练，不写本地安装目录、不删除旧版也不推送远端")
     args = parser.parse_args(argv)
+
+    if args.prune_only:
+        keep_n = max(1, int(args.keep_releases or DEFAULT_KEEP_RELEASES))
+        prune_out: dict = {
+            "ok": True,
+            "local_verify_dirs": prune_local_verify_dirs(REPO.parent, keep=keep_n, dry_run=args.dry_run),
+        }
+        if args.prune_remote or args.publish:
+            prune_out["github_releases"] = prune_github_releases(args.repo, keep=keep_n, dry_run=args.dry_run)
+        print(json.dumps(prune_out, ensure_ascii=False, indent=2))
+        return 0
 
     budget = audit_skill_hygiene()
     if args.hygiene_only:
@@ -223,6 +374,14 @@ def main(argv: list[str] | None = None) -> int:
             )
         published_url = f"https://github.com/{args.repo}/releases/tag/{tag}"
 
+    pruned: dict | None = None
+    if args.publish and not args.no_prune and int(args.keep_releases) > 0:
+        keep_n = int(args.keep_releases)
+        pruned = {
+            "local_verify_dirs": prune_local_verify_dirs(REPO.parent, keep=keep_n, dry_run=args.dry_run),
+            "github_releases": prune_github_releases(args.repo, keep=keep_n, dry_run=args.dry_run, env=_proxy_env()),
+        }
+
     print(json.dumps({
         "ok": True,
         "version": ver,
@@ -231,6 +390,7 @@ def main(argv: list[str] | None = None) -> int:
         "sha256": digest,
         "synced_clients": synced,
         "release_url": published_url,
+        "pruned": pruned,
     }, ensure_ascii=False, indent=2))
     return 0
 
