@@ -1,4 +1,4 @@
-# 初始化与运行环境（v5.0.0）
+# 初始化与运行环境（v5.20.0）
 
 纯标准库即可运行：OKLCH 策展色板（`palette.py`）、UI 静态审美审计（`ui_audit.py`）、品牌知识库检索（`brand_kit.py`）、离线 HTML 海报编译（`poster.py --formats html`）、LaTeX 生成与静态校验（`latex_builder.py generate/lint`）与三线表导出（`table_builder.py booktabs`）。
 
@@ -9,7 +9,7 @@
 | `poster` | `playwright` + Chromium + `psd-tools` | 海报 2K PNG/JPG/PDF/分层 PSD、出版级 PDF 渲染 |
 | `office` | `python-docx`、`openpyxl`、`PyMuPDF`、`reportlab`、`matplotlib`、`numpy`、`scipy`、`networkx`、`Pillow` | 论文 DOCX、XLSX 动态公式表格、PDF 拆合与真罗马页码重印、22 类全科科研图与统计检验、Sugiyama 分层架构图、参考图抽色与灰度审计 |
 | `psd` | `psd-tools`、`opencv-python-headless` | 已有蒙版的位图转分层 PSD |
-| `cutout` | `psd-tools`、`opencv-python-headless`、`rembg[cpu]` + BiRefNet 模型 | PNG/JPG 自动抠主体转分层 PSD |
+| `cutout` | `psd-tools`、`opencv-python-headless`、`rembg[cpu]` + BiRefNet 模型（也可免装 `rembg`，直接复用 `onnxruntime` + `image_to_psd.py download-model`） | PNG/JPG 自动深度学习抠主体转分层 PSD |
 | `latex` | 单文件 `tectonic` 二进制（写入 `.yf-design-runtime/bin/`） | 轻量本地 LaTeX 真编译 PDF（无需安装完整 TeX Live） |
 | `ai` | `google-genai`、`Pillow` | 通过 `GEMINI_API_KEY` 命令行直出 AI 图像、Logo、CIP 与 SVG 图标 |
 | `all` | 上述全部 Python 依赖（不含 `latex` / `ai`） | 全功能离线视觉与文档出版工作流 |

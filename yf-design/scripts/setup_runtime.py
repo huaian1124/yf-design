@@ -130,6 +130,7 @@ DOCTOR_PACKAGES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("psd-tools", ("psd_tools",)),
     ("opencv-python-headless", ("cv2",)),
     ("rembg", ("rembg",)),
+    ("onnxruntime", ("onnxruntime",)),
     ("reportlab", ("reportlab",)),
     ("Pillow", ("PIL",)),
     ("google-genai", ("google.genai",)),
@@ -167,6 +168,56 @@ def _find_binary(candidates: list[Path], names: tuple[str, ...]) -> str | None:
         if hit:
             return hit
     return None
+
+
+_KNOWN_ONNX_MODEL_ALIASES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("birefnet-general-lite", ("birefnet-general-lite.onnx", "BiRefNet-general-bb_swin_v1_tiny-epoch_232.onnx")),
+    ("isnet-general-use", ("isnet-general-use.onnx",)),
+    ("u2netp", ("u2netp.onnx",)),
+)
+
+
+def _probe_onnx_models(project: Path) -> dict[str, Any]:
+    """纯只读探测本地缓存的原生 ONNX 抠图权重（绝不触发网络或 import 重模块）。"""
+    raw_dirs: list[Path] = []
+    env_home = (os.environ.get("U2NET_HOME") or "").strip()
+    if env_home:
+        raw_dirs.append(Path(env_home))
+    raw_dirs.append(project / ".yf-design-runtime" / "models")
+    raw_dirs.append(Path(sys.prefix) / "models")
+    raw_dirs.append(Path.home() / ".u2net")
+
+    search_dirs: list[Path] = []
+    seen: set[str] = set()
+    for d in raw_dirs:
+        key = os.path.normcase(os.path.abspath(str(d)))
+        if key not in seen:
+            seen.add(key)
+            search_dirs.append(d)
+
+    found: dict[str, str] = {}
+    for model_name, aliases in _KNOWN_ONNX_MODEL_ALIASES:
+        for base_dir in search_dirs:
+            hit_path: Path | None = None
+            for alias in aliases:
+                for cand in (base_dir / alias, base_dir / "models" / model_name / alias):
+                    try:
+                        if cand.is_file() and cand.stat().st_size >= 1024:
+                            hit_path = cand
+                            break
+                    except OSError:
+                        continue
+                if hit_path is not None:
+                    break
+            if hit_path is not None:
+                found[model_name] = str(hit_path)
+                break
+
+    return {
+        "ready": bool(found),
+        "models": found,
+        "search_dirs": [str(d) for d in search_dirs],
+    }
 
 
 def run_doctor(project: Path | None = None) -> dict[str, Any]:
@@ -227,6 +278,8 @@ def run_doctor(project: Path | None = None) -> dict[str, Any]:
         ),
     }
 
+    onnx_models = _probe_onnx_models(proj)
+
     pkg_ok = lambda name: bool(packages[name]["installed"])
     bin_ok = lambda name: bool(binaries[name]["available"])
     capabilities = {
@@ -237,7 +290,9 @@ def run_doctor(project: Path | None = None) -> dict[str, Any]:
         "latex_compile": bin_ok("tectonic") or bin_ok("xelatex"),
         "scientific_figures": pkg_ok("matplotlib"),
         "ui_render_audit": pkg_ok("playwright") and pkg_ok("Pillow"),
-        "cutout_psd": pkg_ok("psd-tools") and pkg_ok("opencv-python-headless") and pkg_ok("rembg"),
+        "cutout_psd": pkg_ok("psd-tools") and pkg_ok("opencv-python-headless") and (
+            pkg_ok("rembg") or (pkg_ok("onnxruntime") and bool(onnx_models["ready"]))
+        ),
         "ai_api": pkg_ok("google-genai") and env_info["GEMINI_API_KEY_configured"],
         "stats_engine": pkg_ok("scipy") and pkg_ok("numpy"),
         "diagram_layout": pkg_ok("networkx") and pkg_ok("matplotlib") and pkg_ok("numpy"),
@@ -256,6 +311,7 @@ def run_doctor(project: Path | None = None) -> dict[str, Any]:
         "packages": packages,
         "binaries": binaries,
         "env": env_info,
+        "onnx_models": onnx_models,
         "capabilities": capabilities,
     }
 
@@ -289,6 +345,9 @@ def main(argv: list[str] | None = None) -> int:
             missing = [k for k, v in report["capabilities"].items() if not v]
             print(f"已就绪能力 ({len(ready)})：{', '.join(ready) or '无'}")
             print(f"待安装能力 ({len(missing)})：{', '.join(missing) or '无'}")
+            onnx_info = report.get("onnx_models") or {}
+            if onnx_info.get("ready"):
+                print(f"原生 ONNX 抠图模型：{', '.join(onnx_info['models'].keys())}")
             print(f"GEMINI_API_KEY_configured：{report['env']['GEMINI_API_KEY_configured']}")
         return 0 if report["python"]["ok"] else 1
 

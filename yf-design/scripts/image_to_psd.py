@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 from dataclasses import dataclass
 from functools import lru_cache
+import hashlib
 import html
 import importlib.util
 from io import BytesIO
@@ -13,6 +14,7 @@ from pathlib import Path
 import re
 import sys
 from typing import Any
+import urllib.request
 
 import numpy as np
 from PIL import Image, ImageChops, ImageCms, ImageDraw, ImageOps
@@ -29,8 +31,49 @@ Box = tuple[int, int, int, int]
 GRAY_16_MODES = {"I", "I;16", "I;16B", "I;16L", "I;16N"}
 RESERVED_NAMES = {"原图备份", "背景", "背景（修补）", "其余素材"}
 GRABCUT_NOTE = "离线 GrabCut + Guided Filter 适合清晰背景主体，复杂发丝/半透明材质建议安装 rembg 或提供 --mask"
-VALID_ENGINES = ("auto", "rembg", "grabcut")
+VALID_ENGINES = ("auto", "onnx", "rembg", "grabcut")
 GRADE_PRESETS = ("studio-clean", "editorial-film", "warm-matte", "duotone", "risograph")
+
+DEFAULT_ONNX_MODEL = "birefnet-general-lite"
+ONNX_MODEL_PRIORITY = ("birefnet-general-lite", "isnet-general-use", "u2netp")
+ONNX_MODELS: dict[str, dict[str, Any]] = {
+    "birefnet-general-lite": {
+        "filename": "birefnet-general-lite.onnx",
+        "aliases": ("birefnet-general-lite.onnx", "BiRefNet-general-bb_swin_v1_tiny-epoch_232.onnx"),
+        "url": "https://github.com/danielgatis/rembg/releases/download/v0.0.0/BiRefNet-general-bb_swin_v1_tiny-epoch_232.onnx",
+        "input_size": (1024, 1024),
+        "mean": (0.485, 0.456, 0.406),
+        "std": (0.229, 0.224, 0.225),
+        "apply_sigmoid": True,
+        "output_index": -1,
+        "approx_mb": 213.6,
+        "desc": "BiRefNet-general-lite (Swin-Tiny, 1024x1024, 发丝级旗舰精度)",
+    },
+    "isnet-general-use": {
+        "filename": "isnet-general-use.onnx",
+        "aliases": ("isnet-general-use.onnx",),
+        "url": "https://github.com/danielgatis/rembg/releases/download/v0.0.0/isnet-general-use.onnx",
+        "input_size": (1024, 1024),
+        "mean": (0.5, 0.5, 0.5),
+        "std": (1.0, 1.0, 1.0),
+        "apply_sigmoid": False,
+        "output_index": 0,
+        "approx_mb": 170.4,
+        "desc": "IS-Net General Use (1024x1024, 通用高精度主体分离)",
+    },
+    "u2netp": {
+        "filename": "u2netp.onnx",
+        "aliases": ("u2netp.onnx",),
+        "url": "https://github.com/danielgatis/rembg/releases/download/v0.0.0/u2netp.onnx",
+        "input_size": (320, 320),
+        "mean": (0.485, 0.456, 0.406),
+        "std": (0.229, 0.224, 0.225),
+        "apply_sigmoid": False,
+        "output_index": 0,
+        "approx_mb": 4.4,
+        "desc": "U2-Net-P (320x320, 4.4MB 超轻量极速抠图)",
+    },
+}
 
 
 @dataclass
@@ -482,6 +525,252 @@ def _rembg_available() -> bool:
     return importlib.util.find_spec("rembg") is not None
 
 
+def _onnxruntime_available() -> bool:
+    if "onnxruntime" in sys.modules:
+        return sys.modules["onnxruntime"] is not None
+    try:
+        return importlib.util.find_spec("onnxruntime") is not None
+    except (ImportError, ModuleNotFoundError, ValueError):
+        return False
+
+
+def default_onnx_cache_dir() -> Path:
+    env_home = (os.environ.get("U2NET_HOME") or "").strip()
+    if env_home:
+        return Path(env_home)
+    return Path(sys.prefix) / "models"
+
+
+def onnx_search_dirs(cache_dir: Path | str | None = None) -> list[Path]:
+    raw_dirs: list[Path] = []
+    if cache_dir is not None and str(cache_dir).strip():
+        raw_dirs.append(Path(cache_dir))
+    env_home = (os.environ.get("U2NET_HOME") or "").strip()
+    if env_home:
+        raw_dirs.append(Path(env_home))
+    raw_dirs.append(Path(sys.prefix) / "models")
+    raw_dirs.append(Path.home() / ".u2net")
+
+    deduped: list[Path] = []
+    seen: set[str] = set()
+    for d in raw_dirs:
+        key = os.path.normcase(os.path.abspath(str(d)))
+        if key not in seen:
+            seen.add(key)
+            deduped.append(d)
+    return deduped
+
+
+def _validate_onnx_model_name(model_name: str) -> dict[str, Any]:
+    if model_name not in ONNX_MODELS:
+        raise ValueError(f"未知 ONNX 抠图模型：{model_name!r}，可选：{', '.join(ONNX_MODELS)}。")
+    return ONNX_MODELS[model_name]
+
+
+def find_onnx_model(
+    model_name: str = DEFAULT_ONNX_MODEL,
+    *,
+    model_path: Path | str | None = None,
+    cache_dir: Path | str | None = None,
+) -> Path | None:
+    spec = _validate_onnx_model_name(model_name)
+    if model_path is not None:
+        explicit = Path(model_path)
+        if explicit.is_file():
+            return explicit
+    for base_dir in onnx_search_dirs(cache_dir):
+        for alias in spec["aliases"]:
+            for cand in (base_dir / alias, base_dir / "models" / model_name / alias):
+                try:
+                    if cand.is_file() and cand.stat().st_size >= 1024:
+                        return cand
+                except OSError:
+                    continue
+    return None
+
+
+def list_cached_onnx_models(*, cache_dir: Path | str | None = None) -> dict[str, str]:
+    found: dict[str, str] = {}
+    for name in ONNX_MODEL_PRIORITY:
+        hit = find_onnx_model(name, cache_dir=cache_dir)
+        if hit is not None:
+            found[name] = str(hit)
+    return found
+
+
+def _sha256_file(path: Path) -> str:
+    hasher = hashlib.sha256()
+    with path.open("rb") as stream:
+        while True:
+            chunk = stream.read(256 * 1024)
+            if not chunk:
+                break
+            hasher.update(chunk)
+    return hasher.hexdigest()
+
+
+def download_onnx_model(
+    model_name: str = DEFAULT_ONNX_MODEL,
+    *,
+    dest_dir: Path | str | None = None,
+    force: bool = False,
+    timeout: int = 300,
+) -> dict[str, Any]:
+    spec = _validate_onnx_model_name(model_name)
+    dest = Path(dest_dir) if dest_dir is not None else default_onnx_cache_dir()
+    dest.mkdir(parents=True, exist_ok=True)
+    target = dest / spec["filename"]
+
+    if not force and target.is_file() and target.stat().st_size >= 1_000_000:
+        return {
+            "ok": True,
+            "model": model_name,
+            "path": str(target.resolve()),
+            "bytes": target.stat().st_size,
+            "sha256": _sha256_file(target),
+            "cached": True,
+            "url": spec["url"],
+        }
+
+    part = target.with_suffix(".onnx.part")
+    req = urllib.request.Request(
+        spec["url"],
+        headers={"User-Agent": "yf-design-onnx-downloader"},
+    )
+    hasher = hashlib.sha256()
+    written = 0
+    expected_len: int | None = None
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp, part.open("wb") as out_f:
+            headers = getattr(resp, "headers", None)
+            cl_raw = headers.get("Content-Length") if headers is not None else None
+            if cl_raw is not None:
+                try:
+                    expected_len = int(str(cl_raw).strip())
+                except ValueError:
+                    expected_len = None
+            while True:
+                chunk = resp.read(256 * 1024)
+                if not chunk:
+                    break
+                out_f.write(chunk)
+                hasher.update(chunk)
+                written += len(chunk)
+
+        if expected_len is not None and written != expected_len:
+            raise ValueError(
+                f"下载 ONNX 模型 {model_name} 不完整：期望 {expected_len} 字节，实际 {written} 字节。"
+            )
+        if written < 1_000_000:
+            raise ValueError(
+                f"下载 ONNX 模型 {model_name} 文件过小（{written} 字节 < 1,000,000 字节），已丢弃。"
+            )
+        part.replace(target)
+        return {
+            "ok": True,
+            "model": model_name,
+            "path": str(target.resolve()),
+            "bytes": written,
+            "sha256": hasher.hexdigest(),
+            "cached": False,
+            "url": spec["url"],
+        }
+    finally:
+        if part.exists():
+            part.unlink(missing_ok=True)
+
+
+@lru_cache(maxsize=4)
+def _load_onnx_session(model_path_str: str):
+    import onnxruntime as ort
+
+    opts = ort.SessionOptions()
+    opts.intra_op_num_threads = max(1, min(4, os.cpu_count() or 4))
+    opts.inter_op_num_threads = 1
+    opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+    return ort.InferenceSession(
+        model_path_str,
+        sess_options=opts,
+        providers=["CPUExecutionProvider"],
+    )
+
+
+def onnx_subject_mask(
+    image: Image.Image,
+    *,
+    model_name: str = DEFAULT_ONNX_MODEL,
+    model_path: Path | str | None = None,
+    auto_download: bool = False,
+    cache_dir: Path | str | None = None,
+) -> Image.Image:
+    spec = _validate_onnx_model_name(model_name)
+    if not _onnxruntime_available():
+        raise ValueError("原生 ONNX 抠图需要 onnxruntime，请先安装 onnxruntime 或使用 --engine grabcut。")
+    resolved = find_onnx_model(model_name, model_path=model_path, cache_dir=cache_dir)
+    if resolved is None and auto_download:
+        dl = download_onnx_model(model_name, dest_dir=cache_dir)
+        resolved = Path(dl["path"])
+    if resolved is None:
+        raise ValueError(
+            f"未找到本地 ONNX 抠图模型 {model_name!r}，请先运行 "
+            f"`image_to_psd.py download-model --model {model_name}` 或改用 --engine grabcut。"
+        )
+
+    in_w, in_h = spec["input_size"]
+    resized = image.convert("RGB").resize((in_w, in_h), Image.Resampling.BILINEAR)
+    arr = np.asarray(resized, dtype=np.float32) / 255.0
+    mean = np.asarray(spec["mean"], dtype=np.float32).reshape(1, 1, 3)
+    std = np.asarray(spec["std"], dtype=np.float32).reshape(1, 1, 3)
+    norm = (arr - mean) / std
+    tensor = np.ascontiguousarray(np.transpose(norm, (2, 0, 1))[None, ...], dtype=np.float32)
+
+    session = _load_onnx_session(str(resolved.resolve()))
+    input_name = session.get_inputs()[0].name
+    outputs = session.run(None, {input_name: tensor})
+    raw = np.asarray(outputs[spec["output_index"]], dtype=np.float32)
+    pred = np.squeeze(raw)
+    while pred.ndim > 2:
+        pred = pred[0]
+    if pred.ndim != 2:
+        raise ValueError(f"ONNX 抠图模型输出维度异常：{raw.shape}。")
+
+    if spec["apply_sigmoid"]:
+        pred = 1.0 / (1.0 + np.exp(-np.clip(pred, -60.0, 60.0)))
+    pmin = float(pred.min())
+    pmax = float(pred.max())
+    if pmax - pmin > 1e-6:
+        pred = (pred - pmin) / (pmax - pmin)
+    else:
+        pred = np.clip(pred, 0.0, 1.0)
+
+    mask_u8 = np.clip(np.rint(pred * 255.0), 0, 255).astype(np.uint8)
+    mask = Image.fromarray(mask_u8, mode="L").resize(image.size, Image.Resampling.LANCZOS)
+    low, high = mask.getextrema()
+    if mask.size != image.size or low >= 235 or high < 32:
+        raise ValueError("原生 ONNX 抠图未得到明确主体边界，请用经过核验的 --mask 或 --plan 分层。")
+    return mask
+
+
+def resolve_auto_engine(
+    onnx_model: str | None = None,
+    *,
+    model_path: Path | str | None = None,
+    cache_dir: Path | str | None = None,
+) -> tuple[str, str | None]:
+    if _rembg_available():
+        return ("rembg", None)
+    if _onnxruntime_available():
+        if onnx_model is not None or model_path is not None:
+            target_model = onnx_model or DEFAULT_ONNX_MODEL
+            if find_onnx_model(target_model, model_path=model_path, cache_dir=cache_dir) is not None:
+                return ("onnx", target_model)
+        else:
+            for candidate in ONNX_MODEL_PRIORITY:
+                if find_onnx_model(candidate, cache_dir=cache_dir) is not None:
+                    return ("onnx", candidate)
+    return ("grabcut", None)
+
+
 @lru_cache(maxsize=1)
 def model_session(_cache_path):
     from rembg import new_session
@@ -495,14 +784,27 @@ def subject_mask(
     *,
     engine: str = "auto",
     fg_rect: tuple[int, int, int, int] | None = None,
+    onnx_model: str | None = None,
+    model_path: Path | str | None = None,
+    auto_download: bool = False,
 ) -> Image.Image:
     choice = str(engine or "auto").strip().lower()
     if choice not in VALID_ENGINES:
         raise ValueError(f"未知抠图引擎：{engine!r}，可选：{', '.join(VALID_ENGINES)}。")
+    chosen_onnx = onnx_model
+    if choice == "auto":
+        choice, resolved_model = resolve_auto_engine(onnx_model=onnx_model, model_path=model_path)
+        if choice == "onnx" and chosen_onnx is None:
+            chosen_onnx = resolved_model
     if choice == "grabcut":
         return grabcut_subject_mask(image, fg_rect=fg_rect)
-    if choice == "auto" and not _rembg_available():
-        return grabcut_subject_mask(image, fg_rect=fg_rect)
+    if choice == "onnx":
+        return onnx_subject_mask(
+            image,
+            model_name=chosen_onnx or DEFAULT_ONNX_MODEL,
+            model_path=model_path,
+            auto_download=auto_download,
+        )
     try:
         from rembg import remove
     except ImportError as exc:
@@ -595,13 +897,23 @@ def extract_subject_rgba(
     engine: str = "auto",
     fg_rect: tuple[int, int, int, int] | None = None,
     decontaminate: bool = True,
+    onnx_model: str | None = None,
+    model_path: Path | str | None = None,
+    auto_download: bool = False,
 ) -> Image.Image:
     """提取主体透明 RGBA，默认启用多尺度去色溢。"""
     if mask is None:
         if image.mode == "RGBA" and image.getchannel("A").getextrema()[0] < 255:
             alpha = image.getchannel("A")
         else:
-            alpha = subject_mask(image, engine=engine, fg_rect=fg_rect)
+            alpha = subject_mask(
+                image,
+                engine=engine,
+                fg_rect=fg_rect,
+                onnx_model=onnx_model,
+                model_path=model_path,
+                auto_download=auto_download,
+            )
     else:
         alpha = mask.convert("L")
     if decontaminate:
@@ -1536,6 +1848,9 @@ def convert_image(
     fg_rect: tuple[int, int, int, int] | None = None,
     metadata: dict[str, Any] | None = None,
     quiet: bool = False,
+    onnx_model: str | None = None,
+    model_path: Path | str | None = None,
+    auto_download: bool = False,
 ) -> bytes:
     choice = str(engine or "auto").strip().lower()
     if choice not in VALID_ENGINES:
@@ -1555,6 +1870,7 @@ def convert_image(
     layers = []
     repaired = False
     actual_engine = "alpha" if transparent else ("plan" if plan else ("mask" if mask_path else choice))
+    chosen_onnx_model: str | None = None
     for spec in reversed(specs):
         patch = remainder.crop(spec.box)
         if spec.mask:
@@ -1565,10 +1881,21 @@ def convert_image(
             mask = Image.new("L", patch.size, 255)
         else:
             if choice == "auto":
-                actual_engine = "rembg" if _rembg_available() else "grabcut"
+                actual_engine, chosen_onnx_model = resolve_auto_engine(
+                    onnx_model=onnx_model, model_path=model_path
+                )
             else:
                 actual_engine = choice
-            mask = subject_mask(original, engine=actual_engine, fg_rect=fg_rect)
+                if actual_engine == "onnx":
+                    chosen_onnx_model = onnx_model or DEFAULT_ONNX_MODEL
+            mask = subject_mask(
+                original,
+                engine=actual_engine,
+                fg_rect=fg_rect,
+                onnx_model=chosen_onnx_model if actual_engine == "onnx" else onnx_model,
+                model_path=model_path,
+                auto_download=auto_download,
+            )
         if not mask.getbbox():
             raise ValueError(f"{spec.name} 的遮罩没有选中像素。")
         if transparent:
@@ -1620,6 +1947,8 @@ def convert_image(
             "editable_masks": bool(editable_masks),
             "review_paths": review_files,
         })
+        if actual_engine == "onnx":
+            metadata["onnx_model"] = chosen_onnx_model or onnx_model or DEFAULT_ONNX_MODEL
         if actual_engine == "grabcut":
             metadata["note"] = GRABCUT_NOTE
     return output
@@ -2107,8 +2436,35 @@ def _main_vectorize(argv: list[str]) -> None:
         print(res["out_svg"])
 
 
+def _main_download_model(argv: list[str]) -> None:
+    parser = argparse.ArgumentParser(
+        prog="image_to_psd.py download-model",
+        description="下载并原子缓存原生 ONNX 深度学习抠图模型权重。",
+    )
+    parser.add_argument(
+        "--model",
+        choices=tuple(ONNX_MODELS.keys()),
+        default=DEFAULT_ONNX_MODEL,
+        help="要下载的 ONNX 抠图模型（默认 birefnet-general-lite）",
+    )
+    parser.add_argument("--dest", type=Path, default=None, help="目标模型缓存目录")
+    parser.add_argument("--force", action="store_true", help="强制重新下载覆盖已有缓存")
+    parser.add_argument("--json", dest="as_json", action="store_true", help="以 JSON 格式输出下载结果")
+    args = parser.parse_args(argv)
+    if args.as_json:
+        configure_utf8_stdio()
+    res = download_onnx_model(args.model, dest_dir=args.dest, force=args.force)
+    if args.as_json:
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+    else:
+        print(res["path"])
+
+
 def main(argv: list[str] | None = None) -> None:
     raw_argv = list(sys.argv[1:] if argv is None else argv)
+    if raw_argv and raw_argv[0] == "download-model":
+        _main_download_model(raw_argv[1:])
+        return
     if raw_argv and raw_argv[0] == "vectorize":
         _main_vectorize(raw_argv[1:])
         return
@@ -2124,7 +2480,13 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--review-dir", type=Path, help="保存每个抠图的透明 PNG 和棋盘底预览")
     parser.add_argument("--editable-masks", action="store_true", help="将前景透明度写为独立的 Photoshop 像素蒙版")
     parser.add_argument("--engine", choices=VALID_ENGINES, default="auto",
-                        help="主体抠图引擎：auto（优先 rembg，缺失时降级 grabcut）、rembg 或 grabcut")
+                        help="主体抠图引擎：auto（优先 rembg，其次本地 ONNX，缺失时降级 grabcut）、onnx、rembg 或 grabcut")
+    parser.add_argument("--model", choices=tuple(ONNX_MODELS.keys()), default=None,
+                        help="原生 ONNX 抠图模型（birefnet-general-lite / isnet-general-use / u2netp）")
+    parser.add_argument("--model-path", type=Path, default=None,
+                        help="显式指定本地 ONNX 抠图模型文件路径")
+    parser.add_argument("--auto-download", action="store_true",
+                        help="使用 --engine onnx 且本地缺少权重时自动下载模型")
     parser.add_argument("--fg-rect", type=parse_fg_rect, default=None,
                         help="可选：GrabCut 前景框选区域 x,y,w,h")
     parser.add_argument("--decontaminate", action="store_true",
@@ -2200,6 +2562,9 @@ def main(argv: list[str] | None = None) -> None:
                 fg_rect=args.fg_rect,
                 metadata=meta,
                 quiet=args.as_json,
+                onnx_model=args.model,
+                model_path=args.model_path,
+                auto_download=args.auto_download,
             )
             output.parent.mkdir(parents=True, exist_ok=True)
             write_artifact(output, data)
@@ -2216,6 +2581,9 @@ def main(argv: list[str] | None = None) -> None:
                     engine=meta.get("engine", args.engine) if meta.get("engine") in VALID_ENGINES else args.engine,
                     fg_rect=args.fg_rect,
                     decontaminate=True,
+                    onnx_model=meta.get("onnx_model", args.model),
+                    model_path=args.model_path,
+                    auto_download=args.auto_download,
                 )
                 composed = composite_subject_on_scene(subj_rgba, args.composite_bg)
                 comp_buf = BytesIO()

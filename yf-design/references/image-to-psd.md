@@ -1,4 +1,4 @@
-# 位图转分层 PSD、分层矢量化转 SVG、智能裁切、商业调色与物理阴影合成（v5.17.0）
+# 位图转分层 PSD、原生 ONNX 深度抠图、分层矢量化转 SVG、智能裁切与商业调色（v5.20.0）
 
 原图、背景、蒙版和方案与导出结果分开存放。批量导出前核对同名文件，核验图另选独立目录。
 
@@ -14,12 +14,13 @@
 
 ## 直接转换
 
-在实际转换时使用的 Python 环境安装依赖。核心 PSD 读写使用 `psd-tools`。对透明原图、纯色方案和已有蒙版可按所选路线只装所需库。自动抠图支持三档引擎（`--engine auto|rembg|grabcut`）：已装 [rembg](https://github.com/danielgatis/rembg) 时优先用 BiRefNet Lite 深度学习抠图；**无 `rembg` 时 `--engine auto` 或 `--engine grabcut` 自动启用纯 OpenCV `GrabCut + 边缘保持导向滤波（Guided Filter）` 离线前景分离**（适合纯色/清晰背景的静物、产品、人像与徽标，并可用 `--fg-rect x,y,w,h` 指定前景框；复杂发丝或半透明玻璃材质仍建议安装 `rembg` 或提供人工 `--mask`），修补背景使用 [OpenCV](https://docs.opencv.org/4.x/df/d3d/tutorial_py_inpainting.html)。
+在实际转换时使用的 Python 环境安装依赖。核心 PSD 读写使用 `psd-tools`。自动抠图支持四档引擎（`--engine auto|onnx|rembg|grabcut`）：**无需安装重依赖 `rembg`/`numba`，可直接复用内置 `onnxruntime` 运行原生 ONNX 深度学习模型**（支持 `--model birefnet-general-lite` 213.6 MB 发丝旗舰 / `isnet-general-use` 170.4 MB / `u2netp` 4.4 MB 极速；`auto` 按 `rembg → 本地缓存 onnx → 离线 GrabCut+导向滤波` 顺序自动路由，与 `U2NET_HOME` / `.yf-design-runtime/models` / `~/.u2net` 缓存 100% 互通），背景修补使用 [OpenCV](https://docs.opencv.org/4.x/df/d3d/tutorial_py_inpainting.html)。
 
 ```sh
-python -m pip install "psd-tools>=1.27,<2" opencv-python-headless
-# 可选深度学习模型：python -m pip install "rembg[cpu]"
-python -X utf8 "<技能目录>/scripts/image_to_psd.py" "产品照.jpg" --out "产品分层.psd" --engine auto --editable-masks --decontaminate --review-dir "边缘核验" --json
+python -m pip install "psd-tools>=1.27,<2" opencv-python-headless onnxruntime
+# 首次原子下载原生 ONNX 深度学习权重（存入 .yf-design-runtime/models，离线复用，绝不污染仓库）：
+python -X utf8 "<技能目录>/scripts/image_to_psd.py" download-model --model birefnet-general-lite --json
+python -X utf8 "<技能目录>/scripts/image_to_psd.py" "产品照.jpg" --out "产品分层.psd" --engine onnx --model birefnet-general-lite --editable-masks --decontaminate --review-dir "边缘核验" --json
 # 抠图去色溢并一步生成带近地接触影 + 环境投影 + 边缘光回渗的实景合成图：
 python -X utf8 "<技能目录>/scripts/image_to_psd.py" "产品照.jpg" --out "产品分层.psd" --decontaminate --composite-bg "#F5EFE6" --out-composite "实景合成.png" --json
 # 独立执行内容感知智能裁切（smart_crop）、5 套工作室商业调色（grade）与位图分层矢量化转可编辑 SVG（vectorize）：
