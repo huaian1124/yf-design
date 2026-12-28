@@ -577,8 +577,9 @@ def audit_rendered_html(
     *,
     out_dir: Path | None = None,
     check_dark: bool = True,
+    check_focus: bool = False,
 ) -> dict[str, Any]:
-    """Playwright 真渲染态审计：实测 1440px/320px 重排溢出、200% 字体放大、合成背景 WCAG 对比度、24×24 触控区、Tab 焦点、深色模式与灰度分层。"""
+    """Playwright 真渲染态审计：实测 1440px/320px 重排溢出、200% 字体放大、合成背景 WCAG 对比度、24×24 触控区、Tab 焦点（含可选 R21–R23 焦点环/遮挡/强制高对比度）、深色模式与灰度分层。"""
     from _common import open_browser
     import aesthetic_audit
 
@@ -848,6 +849,391 @@ def audit_rendered_html(
                         "fix": "为深色模式提供独立 OKLCH 明度映射，确保普通文字 ≥4.5:1、大字/控件 ≥3:1。",
                         "retest": "重新运行 ui_audit.py --render 确认深浅双模式对比度达标。",
                     })
+
+        # 3. 可选真浏览器 WCAG 2.2 焦点环、焦点遮挡与强制高对比度审计（R21–R23）
+        if check_focus:
+            focus_init_js = r"""(defaultBg) => {
+              const baseBg = (Array.isArray(defaultBg) && defaultBg.length === 4) ? defaultBg : [255, 255, 255, 1];
+              const parseRgba = (s) => {
+                const m = String(s || '').match(/rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)/);
+                if (!m) return [0, 0, 0, 0];
+                return [+m[1], +m[2], +m[3], m[4] === undefined ? 1 : parseFloat(m[4])];
+              };
+              const blend = (fg, bg) => {
+                const a = fg[3];
+                return [
+                  Math.round(fg[0] * a + bg[0] * (1 - a)),
+                  Math.round(fg[1] * a + bg[1] * (1 - a)),
+                  Math.round(fg[2] * a + bg[2] * (1 - a)),
+                  1
+                ];
+              };
+              const effBg = (el) => {
+                const chain = [];
+                for (let n = el; n; n = n.parentElement) chain.push(parseRgba(getComputedStyle(n).backgroundColor));
+                let acc = baseBg.slice();
+                for (let i = chain.length - 1; i >= 0; i--) {
+                  if (chain[i][3] > 0) acc = blend(chain[i], acc);
+                }
+                return acc;
+              };
+              const positiveTabindex = [];
+              for (const el of document.querySelectorAll('[tabindex]')) {
+                const ti = parseInt(el.getAttribute('tabindex') || '0', 10);
+                if (!Number.isNaN(ti) && ti > 0) {
+                  positiveTabindex.push({
+                    tag: el.tagName.toLowerCase(),
+                    id: el.id || '',
+                    tabindex: ti,
+                    text: (el.innerText || el.getAttribute('aria-label') || '').trim().slice(0, 28)
+                  });
+                }
+              }
+              const baseline = {};
+              let idx = 0;
+              for (const el of document.querySelectorAll('a[href], button, input, select, textarea, [tabindex]')) {
+                idx += 1;
+                const fid = `fa-${idx}`;
+                el.setAttribute('data-yf-fa-id', fid);
+                const st = getComputedStyle(el);
+                baseline[fid] = {
+                  outlineStyle: st.outlineStyle,
+                  outlineWidth: st.outlineWidth,
+                  outlineColor: st.outlineColor,
+                  boxShadow: st.boxShadow,
+                  borderTopColor: st.borderTopColor,
+                  borderRightColor: st.borderRightColor,
+                  borderBottomColor: st.borderBottomColor,
+                  borderLeftColor: st.borderLeftColor,
+                  borderTopWidth: st.borderTopWidth,
+                  parentBg: effBg(el.parentElement || el),
+                  selfBg: effBg(el)
+                };
+              }
+              return { positiveTabindex, baseline };
+            }"""
+
+            focus_step_js = r"""(defaultBg) => {
+              const el = document.activeElement;
+              if (!el || el === document.body || el === document.documentElement) {
+                return { isBody: true };
+              }
+              const baseBg = (Array.isArray(defaultBg) && defaultBg.length === 4) ? defaultBg : [255, 255, 255, 1];
+              const parseRgba = (s) => {
+                const m = String(s || '').match(/rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)/);
+                if (!m) return [0, 0, 0, 0];
+                return [+m[1], +m[2], +m[3], m[4] === undefined ? 1 : parseFloat(m[4])];
+              };
+              const blend = (fg, bg) => {
+                const a = fg[3];
+                return [
+                  Math.round(fg[0] * a + bg[0] * (1 - a)),
+                  Math.round(fg[1] * a + bg[1] * (1 - a)),
+                  Math.round(fg[2] * a + bg[2] * (1 - a)),
+                  1
+                ];
+              };
+              const effBg = (node) => {
+                const chain = [];
+                for (let n = node; n; n = n.parentElement) chain.push(parseRgba(getComputedStyle(n).backgroundColor));
+                let acc = baseBg.slice();
+                for (let i = chain.length - 1; i >= 0; i--) {
+                  if (chain[i][3] > 0) acc = blend(chain[i], acc);
+                }
+                return acc;
+              };
+              let fid = el.getAttribute('data-yf-fa-id');
+              if (!fid) {
+                fid = `fa-dyn-${Math.random().toString(36).slice(2, 8)}`;
+                el.setAttribute('data-yf-fa-id', fid);
+              }
+              const st = getComputedStyle(el);
+              const rect = el.getBoundingClientRect();
+              const zeroSize = rect.width <= 0 || rect.height <= 0;
+              let obscured = false;
+              let obscuredBy = '';
+              if (!zeroSize) {
+                const cx = rect.left + rect.width / 2;
+                const cy = rect.top + rect.height / 2;
+                if (cx >= 0 && cy >= 0 && cx < window.innerWidth && cy < window.innerHeight) {
+                  const topEl = document.elementFromPoint(cx, cy);
+                  if (topEl && topEl !== el && !el.contains(topEl)) {
+                    let cur = topEl;
+                    let isOverlay = false;
+                    while (cur && cur !== document.body && cur !== document.documentElement) {
+                      const pos = getComputedStyle(cur).position;
+                      if (pos === 'fixed' || pos === 'sticky') {
+                        isOverlay = true;
+                        break;
+                      }
+                      cur = cur.parentElement;
+                    }
+                    if (isOverlay) {
+                      obscured = true;
+                      obscuredBy = topEl.tagName.toLowerCase() + (topEl.id ? '#' + topEl.id : '');
+                    }
+                  }
+                }
+              }
+              return {
+                isBody: false,
+                fid,
+                tag: el.tagName.toLowerCase(),
+                id: el.id || '',
+                text: (el.innerText || el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('name') || '').trim().slice(0, 28),
+                outlineStyle: st.outlineStyle,
+                outlineWidth: st.outlineWidth,
+                outlineColor: st.outlineColor,
+                outlineOffset: st.outlineOffset,
+                boxShadow: st.boxShadow,
+                borderTopColor: st.borderTopColor,
+                borderRightColor: st.borderRightColor,
+                borderBottomColor: st.borderBottomColor,
+                borderLeftColor: st.borderLeftColor,
+                borderTopWidth: st.borderTopWidth,
+                borderRightWidth: st.borderRightWidth,
+                borderBottomWidth: st.borderBottomWidth,
+                borderLeftWidth: st.borderLeftWidth,
+                parentBg: effBg(el.parentElement || el),
+                selfBg: effBg(el),
+                zeroSize,
+                obscured,
+                obscuredBy,
+                w: Math.round(rect.width),
+                h: Math.round(rect.height)
+              };
+            }"""
+
+            forced_colors_js = r"""() => {
+              const invisible = [];
+              const selector = 'button, [role="button"], input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="range"]), select, textarea, a[href]';
+              for (const el of document.querySelectorAll(selector)) {
+                const rect = el.getBoundingClientRect();
+                if (rect.width <= 0 || rect.height <= 0) continue;
+                const st = getComputedStyle(el);
+                if (st.visibility === 'hidden' || parseFloat(st.opacity) === 0) continue;
+                const tag = el.tagName.toLowerCase();
+                const isLink = tag === 'a' && el.getAttribute('role') !== 'button';
+                const bw = Math.max(
+                  st.borderTopStyle !== 'none' ? (parseFloat(st.borderTopWidth) || 0) : 0,
+                  st.borderRightStyle !== 'none' ? (parseFloat(st.borderRightWidth) || 0) : 0,
+                  st.borderBottomStyle !== 'none' ? (parseFloat(st.borderBottomWidth) || 0) : 0,
+                  st.borderLeftStyle !== 'none' ? (parseFloat(st.borderLeftWidth) || 0) : 0
+                );
+                const ow = st.outlineStyle !== 'none' ? (parseFloat(st.outlineWidth) || 0) : 0;
+                if (bw > 0 || ow > 0) continue;
+                if (isLink) {
+                  const dec = (st.textDecorationLine || st.textDecoration || '').toLowerCase();
+                  if (dec.includes('underline')) continue;
+                  const cls = (el.className || '').toString().toLowerCase();
+                  if (!cls.includes('btn') && !cls.includes('button')) continue;
+                }
+                invisible.push({
+                  tag,
+                  id: el.id || '',
+                  text: (el.innerText || el.getAttribute('aria-label') || el.getAttribute('placeholder') || '').trim().slice(0, 28)
+                });
+              }
+              return invisible.slice(0, 12);
+            }"""
+
+            def _parse_rgba_py(raw: str) -> tuple[int, int, int, float] | None:
+                m = re.search(r"rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([\d.]+))?\s*\)", raw or "")
+                if not m:
+                    return None
+                return int(m.group(1)), int(m.group(2)), int(m.group(3)), float(m.group(4)) if m.group(4) is not None else 1.0
+
+            def _blend_rgba_py(fg: tuple[int, int, int, float], bg: list[int]) -> str:
+                a = max(0.0, min(1.0, fg[3]))
+                r = round(fg[0] * a + bg[0] * (1.0 - a))
+                g = round(fg[1] * a + bg[1] * (1.0 - a))
+                b = round(fg[2] * a + bg[2] * (1.0 - a))
+                return f"#{r:02X}{g:02X}{b:02X}"
+
+            def _px_val(raw: str) -> float:
+                m = re.search(r"-?\d+(?:\.\d+)?", raw or "")
+                return float(m.group(0)) if m else 0.0
+
+            focus_page = browser.new_page(viewport={"width": 1440, "height": 900}, offline=True, color_scheme="light")
+            try:
+                focus_page.goto(uri, wait_until="load")
+                focus_page.evaluate("document.fonts ? document.fonts.ready : Promise.resolve()")
+                init_data = focus_page.evaluate(focus_init_js, [255, 255, 255, 1])
+                pos_ti_items: list[dict[str, Any]] = init_data.get("positiveTabindex") or []
+                baseline_map: dict[str, dict[str, Any]] = init_data.get("baseline") or {}
+
+                for ti_item in pos_ti_items:
+                    findings.append({
+                        "rule": "22",
+                        "code": "R22-FOCUS-ORDER-OBSCURED",
+                        "severity": "warn",
+                        "location": f"{html_path.name}@focus<{ti_item['tag']}>",
+                        "evidence": f"检测到正数 tabindex=\"{ti_item['tabindex']}\"（元素「{ti_item['text'] or ti_item['id'] or ti_item['tag']}」），会破坏自然 DOM 键盘焦点顺序",
+                        "fix": "移除正数 tabindex，改用 tabindex=\"0\" 或调整 DOM 顺序以遵循自然视觉流。",
+                        "retest": "重新运行 ui_audit.py --focus-audit 确认 positive_tabindex_count 为 0。",
+                    })
+
+                tab_sequence: list[dict[str, Any]] = []
+                seen_fids: set[str] = set()
+                missing_ring_count = 0
+                low_contrast_ring_count = 0
+                obscured_count = 0
+
+                for _ in range(28):
+                    if len(seen_fids) >= 24:
+                        break
+                    focus_page.keyboard.press("Tab")
+                    step = focus_page.evaluate(focus_step_js, [255, 255, 255, 1])
+                    if not step or step.get("isBody"):
+                        if seen_fids:
+                            break
+                        continue
+                    fid = str(step.get("fid") or "")
+                    if fid in seen_fids:
+                        break
+                    seen_fids.add(fid)
+                    label = step.get("text") or step.get("id") or step.get("tag")
+                    tab_sequence.append({
+                        "tag": step["tag"],
+                        "id": step["id"],
+                        "text": step["text"],
+                    })
+
+                    # R22: 零宽高或被 fixed/sticky 顶栏/底栏遮挡
+                    if step.get("zeroSize"):
+                        obscured_count += 1
+                        findings.append({
+                            "rule": "22",
+                            "code": "R22-FOCUS-ORDER-OBSCURED",
+                            "severity": "error",
+                            "location": f"{html_path.name}@focus<{step['tag']}>",
+                            "evidence": f"Tab 聚焦到不可见/零宽高元素「{label}」（{step['w']}×{step['h']}px）",
+                            "fix": "确保可聚焦控件聚焦时具备可见尺寸，或对隐藏元素设置 display:none / tabindex=\"-1\"。",
+                            "retest": "重新运行 ui_audit.py --focus-audit 确认 obscured_count 为 0。",
+                        })
+                    elif step.get("obscured"):
+                        obscured_count += 1
+                        findings.append({
+                            "rule": "22",
+                            "code": "R22-FOCUS-ORDER-OBSCURED",
+                            "severity": "error",
+                            "location": f"{html_path.name}@focus<{step['tag']}>",
+                            "evidence": f"Tab 聚焦元素「{label}」中心点被 fixed/sticky 浮层 <{step['obscuredBy']}> 遮挡（违反 WCAG 2.2 SC 2.4.11）",
+                            "fix": "为文档根元素增加与顶栏/底栏等高的 scroll-padding-top / scroll-padding-bottom，或改用非遮挡流式顶栏。",
+                            "retest": "重新运行 ui_audit.py --focus-audit 确认 obscured_count 为 0。",
+                        })
+
+                    # R21: 聚焦态视觉环变化与 ≥3.0:1 对比度核验
+                    base = baseline_map.get(fid) or {}
+                    f_out_style = str(step.get("outlineStyle") or "none").lower()
+                    f_out_w = _px_val(str(step.get("outlineWidth") or "0px"))
+                    f_out_rgba = _parse_rgba_py(str(step.get("outlineColor") or ""))
+                    b_out_style = str(base.get("outlineStyle") or "none").lower()
+                    b_out_w = _px_val(str(base.get("outlineWidth") or "0px"))
+                    b_out_color = str(base.get("outlineColor") or "")
+
+                    outline_visible = (
+                        f_out_style != "none"
+                        and f_out_w > 0
+                        and (f_out_rgba is None or f_out_rgba[3] > 0.05)
+                    )
+                    outline_changed = outline_visible and (
+                        f_out_style != b_out_style
+                        or abs(f_out_w - b_out_w) > 0.01
+                        or str(step.get("outlineColor") or "") != b_out_color
+                    )
+
+                    f_shadow = str(step.get("boxShadow") or "none")
+                    b_shadow = str(base.get("boxShadow") or "none")
+                    shadow_changed = f_shadow != "none" and f_shadow != b_shadow
+
+                    border_changed_color: str | None = None
+                    for side in ("Top", "Right", "Bottom", "Left"):
+                        ck = f"border{side}Color"
+                        wk = f"border{side}Width"
+                        if str(step.get(ck) or "") != str(base.get(ck) or "") and _px_val(str(step.get(wk) or "0px")) > 0:
+                            border_changed_color = str(step.get(ck) or "")
+                            break
+
+                    has_ring = outline_changed or shadow_changed or (border_changed_color is not None)
+                    if not has_ring:
+                        missing_ring_count += 1
+                        findings.append({
+                            "rule": "21",
+                            "code": "R21-FOCUS-RING",
+                            "severity": "error",
+                            "location": f"{html_path.name}@focus<{step['tag']}>",
+                            "evidence": f"交互控件「{label}」Tab 聚焦后无任何可见焦点环变化（outlineStyle={f_out_style}, outlineWidth={step.get('outlineWidth')}, boxShadow={f_shadow}）",
+                            "fix": "为交互控件保留或显式声明 :focus-visible { outline: 3px solid var(--focus-ring); outline-offset: 2px; }，禁止无替代地设置 outline: none。",
+                            "retest": "重新运行 ui_audit.py --focus-audit 确认 missing_ring_count 为 0。",
+                        })
+                    else:
+                        ring_rgba: tuple[int, int, int, float] | None = None
+                        is_inset = False
+                        if outline_changed and f_out_rgba is not None:
+                            ring_rgba = f_out_rgba
+                            is_inset = _px_val(str(step.get("outlineOffset") or "0px")) < 0
+                        elif shadow_changed:
+                            is_inset = "inset" in f_shadow.lower()
+                            ring_rgba = _parse_rgba_py(f_shadow)
+                        elif border_changed_color:
+                            ring_rgba = _parse_rgba_py(border_changed_color)
+
+                        if ring_rgba is not None:
+                            parent_bg = step.get("parentBg") or [255, 255, 255, 1]
+                            self_bg = step.get("selfBg") or parent_bg
+                            ref_bg = self_bg if is_inset else parent_bg
+                            ring_hex = _blend_rgba_py(ring_rgba, ref_bg)
+                            ref_hex = _rgb_to_hex(ref_bg)
+                            ratio = contrast_ratio(_parse_hex(ring_hex), _parse_hex(ref_hex))
+                            if border_changed_color and not outline_changed and not shadow_changed:
+                                alt_hex = _blend_rgba_py(ring_rgba, self_bg)
+                                ratio = max(ratio, contrast_ratio(_parse_hex(alt_hex), _parse_hex(_rgb_to_hex(self_bg))))
+                            if ratio < 3.0:
+                                low_contrast_ring_count += 1
+                                findings.append({
+                                    "rule": "21",
+                                    "code": "R21-FOCUS-RING",
+                                    "severity": "error",
+                                    "location": f"{html_path.name}@focus<{step['tag']}>",
+                                    "evidence": f"交互控件「{label}」焦点环颜色 {ring_hex} 与背景 {ref_hex} 对比度 {ratio:.2f}:1 < 3.0:1（违反 WCAG 2.2 非文本对比度要求）",
+                                    "fix": "调深/调亮 --focus-ring 令牌，使焦点环与邻接背景对比度严格 ≥ 3.0:1。",
+                                    "retest": "重新运行 ui_audit.py --focus-audit 确认 low_contrast_ring_count 为 0。",
+                                })
+
+                # R23: forced-colors: active 强制高对比度模式边界可读性核验
+                focus_page.emulate_media(forced_colors="active")
+                fc_invisible: list[dict[str, Any]] = focus_page.evaluate(forced_colors_js) or []
+                for fc_item in fc_invisible:
+                    fc_label = fc_item.get("text") or fc_item.get("id") or fc_item.get("tag")
+                    findings.append({
+                        "rule": "23",
+                        "code": "R23-FORCED-COLORS",
+                        "severity": "warn",
+                        "location": f"{html_path.name}@forced-colors<{fc_item['tag']}>",
+                        "evidence": f"强制高对比度模式（forced-colors: active）下控件「{fc_label}」无可见边框/轮廓（border-width 与 outline-width 均为 0），依赖纯背景色将导致边界隐身",
+                        "fix": "为按钮与输入控件声明 ≥1px solid 透明或语义边框（或在 @media (forced-colors: active) 中补齐 border: 1.5px solid ButtonText）。",
+                        "retest": "重新运行 ui_audit.py --focus-audit 确认 forced_colors_invisible_count 为 0。",
+                    })
+
+                metrics["focus_audit"] = {
+                    "tab_count": len(tab_sequence),
+                    "tab_sequence": tab_sequence,
+                    "missing_ring_count": missing_ring_count,
+                    "low_contrast_ring_count": low_contrast_ring_count,
+                    "positive_tabindex_count": len(pos_ti_items),
+                    "obscured_count": obscured_count,
+                    "forced_colors_invisible_count": len(fc_invisible),
+                    "passed": (
+                        missing_ring_count == 0
+                        and low_contrast_ring_count == 0
+                        and len(pos_ti_items) == 0
+                        and obscured_count == 0
+                        and len(fc_invisible) == 0
+                    ),
+                }
+            finally:
+                focus_page.close()
 
     apca_light_lc = _measure_body_apca(metrics.get("desktop-1440", {}))
     apca_dark_lc = _measure_body_apca(metrics.get("desktop-1440-dark", {})) if check_dark else None
@@ -1650,9 +2036,12 @@ def audit_css_health(
 
 
 def main(argv: list[str] | None = None) -> int:
+    import _common
+    _common.configure_utf8_stdio()
     parser = argparse.ArgumentParser(description="yf-design UI 审美、配色与无障碍双层门禁审计（静态源码 + Playwright 渲染态 + CSS 健康度）")
     parser.add_argument("targets", nargs="+", type=Path, help="要审计的 HTML/CSS/JS/TS/Vue 文件或目录")
     parser.add_argument("--render", action="store_true", help="对 HTML 目标启动 Playwright 执行 1440px/320px/200%%缩放/WCAG/Tab 焦点/深浅模式真渲染实测")
+    parser.add_argument("--focus-audit", action="store_true", help="启用真浏览器 WCAG 2.2 焦点环（R21）、焦点遮挡（R22）与强制高对比度（R23）审计（自动启用渲染态核验）")
     parser.add_argument("--no-dark", action="store_true", help="配合 --render 跳过深色模式（prefers-color-scheme: dark）核验")
     parser.add_argument("--out-dir", type=Path, help="配合 --render 指定截图与灰度对照图输出目录")
     parser.add_argument("--css-health", action="store_true", help="执行 CSS 设计系统健康度与令牌熵审计")
@@ -1685,11 +2074,16 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     report = audit_paths(args.targets)
-    if args.render:
+    if args.render or args.focus_audit:
         rendered: list[dict[str, Any]] = []
         for t in args.targets:
             if t.is_file() and t.suffix.lower() in (".html", ".htm"):
-                r = audit_rendered_html(t, out_dir=args.out_dir, check_dark=not args.no_dark)
+                r = audit_rendered_html(
+                    t,
+                    out_dir=args.out_dir,
+                    check_dark=not args.no_dark,
+                    check_focus=args.focus_audit,
+                )
                 rendered.append(r)
                 report["error_count"] += r["error_count"]
                 report["warning_count"] += r["warning_count"]

@@ -7924,6 +7924,1708 @@ def build_responsive_email(
     }
 
 
+COMPILE_TOKEN_FORMATS: tuple[str, ...] = ("css", "tailwind", "scss", "figma", "swift", "android")
+_DTCG_ALIAS_RE = re.compile(r"\{([a-zA-Z0-9_.\-/]+)\}")
+_HEX_COLOR_RE = re.compile(r"^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$")
+
+
+def _normalize_compile_formats(formats: tuple[str, ...] | list[str] | str | None) -> tuple[str, ...]:
+    if formats is None:
+        return COMPILE_TOKEN_FORMATS
+    raw_items = formats.split(",") if isinstance(formats, str) else list(formats)
+    cleaned = [str(item).strip().lower() for item in raw_items if str(item).strip()]
+    if not cleaned or "all" in cleaned:
+        return COMPILE_TOKEN_FORMATS
+    invalid = [item for item in cleaned if item not in COMPILE_TOKEN_FORMATS]
+    if invalid:
+        raise ValueError(
+            f"不支持的编译目标格式：{', '.join(invalid)}（可选：all, {', '.join(COMPILE_TOKEN_FORMATS)}）"
+        )
+    return tuple(fmt for fmt in COMPILE_TOKEN_FORMATS if fmt in cleaned)
+
+
+def _flatten_dtcg_tree(
+    node: Any,
+    prefix: tuple[str, ...] = (),
+    inherited_type: str = "",
+    out: dict[str, dict[str, Any]] | None = None,
+) -> dict[str, dict[str, Any]]:
+    if out is None:
+        out = {}
+    if not isinstance(node, dict):
+        return out
+    cur_type = str(node.get("$type") or inherited_type or "").strip()
+    if "$value" in node:
+        path = ".".join(prefix)
+        if path:
+            raw_val = node["$value"]
+            inferred = cur_type
+            if not inferred:
+                if isinstance(raw_val, str) and _HEX_COLOR_RE.match(raw_val.strip()):
+                    inferred = "color"
+                elif isinstance(raw_val, str) and re.match(r"^-?\d+(?:\.\d+)?(?:px|rem|em|%|vw|vh)$", raw_val.strip()):
+                    inferred = "dimension"
+                else:
+                    inferred = "other"
+            out[path] = {
+                "path": path,
+                "raw_value": raw_val,
+                "type": inferred,
+                "description": str(node.get("$description") or "").strip(),
+            }
+        return out
+    for k, v in node.items():
+        ks = str(k)
+        if ks.startswith("$"):
+            continue
+        _flatten_dtcg_tree(v, prefix + (ks,), cur_type, out)
+    return out
+
+
+def _to_kebab(path: str) -> str:
+    s = re.sub(r"[^a-zA-Z0-9]+", "-", path).strip("-").lower()
+    return re.sub(r"-{2,}", "-", s) or "token"
+
+
+def _to_camel(path: str) -> str:
+    parts = [p for p in re.split(r"[^a-zA-Z0-9]+", path) if p]
+    if not parts:
+        return "token"
+    head = parts[0].lower()
+    tail = "".join(p[:1].upper() + p[1:] for p in parts[1:])
+    ident = head + tail
+    if ident[0].isdigit():
+        ident = "t" + ident
+    return ident
+
+
+def _to_snake_android(path: str) -> str:
+    s = re.sub(r"[^a-zA-Z0-9]+", "_", path).strip("_").lower()
+    s = re.sub(r"_{2,}", "_", s) or "token"
+    if s[0].isdigit():
+        s = "t_" + s
+    return s
+
+
+def _normalize_hex_str(val: Any) -> str | None:
+    if not isinstance(val, str):
+        return None
+    s = val.strip()
+    m = _HEX_COLOR_RE.match(s)
+    if not m:
+        return None
+    hx = m.group(1).upper()
+    if len(hx) == 3:
+        hx = "".join(c * 2 for c in hx)
+    return f"#{hx}"
+
+
+def _stringify_token_value(val: Any) -> str:
+    if isinstance(val, str):
+        return val
+    if isinstance(val, bool):
+        return "true" if val else "false"
+    if isinstance(val, (int, float)):
+        return str(val)
+    if isinstance(val, list):
+        return ", ".join(str(x) for x in val)
+    if isinstance(val, dict):
+        if all(k in val for k in ("offsetX", "offsetY", "blur", "color")):
+            spread = val.get("spread", "0px")
+            return f"{val['offsetX']} {val['offsetY']} {val['blur']} {spread} {val['color']}"
+        return json.dumps(val, ensure_ascii=False)
+    return str(val)
+
+
+def compile_dtcg_tokens(
+    input_path: Path | str,
+    out_dir: Path | str,
+    *,
+    brand_name: str = "Studio",
+    formats: tuple[str, ...] | list[str] | str | None = None,
+) -> dict[str, Any]:
+    """Style Dictionary 级六端令牌编译器：解析 W3C DTCG JSON（含 {a.b.c} 递归别名、环路/缺失检测）并输出 6 端生产产物。"""
+    in_path = Path(input_path)
+    if not in_path.is_file():
+        raise FileNotFoundError(f"找不到 DTCG 令牌文件：{in_path}")
+    raw_doc = read_json(in_path)
+    if not isinstance(raw_doc, dict):
+        raise ValueError("DTCG 令牌文件顶层必须是 JSON 对象。")
+
+    selected_formats = _normalize_compile_formats(formats)
+    out_root = Path(out_dir)
+    out_root.mkdir(parents=True, exist_ok=True)
+
+    flat = _flatten_dtcg_tree(raw_doc)
+    unresolved_refs: list[dict[str, str]] = []
+    cycle_refs: list[dict[str, Any]] = []
+    resolved_map: dict[str, Any] = {}
+    alias_count = 0
+    resolved_count = 0
+
+    def _resolve_token(path: str, stack: list[str]) -> tuple[Any, bool]:
+        if path in resolved_map:
+            return resolved_map[path], True
+        entry = flat[path]
+        raw_val = entry["raw_value"]
+        if not isinstance(raw_val, str) or "{" not in raw_val:
+            resolved_map[path] = raw_val
+            return raw_val, True
+
+        stripped = raw_val.strip()
+        exact_m = _DTCG_ALIAS_RE.fullmatch(stripped)
+        if exact_m:
+            target = exact_m.group(1)
+            if target not in flat:
+                unresolved_refs.append({"token": path, "ref": target})
+                return raw_val, False
+            if target in stack:
+                cycle_refs.append({"token": path, "cycle": stack[stack.index(target):] + [target]})
+                return raw_val, False
+            val, ok_flag = _resolve_token(target, stack + [target])
+            if ok_flag:
+                resolved_map[path] = val
+            return val, ok_flag
+
+        ok_all = True
+
+        def _repl(m: re.Match[str]) -> str:
+            nonlocal ok_all
+            target = m.group(1)
+            if target not in flat:
+                unresolved_refs.append({"token": path, "ref": target})
+                ok_all = False
+                return m.group(0)
+            if target in stack:
+                cycle_refs.append({"token": path, "cycle": stack[stack.index(target):] + [target]})
+                ok_all = False
+                return m.group(0)
+            sub_val, sub_ok = _resolve_token(target, stack + [target])
+            if not sub_ok:
+                ok_all = False
+                return m.group(0)
+            return _stringify_token_value(sub_val)
+
+        replaced = _DTCG_ALIAS_RE.sub(_repl, raw_val)
+        if ok_all:
+            resolved_map[path] = replaced
+        return replaced, ok_all
+
+    for tpath, entry in flat.items():
+        raw_val = entry["raw_value"]
+        has_alias = isinstance(raw_val, str) and bool(_DTCG_ALIAS_RE.search(raw_val))
+        if has_alias:
+            alias_count += 1
+        val, ok_flag = _resolve_token(tpath, [tpath])
+        entry["resolved_value"] = val
+        entry["resolved_ok"] = ok_flag
+        if has_alias and ok_flag:
+            resolved_count += 1
+
+    # 分类浅/深语义令牌
+    base_tokens: list[tuple[str, dict[str, Any]]] = []
+    light_tokens: list[tuple[str, str, dict[str, Any]]] = []
+    dark_tokens: list[tuple[str, str, dict[str, Any]]] = []
+    for tpath, entry in flat.items():
+        parts = tpath.split(".")
+        if "dark" in parts:
+            sem_key = _to_kebab(".".join(p for p in parts if p != "dark"))
+            dark_tokens.append((sem_key, tpath, entry))
+        elif "light" in parts:
+            sem_key = _to_kebab(".".join(p for p in parts if p != "light"))
+            light_tokens.append((sem_key, tpath, entry))
+        else:
+            base_tokens.append((tpath, entry))
+
+    # 对比度自动体检
+    contrast_checks: dict[str, Any] = {}
+    light_hex_by_leaf: dict[str, str] = {}
+    dark_hex_by_leaf: dict[str, str] = {}
+    for _, tpath, entry in light_tokens:
+        hx = _normalize_hex_str(entry["resolved_value"])
+        if hx and len(hx) == 7:
+            light_hex_by_leaf[tpath.split(".")[-1].lower()] = hx
+    for _, tpath, entry in dark_tokens:
+        hx = _normalize_hex_str(entry["resolved_value"])
+        if hx and len(hx) == 7:
+            dark_hex_by_leaf[tpath.split(".")[-1].lower()] = hx
+    if not light_hex_by_leaf:
+        for tpath, entry in base_tokens:
+            hx = _normalize_hex_str(entry["resolved_value"])
+            if hx and len(hx) == 7:
+                light_hex_by_leaf[tpath.split(".")[-1].lower()] = hx
+
+    for mode_label, hmap in (("light", light_hex_by_leaf), ("dark", dark_hex_by_leaf)):
+        for fg_k, bg_k, tag in (
+            ("fg", "bg", "fg_bg"),
+            ("text", "bg", "text_bg"),
+            ("foreground", "background", "foreground_background"),
+            ("accent-btn-fg", "accent-btn-bg", "btn"),
+        ):
+            if fg_k in hmap and bg_k in hmap:
+                wc = palette.check_wcag_contrast(hmap[fg_k], hmap[bg_k])
+                wc["apca_lc"] = round(palette.apca_contrast(hmap[fg_k], hmap[bg_k]), 2)
+                contrast_checks[f"{mode_label}_{tag}"] = wc
+
+    files_map: dict[str, str] = {}
+
+    # 1. tokens.css
+    if "css" in selected_formats:
+        css_lines = [
+            f"/* Generated by yf-design compile_dtcg_tokens — {brand_name} */",
+            ":root {",
+        ]
+        emitted_root: set[str] = set()
+        for tpath, entry in base_tokens:
+            var_name = f"--{_to_kebab(tpath)}"
+            if var_name not in emitted_root:
+                css_lines.append(f"  {var_name}: {_stringify_token_value(entry['resolved_value'])};")
+                emitted_root.add(var_name)
+        for sem_key, tpath, entry in light_tokens:
+            val_s = _stringify_token_value(entry["resolved_value"])
+            for var_name in (f"--{sem_key}", f"--{_to_kebab(tpath)}"):
+                if var_name not in emitted_root:
+                    css_lines.append(f"  {var_name}: {val_s};")
+                    emitted_root.add(var_name)
+        css_lines.append("}")
+        if dark_tokens:
+            css_lines.append("")
+            css_lines.append("@media (prefers-color-scheme: dark) {")
+            css_lines.append("  :root {")
+            seen_dark: set[str] = set()
+            for sem_key, tpath, entry in dark_tokens:
+                val_s = _stringify_token_value(entry["resolved_value"])
+                for var_name in (f"--{sem_key}", f"--{_to_kebab(tpath)}"):
+                    if var_name not in seen_dark:
+                        css_lines.append(f"    {var_name}: {val_s};")
+                        seen_dark.add(var_name)
+            css_lines.append("  }")
+            css_lines.append("}")
+            css_lines.append("")
+            css_lines.append('[data-theme="dark"] {')
+            seen_dark_attr: set[str] = set()
+            for sem_key, tpath, entry in dark_tokens:
+                val_s = _stringify_token_value(entry["resolved_value"])
+                for var_name in (f"--{sem_key}", f"--{_to_kebab(tpath)}"):
+                    if var_name not in seen_dark_attr:
+                        css_lines.append(f"  {var_name}: {val_s};")
+                        seen_dark_attr.add(var_name)
+            css_lines.append("}")
+        css_path = out_root / "tokens.css"
+        css_path.write_text("\n".join(css_lines) + "\n", encoding="utf-8")
+        files_map["css"] = str(css_path)
+
+    # 2. tailwind-v4.css
+    if "tailwind" in selected_formats:
+        tw_lines = [
+            f"/* Generated by yf-design compile_dtcg_tokens — Tailwind v4 @theme ({brand_name}) */",
+            "@theme {",
+        ]
+        seen_tw: set[str] = set()
+        for tpath, entry in flat.items():
+            val_s = _stringify_token_value(entry["resolved_value"])
+            kebab = _to_kebab(tpath)
+            ttype = entry["type"].lower()
+            if ttype == "color" and not kebab.startswith("color-"):
+                tw_var = f"--color-{kebab}"
+            elif ttype == "fontfamily" and not kebab.startswith("font-"):
+                tw_var = f"--font-{kebab}"
+            elif ("spacing" in kebab or "space" in kebab) and not kebab.startswith("spacing-"):
+                tw_var = f"--spacing-{kebab}"
+            elif "radius" in kebab and not kebab.startswith("radius-"):
+                tw_var = f"--radius-{kebab}"
+            else:
+                tw_var = f"--{kebab}"
+            if tw_var not in seen_tw:
+                tw_lines.append(f"  {tw_var}: {val_s};")
+                seen_tw.add(tw_var)
+        tw_lines.append("}")
+        tw_path = out_root / "tailwind-v4.css"
+        tw_path.write_text("\n".join(tw_lines) + "\n", encoding="utf-8")
+        files_map["tailwind"] = str(tw_path)
+
+    # 3. tokens.scss
+    if "scss" in selected_formats:
+        scss_lines = [f"// Generated by yf-design compile_dtcg_tokens — {brand_name}"]
+        seen_scss: set[str] = set()
+        for tpath, entry in flat.items():
+            sname = f"${_to_kebab(tpath)}"
+            if sname not in seen_scss:
+                scss_lines.append(f"{sname}: {_stringify_token_value(entry['resolved_value'])};")
+                seen_scss.add(sname)
+        if light_tokens:
+            scss_lines.extend(["", "$tokens-light: ("])
+            for sem_key, _, entry in light_tokens:
+                scss_lines.append(f"  '{sem_key}': {_stringify_token_value(entry['resolved_value'])},")
+            scss_lines.append(");")
+        if dark_tokens:
+            scss_lines.extend(["", "$tokens-dark: ("])
+            for sem_key, _, entry in dark_tokens:
+                scss_lines.append(f"  '{sem_key}': {_stringify_token_value(entry['resolved_value'])},")
+            scss_lines.append(");")
+        scss_path = out_root / "tokens.scss"
+        scss_path.write_text("\n".join(scss_lines) + "\n", encoding="utf-8")
+        files_map["scss"] = str(scss_path)
+
+    # 4. figma-variables.json
+    if "figma" in selected_formats:
+        has_modes = bool(light_tokens and dark_tokens)
+        modes = (
+            [{"modeId": "light", "name": "Light"}, {"modeId": "dark", "name": "Dark"}]
+            if has_modes
+            else [{"modeId": "default", "name": "Default"}]
+        )
+        figma_vars: list[dict[str, Any]] = []
+        if has_modes:
+            dark_by_sem = {sem_key: entry for sem_key, _, entry in dark_tokens}
+            for sem_key, tpath, entry in light_tokens:
+                ftype = "COLOR" if entry["type"].lower() == "color" else "STRING"
+                d_entry = dark_by_sem.get(sem_key)
+                figma_vars.append({
+                    "name": sem_key.replace("-", "/"),
+                    "type": ftype,
+                    "description": entry["description"],
+                    "valuesByMode": {
+                        "light": entry["resolved_value"],
+                        "dark": d_entry["resolved_value"] if d_entry else entry["resolved_value"],
+                    },
+                })
+            for tpath, entry in base_tokens:
+                ftype = "COLOR" if entry["type"].lower() == "color" else "STRING"
+                figma_vars.append({
+                    "name": tpath.replace(".", "/"),
+                    "type": ftype,
+                    "description": entry["description"],
+                    "valuesByMode": {
+                        "light": entry["resolved_value"],
+                        "dark": entry["resolved_value"],
+                    },
+                })
+        else:
+            for tpath, entry in flat.items():
+                ftype = "COLOR" if entry["type"].lower() == "color" else "STRING"
+                figma_vars.append({
+                    "name": tpath.replace(".", "/"),
+                    "type": ftype,
+                    "description": entry["description"],
+                    "valuesByMode": {"default": entry["resolved_value"]},
+                })
+        figma_doc = {
+            "brand": brand_name,
+            "collections": [
+                {
+                    "name": f"{brand_name} Tokens",
+                    "modes": modes,
+                    "variables": figma_vars,
+                }
+            ],
+        }
+        figma_path = out_root / "figma-variables.json"
+        write_json(figma_path, figma_doc)
+        files_map["figma"] = str(figma_path)
+
+    # 5. DesignTokens.swift
+    if "swift" in selected_formats:
+        swift_lines = [
+            f"// Generated by yf-design compile_dtcg_tokens — {brand_name}",
+            "import SwiftUI",
+            "",
+            "public enum DesignTokens {",
+        ]
+        seen_swift: set[str] = set()
+        for tpath, entry in flat.items():
+            ident = _to_camel(tpath)
+            if ident in seen_swift:
+                continue
+            seen_swift.add(ident)
+            val = entry["resolved_value"]
+            hx = _normalize_hex_str(val)
+            if hx and len(hx) in (7, 9):
+                r = int(hx[1:3], 16) / 255.0
+                g = int(hx[3:5], 16) / 255.0
+                b = int(hx[5:7], 16) / 255.0
+                a = int(hx[7:9], 16) / 255.0 if len(hx) == 9 else 1.0
+                swift_lines.append(
+                    f"    public static let {ident} = Color(red: {r:.4f}, green: {g:.4f}, blue: {b:.4f}, opacity: {a:.4f})"
+                )
+            elif isinstance(val, str) and re.fullmatch(r"-?\d+(?:\.\d+)?px", val.strip()):
+                num = float(val.strip()[:-2])
+                swift_lines.append(f"    public static let {ident}: CGFloat = {num:.2f}")
+            else:
+                escaped = _stringify_token_value(val).replace("\\", "\\\\").replace('"', '\\"')
+                swift_lines.append(f'    public static let {ident}: String = "{escaped}"')
+        swift_lines.append("}")
+        swift_path = out_root / "DesignTokens.swift"
+        swift_path.write_text("\n".join(swift_lines) + "\n", encoding="utf-8")
+        files_map["swift"] = str(swift_path)
+
+    # 6. colors.xml
+    if "android" in selected_formats:
+        xml_lines = [
+            '<?xml version="1.0" encoding="utf-8"?>',
+            f"<!-- Generated by yf-design compile_dtcg_tokens — {brand_name} -->",
+            "<resources>",
+        ]
+        seen_android: set[str] = set()
+        for tpath, entry in flat.items():
+            hx = _normalize_hex_str(entry["resolved_value"])
+            if not hx:
+                continue
+            aname = _to_snake_android(tpath)
+            if aname in seen_android:
+                continue
+            seen_android.add(aname)
+            xml_lines.append(f'    <color name="{aname}">{hx}</color>')
+        xml_lines.append("</resources>")
+        xml_path = out_root / "colors.xml"
+        xml_path.write_text("\n".join(xml_lines) + "\n", encoding="utf-8")
+        files_map["android"] = str(xml_path)
+
+    manifest_path = out_root / "compile_manifest.json"
+    files_map["manifest"] = str(manifest_path)
+    manifest: dict[str, Any] = {
+        "ok": len(unresolved_refs) == 0 and len(cycle_refs) == 0,
+        "brand": brand_name,
+        "source": str(in_path),
+        "formats": list(selected_formats),
+        "token_count": len(flat),
+        "alias_count": alias_count,
+        "resolved_count": resolved_count,
+        "unresolved_refs": unresolved_refs,
+        "cycle_refs": cycle_refs,
+        "contrast_checks": contrast_checks,
+        "files": files_map,
+    }
+    write_json(manifest_path, manifest)
+    return manifest
+
+
+def export_state_matrix(
+    out_dir: Path | str,
+    *,
+    palette_name: str = "warm-editorial",
+    seed_hex: str | None = None,
+    seed_scheme: str = "tonal",
+    brand_name: str = "Studio",
+) -> dict[str, Any]:
+    """Radix/shadcn 级企业 6 状态交互矩阵套件：离线双模式交互页 + React/Vue/Web Components 三端源码。"""
+    bundle = _resolve_dual_theme(
+        palette_name=palette_name,
+        seed_hex=seed_hex,
+        seed_scheme=seed_scheme,
+    )
+    lv = dict(bundle["light_vars"])
+    dv = dict(bundle["dark_vars"])
+    fonts = bundle["fonts"]
+
+    # 确保焦点环、禁用态、语义徽章在浅/深双模式下均严格通过 WCAG 2.2 与 APCA 门禁
+    for mode_vars, is_dark in ((lv, False), (dv, True)):
+        for bg_k in ("--bg", "--surface"):
+            mode_vars["--focus-ring"] = palette.nudge_away_from_tailwind(
+                palette.ensure_contrast(mode_vars["--focus-ring"], mode_vars[bg_k], dark_bg=is_dark, min_ratio=3.6)
+            )
+        mode_vars["--fg-muted"] = palette.nudge_away_from_tailwind(
+            palette.ensure_contrast(mode_vars["--fg-muted"], mode_vars["--surface-alt"], dark_bg=is_dark, min_ratio=4.8)
+        )
+        for fg_k, bg_k in (("--pass-fg", "--pass-bg"), ("--warn-fg", "--warn-bg"), ("--fail-fg", "--fail-bg"), ("--info-fg", "--info-bg")):
+            mode_vars[fg_k] = palette.nudge_away_from_tailwind(
+                palette.ensure_contrast(mode_vars[fg_k], mode_vars[bg_k], dark_bg=is_dark, min_ratio=4.8)
+            )
+
+    out_root = Path(out_dir)
+    out_root.mkdir(parents=True, exist_ok=True)
+    safe_brand = html.escape(brand_name)
+
+    def _vars_css_block(vmap: dict[str, str], indent: str = "  ") -> str:
+        return "\n".join(f"{indent}{k}: {v};" for k, v in vmap.items())
+
+    state_html = f"""<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>{safe_brand} — 企业级 6 状态交互矩阵套件</title>
+  <style>
+    :root {{
+      color-scheme: light dark;
+      --font-display: {fonts["display"]};
+      --font-body: {fonts["sans"]};
+      --font-mono: {MONO_FONT_STACK};
+{_vars_css_block(lv, "      ")}
+    }}
+    @media (prefers-color-scheme: dark) {{
+      :root:not([data-theme="light"]) {{
+{_vars_css_block(dv, "        ")}
+      }}
+    }}
+    :root[data-theme="dark"] {{
+{_vars_css_block(dv, "      ")}
+    }}
+    :root[data-theme="light"] {{
+{_vars_css_block(lv, "      ")}
+    }}
+
+    *, *::before, *::after {{ box-sizing: border-box; }}
+    html {{ font-size: 16px; scroll-behavior: smooth; }}
+    body {{
+      margin: 0;
+      font-family: var(--font-body);
+      font-size: 1rem;
+      line-height: 1.55;
+      background: var(--bg);
+      color: var(--fg);
+      overflow-wrap: anywhere;
+    }}
+    .skip-link {{
+      position: fixed;
+      left: 16px;
+      top: -120px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 120px;
+      min-height: 44px;
+      padding: 10px 16px;
+      z-index: 200;
+      background: var(--accent-btn-bg);
+      color: var(--accent-btn-fg);
+      border: 2px solid var(--accent-btn-bg);
+      border-radius: 8px;
+      text-decoration: none;
+      font-weight: 600;
+    }}
+    .skip-link:focus,
+    .skip-link:focus-visible {{
+      top: 16px;
+      outline: 3px solid var(--focus-ring);
+      outline-offset: 2px;
+    }}
+
+    .site-header {{
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+    }}
+    .header-inner {{
+      max-width: 1200px;
+      margin: 0 auto;
+      padding: 16px 20px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }}
+    .brand-mark {{
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      font-family: var(--font-display);
+      font-size: 1.125rem;
+      font-weight: 700;
+      color: var(--fg);
+    }}
+    .brand-dot {{
+      width: 12px;
+      height: 12px;
+      border-radius: 3px;
+      background: var(--accent);
+      display: inline-block;
+      flex-shrink: 0;
+    }}
+    .header-nav {{
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }}
+    .nav-link {{
+      display: inline-flex;
+      align-items: center;
+      min-height: 36px;
+      padding: 6px 12px;
+      border-radius: 8px;
+      color: var(--fg);
+      text-decoration: underline;
+      text-underline-offset: 3px;
+      font-size: 0.9375rem;
+      font-weight: 500;
+    }}
+    .nav-link:hover {{ background: var(--surface-alt); }}
+
+    main {{
+      max-width: 1200px;
+      margin: 0 auto;
+      padding: 32px 20px 56px;
+      display: flex;
+      flex-direction: column;
+      gap: 40px;
+    }}
+    .hero {{
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      max-width: 100%;
+    }}
+    h1 {{
+      margin: 0;
+      font-family: var(--font-display);
+      font-size: clamp(1.625rem, 1.25rem + 1.35vw, 2.25rem);
+      line-height: 1.2;
+      text-wrap: balance;
+      word-break: keep-all;
+      color: var(--fg);
+    }}
+    h2 {{
+      margin: 0 0 12px;
+      font-family: var(--font-display);
+      font-size: clamp(1.25rem, 1.1rem + 0.6vw, 1.625rem);
+      line-height: 1.25;
+      color: var(--fg);
+    }}
+    h3 {{
+      margin: 0 0 8px;
+      font-size: 1.0625rem;
+      line-height: 1.35;
+      color: var(--fg);
+    }}
+    .lead {{
+      margin: 0;
+      max-width: 72ch;
+      color: var(--fg-sec);
+      font-size: 1rem;
+    }}
+    .section-card {{
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 24px;
+    }}
+    .section-desc {{
+      margin: 0 0 18px;
+      color: var(--fg-sec);
+      font-size: 0.9375rem;
+    }}
+
+    /* 统一焦点环（WCAG 2.2 R21） */
+    a:focus-visible,
+    button:focus-visible,
+    input:focus-visible,
+    select:focus-visible,
+    textarea:focus-visible,
+    [role="switch"]:focus-visible,
+    [tabindex]:focus-visible {{
+      outline: 3px solid var(--focus-ring);
+      outline-offset: 2px;
+    }}
+
+    /* 按钮体系（全量具备 ≥1.5px solid 显式边界以兼容 forced-colors: active） */
+    .btn {{
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      min-height: 40px;
+      min-width: 40px;
+      padding: 8px 16px;
+      border-radius: 8px;
+      font-family: var(--font-body);
+      font-size: 0.9375rem;
+      font-weight: 600;
+      line-height: 1.25;
+      cursor: pointer;
+      transition: background-color 120ms ease, border-color 120ms ease, transform 80ms ease;
+    }}
+    .btn-primary {{
+      background: var(--accent-btn-bg);
+      color: var(--accent-btn-fg);
+      border: 1.5px solid var(--accent-btn-bg);
+    }}
+    .btn-primary:hover,
+    .btn-primary.is-hover {{
+      filter: brightness(0.92);
+      border-color: var(--fg);
+    }}
+    .btn-primary:active,
+    .btn-primary.is-active {{
+      transform: translateY(1px);
+      border-color: var(--fg);
+    }}
+    .btn-secondary {{
+      background: var(--surface);
+      color: var(--fg);
+      border: 1.5px solid var(--border-strong);
+    }}
+    .btn-secondary:hover,
+    .btn-secondary.is-hover {{
+      background: var(--surface-alt);
+      border-color: var(--fg);
+    }}
+    .btn-secondary:active,
+    .btn-secondary.is-active {{
+      background: var(--accent-soft);
+      color: var(--accent-soft-fg);
+      border-color: var(--accent);
+    }}
+    .btn.is-focus-preview {{
+      box-shadow: 0 0 0 2px var(--surface), 0 0 0 5px var(--focus-ring);
+    }}
+    .btn.is-error {{
+      background: var(--fail-bg);
+      color: var(--fail-fg);
+      border: 1.5px solid var(--fail-fg);
+    }}
+    .btn.is-disabled,
+    .btn:disabled {{
+      background: var(--surface-alt);
+      color: var(--fg-muted);
+      border: 1.5px dashed var(--border-strong);
+      cursor: not-allowed;
+    }}
+
+    /* 表单控件 */
+    .ctrl-input,
+    .ctrl-select {{
+      width: 100%;
+      min-width: 128px;
+      min-height: 40px;
+      padding: 8px 12px;
+      border-radius: 8px;
+      border: 1.5px solid var(--border-strong);
+      background: var(--surface);
+      color: var(--fg);
+      font-family: var(--font-body);
+      font-size: 0.9375rem;
+    }}
+    .ctrl-input.is-hover,
+    .ctrl-select.is-hover {{
+      border-color: var(--fg);
+      background: var(--surface-alt);
+    }}
+    .ctrl-input.is-focus-preview,
+    .ctrl-select.is-focus-preview {{
+      border-color: var(--focus-ring);
+      box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--focus-ring);
+    }}
+    .ctrl-input.is-active,
+    .ctrl-select.is-active {{
+      border-color: var(--accent);
+      background: var(--accent-soft);
+      color: var(--accent-soft-fg);
+    }}
+    .ctrl-input.is-error,
+    .ctrl-select.is-error,
+    .ctrl-input[aria-invalid="true"] {{
+      border-color: var(--fail-fg);
+      background: var(--fail-bg);
+      color: var(--fail-fg);
+    }}
+    .ctrl-input:disabled,
+    .ctrl-select:disabled {{
+      background: var(--surface-alt);
+      color: var(--fg-muted);
+      border: 1.5px dashed var(--border-strong);
+      cursor: not-allowed;
+    }}
+
+    /* 开关控件 */
+    .switch-btn {{
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      min-height: 36px;
+      min-width: 72px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      border: 1.5px solid var(--border-strong);
+      background: var(--surface-alt);
+      color: var(--fg);
+      font-size: 0.875rem;
+      font-weight: 600;
+      cursor: pointer;
+    }}
+    .switch-btn[aria-checked="true"] {{
+      background: var(--accent-btn-bg);
+      color: var(--accent-btn-fg);
+      border-color: var(--accent-btn-bg);
+      flex-direction: row-reverse;
+    }}
+    .switch-btn.is-hover {{ border-color: var(--fg); }}
+    .switch-btn.is-focus-preview {{
+      box-shadow: 0 0 0 2px var(--surface), 0 0 0 5px var(--focus-ring);
+    }}
+    .switch-btn.is-error {{
+      background: var(--fail-bg);
+      color: var(--fail-fg);
+      border-color: var(--fail-fg);
+    }}
+    .switch-btn:disabled {{
+      background: var(--surface-alt);
+      color: var(--fg-muted);
+      border: 1.5px dashed var(--border-strong);
+      cursor: not-allowed;
+    }}
+    .switch-knob {{
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      background: currentColor;
+      border: 2px solid currentColor;
+      display: inline-block;
+      flex-shrink: 0;
+    }}
+
+    /* 表格横向滚动防 320px / 200% 缩放溢出 */
+    .table-scroll {{
+      width: 100%;
+      max-width: 100%;
+      overflow-x: auto;
+      -webkit-overflow-scrolling: touch;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background:
+        linear-gradient(to right, var(--surface) 24%, transparent),
+        linear-gradient(to left, var(--surface) 24%, transparent) 100% 0,
+        radial-gradient(farthest-side at 0 50%, rgba(24, 28, 32, 0.14), transparent),
+        radial-gradient(farthest-side at 100% 50%, rgba(24, 28, 32, 0.14), transparent) 100% 50%;
+      background-repeat: no-repeat;
+      background-size: 36px 100%, 36px 100%, 12px 100%, 12px 100%;
+      background-attachment: local, local, scroll, scroll;
+    }}
+    table {{
+      width: 100%;
+      border-collapse: collapse;
+      min-width: 720px;
+      background: transparent;
+    }}
+    table.matrix-table {{
+      min-width: 980px;
+    }}
+    table.matrix-table th:first-child {{
+      min-width: 112px;
+      white-space: nowrap;
+    }}
+    th, td {{
+      padding: 12px 14px;
+      border-bottom: 1px solid var(--border);
+      text-align: left;
+      vertical-align: middle;
+      font-size: 0.9375rem;
+    }}
+    th {{
+      background: var(--surface-alt);
+      color: var(--fg);
+      font-weight: 700;
+    }}
+    tbody tr:last-child td {{ border-bottom: 0; }}
+
+    .toolbar {{
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 14px;
+    }}
+    .field-group {{
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      min-width: 0;
+      flex: 1 1 220px;
+    }}
+    .field-label {{
+      font-size: 0.9375rem;
+      font-weight: 600;
+      color: var(--fg);
+    }}
+    .field-help {{
+      font-size: 0.875rem;
+      color: var(--fg-sec);
+      margin: 0;
+    }}
+    .field-error {{
+      font-size: 0.875rem;
+      color: var(--fail-fg);
+      font-weight: 600;
+      margin: 0;
+    }}
+    .sort-btn {{
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      min-height: 36px;
+      padding: 4px 10px;
+      border-radius: 6px;
+      border: 1.5px solid var(--border-strong);
+      background: var(--surface);
+      color: var(--fg);
+      font-weight: 700;
+      font-size: 0.875rem;
+      cursor: pointer;
+    }}
+    .badge {{
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 0.875rem;
+      font-weight: 600;
+      border: 1px solid currentColor;
+      white-space: nowrap;
+    }}
+    .badge-pass {{ background: var(--pass-bg); color: var(--pass-fg); }}
+    .badge-warn {{ background: var(--warn-bg); color: var(--warn-fg); }}
+    .badge-fail {{ background: var(--fail-bg); color: var(--fail-fg); }}
+
+    .form-grid {{
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 16px;
+      margin-bottom: 16px;
+    }}
+    .action-row {{
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      align-items: center;
+    }}
+    .toast-region {{
+      margin-top: 16px;
+      padding: 12px 16px;
+      border-radius: 10px;
+      border: 1.5px solid var(--info-fg);
+      background: var(--info-bg);
+      color: var(--info-fg);
+      font-size: 0.9375rem;
+      font-weight: 600;
+    }}
+    .toast-region[hidden] {{ display: none; }}
+
+    dialog.yf-dialog {{
+      max-width: min(520px, calc(100vw - 32px));
+      width: 100%;
+      padding: 24px;
+      border-radius: 14px;
+      border: 2px solid var(--border-strong);
+      background: var(--surface);
+      color: var(--fg);
+    }}
+    dialog.yf-dialog::backdrop {{
+      background: rgba(15, 18, 20, 0.56);
+    }}
+    .dialog-actions {{
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: flex-end;
+      gap: 10px;
+      margin-top: 20px;
+    }}
+
+    footer {{
+      max-width: 1200px;
+      margin: 0 auto;
+      padding: 20px;
+      border-top: 1px solid var(--border);
+      color: var(--fg-sec);
+      font-size: 0.875rem;
+    }}
+
+    @media (forced-colors: active) {{
+      .btn, .ctrl-input, .ctrl-select, .switch-btn, .sort-btn, .badge {{
+        border: 1.5px solid ButtonText;
+      }}
+      :focus-visible {{
+        outline: 3px solid Highlight;
+      }}
+    }}
+    @media (prefers-reduced-motion: reduce) {{
+      *, *::before, *::after {{
+        animation-duration: 0.01ms !important;
+        transition-duration: 0.01ms !important;
+        scroll-behavior: auto !important;
+      }}
+    }}
+  </style>
+</head>
+<body>
+  <a class="skip-link" href="#main-content">跳至主要内容</a>
+
+  <header class="site-header">
+    <div class="header-inner">
+      <div class="brand-mark">
+        <span class="brand-dot" aria-hidden="true"></span>
+        <span>{safe_brand}</span>
+      </div>
+      <nav class="header-nav" aria-label="主导航">
+        <a class="nav-link" href="#sec-matrix">6 状态矩阵</a>
+        <a class="nav-link" href="#sec-table">数据表格</a>
+        <a class="nav-link" href="#sec-form">校验表单与弹窗</a>
+        <button type="button" id="theme-toggle" class="btn btn-secondary" aria-pressed="false">切换深浅模式</button>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main-content">
+    <section class="hero" aria-label="套件概览">
+      <h1>{safe_brand} 企业级 6 状态交互矩阵套件</h1>
+      <p class="lead">基于 OKLCH 双模式令牌与 WCAG 2.2 焦点规范构建，覆盖 6 态交互矩阵、可排序筛选数据表、表单校验、实时 Toast 与无障碍模态框。</p>
+    </section>
+
+    <section id="sec-matrix" class="section-card">
+      <h2>1. 六状态交互矩阵（Default / Hover / Focus-Visible / Active / Error / Disabled）</h2>
+      <p class="section-desc">全部控件显式声明 1.5px 边框与高对比度焦点环，在浅色、深色及 Windows 强制高对比度（forced-colors: active）下均保持清晰边界。</p>
+      <div class="table-scroll">
+        <table class="matrix-table">
+          <thead>
+            <tr>
+              <th scope="col">控件类型</th>
+              <th scope="col">Default</th>
+              <th scope="col">Hover</th>
+              <th scope="col">Focus-Visible</th>
+              <th scope="col">Active</th>
+              <th scope="col">Error</th>
+              <th scope="col">Disabled</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th scope="row">主按钮</th>
+              <td><button type="button" class="btn btn-primary">提交审核</button></td>
+              <td><button type="button" class="btn btn-primary is-hover">悬停提交</button></td>
+              <td><button type="button" class="btn btn-primary is-focus-preview">焦点提交</button></td>
+              <td><button type="button" class="btn btn-primary is-active">按下提交</button></td>
+              <td><button type="button" class="btn is-error">重试提交</button></td>
+              <td><button type="button" class="btn is-disabled" disabled>已禁用</button></td>
+            </tr>
+            <tr>
+              <th scope="row">次按钮</th>
+              <td><button type="button" class="btn btn-secondary">导出清单</button></td>
+              <td><button type="button" class="btn btn-secondary is-hover">悬停导出</button></td>
+              <td><button type="button" class="btn btn-secondary is-focus-preview">焦点导出</button></td>
+              <td><button type="button" class="btn btn-secondary is-active">按下导出</button></td>
+              <td><button type="button" class="btn is-error">撤销异常</button></td>
+              <td><button type="button" class="btn is-disabled" disabled>不可用</button></td>
+            </tr>
+            <tr>
+              <th scope="row">文本输入框</th>
+              <td><input type="text" class="ctrl-input" aria-label="默认文本输入框" value="令牌规范" /></td>
+              <td><input type="text" class="ctrl-input is-hover" aria-label="悬停文本输入框" value="悬停态" /></td>
+              <td><input type="text" class="ctrl-input is-focus-preview" aria-label="焦点文本输入框" value="聚焦态" /></td>
+              <td><input type="text" class="ctrl-input is-active" aria-label="激活文本输入框" value="输入中" /></td>
+              <td><input type="text" class="ctrl-input is-error" aria-label="错误文本输入框" aria-invalid="true" value="格式无效" /></td>
+              <td><input type="text" class="ctrl-input" aria-label="禁用文本输入框" value="只读锁定" disabled /></td>
+            </tr>
+            <tr>
+              <th scope="row">选择器</th>
+              <td>
+                <select class="ctrl-select" aria-label="默认选择器">
+                  <option>OKLCH 浅色</option>
+                  <option>OKLCH 深色</option>
+                </select>
+              </td>
+              <td>
+                <select class="ctrl-select is-hover" aria-label="悬停选择器">
+                  <option>悬停选项</option>
+                </select>
+              </td>
+              <td>
+                <select class="ctrl-select is-focus-preview" aria-label="焦点选择器">
+                  <option>聚焦选项</option>
+                </select>
+              </td>
+              <td>
+                <select class="ctrl-select is-active" aria-label="激活选择器">
+                  <option>展开选项</option>
+                </select>
+              </td>
+              <td>
+                <select class="ctrl-select is-error" aria-label="错误选择器" aria-invalid="true">
+                  <option>未匹配项</option>
+                </select>
+              </td>
+              <td>
+                <select class="ctrl-select" aria-label="禁用选择器" disabled>
+                  <option>锁定选项</option>
+                </select>
+              </td>
+            </tr>
+            <tr>
+              <th scope="row">开关控件</th>
+              <td><button type="button" class="switch-btn" role="switch" aria-checked="false" aria-label="默认开关"><span class="switch-knob" aria-hidden="true"></span><span>关闭</span></button></td>
+              <td><button type="button" class="switch-btn is-hover" role="switch" aria-checked="true" aria-label="悬停开关"><span class="switch-knob" aria-hidden="true"></span><span>开启</span></button></td>
+              <td><button type="button" class="switch-btn is-focus-preview" role="switch" aria-checked="true" aria-label="焦点开关"><span class="switch-knob" aria-hidden="true"></span><span>聚焦</span></button></td>
+              <td><button type="button" class="switch-btn is-active" role="switch" aria-checked="true" aria-label="激活开关"><span class="switch-knob" aria-hidden="true"></span><span>切换</span></button></td>
+              <td><button type="button" class="switch-btn is-error" role="switch" aria-checked="false" aria-label="错误开关"><span class="switch-knob" aria-hidden="true"></span><span>异常</span></button></td>
+              <td><button type="button" class="switch-btn" role="switch" aria-checked="false" aria-label="禁用开关" disabled><span class="switch-knob" aria-hidden="true"></span><span>禁用</span></button></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="sec-table" class="section-card">
+      <h2>2. 企业级无障碍数据表格（列排序 + 实时筛选 + 双通道状态徽章）</h2>
+      <p class="section-desc">支持列标题键盘排序（aria-sort）、关键字即时筛选与图标加文字双通道状态编码，320px 窄屏自动容器内横向滚动。</p>
+      <div class="toolbar">
+        <div class="field-group">
+          <label class="field-label" for="table-filter">按模块、负责人或状态筛选</label>
+          <input id="table-filter" type="search" class="ctrl-input" placeholder="输入关键字，例如：林知行、通过、令牌" />
+        </div>
+        <p id="table-count" class="field-help" role="status" aria-live="polite">当前显示 4 条记录</p>
+      </div>
+      <div class="table-scroll">
+        <table id="enterprise-table">
+          <thead>
+            <tr>
+              <th scope="col" aria-sort="none"><button type="button" class="sort-btn" data-col="0">模块名称 ↕</button></th>
+              <th scope="col" aria-sort="none"><button type="button" class="sort-btn" data-col="1">负责人 ↕</button></th>
+              <th scope="col" aria-sort="none"><button type="button" class="sort-btn" data-col="2">对比度分值 ↕</button></th>
+              <th scope="col">门禁状态</th>
+            </tr>
+          </thead>
+          <tbody id="enterprise-tbody">
+            <tr data-score="98">
+              <td>DTCG 多端编译器</td>
+              <td>林知行</td>
+              <td>98</td>
+              <td><span class="badge badge-pass"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3 8.5L6.5 12L13 4.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>通过</span></td>
+            </tr>
+            <tr data-score="84">
+              <td>键盘焦点审计器</td>
+              <td>周明远</td>
+              <td>84</td>
+              <td><span class="badge badge-warn"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 3v6M8 12.2v.6" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>待复核</span></td>
+            </tr>
+            <tr data-score="94">
+              <td>高对比度边框套件</td>
+              <td>陈嘉禾</td>
+              <td>94</td>
+              <td><span class="badge badge-pass"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3 8.5L6.5 12L13 4.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>通过</span></td>
+            </tr>
+            <tr data-score="62">
+              <td>旧版弹层兼容层</td>
+              <td>沈清源</td>
+              <td>62</td>
+              <td><span class="badge badge-fail"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>阻断</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="sec-form" class="section-card">
+      <h2>3. 企业级校验表单、实时 Toast 与无障碍 Modal Dialog</h2>
+      <p class="section-desc">完整绑定 label、aria-invalid 与 aria-describedby，支持表单校验反馈、role="status" 实时通知以及 ESC 关闭并返还焦点的原生对话框。</p>
+      <form id="release-form" novalidate>
+        <div class="form-grid">
+          <div class="field-group">
+            <label class="field-label" for="project-name">发布项目名称 <span aria-hidden="true">*</span></label>
+            <input id="project-name" name="projectName" type="text" class="ctrl-input" required aria-invalid="false" aria-describedby="project-name-help project-name-err" placeholder="例如：星屿设计系统 v5.21" />
+            <p id="project-name-help" class="field-help">必填，至少 2 个字符，提交时自动校验并播报反馈。</p>
+            <p id="project-name-err" class="field-error" hidden>请填写至少 2 个字符的项目名称。</p>
+          </div>
+          <div class="field-group">
+            <label class="field-label" for="owner-email">审阅通知邮箱 <span aria-hidden="true">*</span></label>
+            <input id="owner-email" name="ownerEmail" type="email" class="ctrl-input" required aria-invalid="false" aria-describedby="owner-email-help owner-email-err" placeholder="design-ops@studio.example" />
+            <p id="owner-email-help" class="field-help">必填，用于接收 WCAG 2.2 焦点与令牌变更通知。</p>
+            <p id="owner-email-err" class="field-error" hidden>请输入有效的电子邮箱地址。</p>
+          </div>
+        </div>
+        <div class="action-row">
+          <button type="submit" class="btn btn-primary">校验并发布通知</button>
+          <button type="button" id="open-dialog-btn" class="btn btn-secondary">打开审阅确认弹窗</button>
+        </div>
+      </form>
+      <div id="live-toast" class="toast-region" role="status" aria-live="polite" hidden></div>
+    </section>
+  </main>
+
+  <dialog id="review-dialog" class="yf-dialog" aria-labelledby="dialog-title" aria-describedby="dialog-desc">
+    <h3 id="dialog-title">确认归档本次状态矩阵快照</h3>
+    <p id="dialog-desc" class="field-help">归档后将锁定当前 OKLCH 浅/深令牌映射与 WCAG 2.2 焦点审计结果。按 ESC 或点击取消即可关闭并将焦点返还至触发按钮。</p>
+    <div class="dialog-actions">
+      <button type="button" id="dialog-cancel-btn" class="btn btn-secondary">取消</button>
+      <button type="button" id="dialog-confirm-btn" class="btn btn-primary">确认归档</button>
+    </div>
+  </dialog>
+
+  <footer>
+    <p>{safe_brand} · OKLCH 双模式无障碍状态矩阵（WCAG 2.2 R01–R23 门禁内置）</p>
+  </footer>
+
+  <script>
+    (function () {{
+      const root = document.documentElement;
+      const themeBtn = document.getElementById('theme-toggle');
+      if (themeBtn) {{
+        themeBtn.addEventListener('click', () => {{
+          const isDark = root.getAttribute('data-theme') === 'dark';
+          root.setAttribute('data-theme', isDark ? 'light' : 'dark');
+          themeBtn.setAttribute('aria-pressed', String(!isDark));
+        }});
+      }}
+
+      document.querySelectorAll('.switch-btn').forEach((sw) => {{
+        if (sw.disabled) return;
+        sw.addEventListener('click', () => {{
+          const next = sw.getAttribute('aria-checked') !== 'true';
+          sw.setAttribute('aria-checked', String(next));
+          const spans = sw.querySelectorAll('span');
+          if (spans.length > 1) spans[1].textContent = next ? '开启' : '关闭';
+        }});
+      }});
+
+      const filterInput = document.getElementById('table-filter');
+      const tbody = document.getElementById('enterprise-tbody');
+      const countEl = document.getElementById('table-count');
+      const updateCount = () => {{
+        if (!tbody || !countEl) return;
+        const visible = Array.from(tbody.querySelectorAll('tr')).filter((r) => !r.hidden).length;
+        countEl.textContent = `当前显示 ${{visible}} 条记录`;
+      }};
+      if (filterInput && tbody) {{
+        filterInput.addEventListener('input', () => {{
+          const q = filterInput.value.trim().toLowerCase();
+          Array.from(tbody.querySelectorAll('tr')).forEach((row) => {{
+            row.hidden = q.length > 0 && !row.innerText.toLowerCase().includes(q);
+          }});
+          updateCount();
+        }});
+      }}
+
+      document.querySelectorAll('.sort-btn').forEach((btn) => {{
+        btn.addEventListener('click', () => {{
+          const colIdx = parseInt(btn.getAttribute('data-col') || '0', 10);
+          const th = btn.closest('th');
+          if (!th || !tbody) return;
+          const current = th.getAttribute('aria-sort') || 'none';
+          const next = current === 'ascending' ? 'descending' : 'ascending';
+          document.querySelectorAll('#enterprise-table th[aria-sort]').forEach((h) => h.setAttribute('aria-sort', 'none'));
+          th.setAttribute('aria-sort', next);
+          const rows = Array.from(tbody.querySelectorAll('tr'));
+          rows.sort((a, b) => {{
+            const av = (a.children[colIdx]?.innerText || '').trim();
+            const bv = (b.children[colIdx]?.innerText || '').trim();
+            const an = Number(av);
+            const bn = Number(bv);
+            const cmp = (!Number.isNaN(an) && !Number.isNaN(bn)) ? (an - bn) : av.localeCompare(bv, 'zh-CN');
+            return next === 'ascending' ? cmp : -cmp;
+          }});
+          rows.forEach((r) => tbody.appendChild(r));
+        }});
+      }});
+
+      const toast = document.getElementById('live-toast');
+      const showToast = (msg) => {{
+        if (!toast) return;
+        toast.textContent = msg;
+        toast.hidden = false;
+      }};
+
+      const form = document.getElementById('release-form');
+      const nameInput = document.getElementById('project-name');
+      const emailInput = document.getElementById('owner-email');
+      const nameErr = document.getElementById('project-name-err');
+      const emailErr = document.getElementById('owner-email-err');
+      if (form && nameInput && emailInput && nameErr && emailErr) {{
+        form.addEventListener('submit', (e) => {{
+          e.preventDefault();
+          const nameOk = nameInput.value.trim().length >= 2;
+          const emailOk = /^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(emailInput.value.trim());
+          nameInput.setAttribute('aria-invalid', String(!nameOk));
+          nameErr.hidden = nameOk;
+          emailInput.setAttribute('aria-invalid', String(!emailOk));
+          emailErr.hidden = emailOk;
+          if (nameOk && emailOk) {{
+            showToast(`已通过校验：项目「${{nameInput.value.trim()}}」发布通知已排入队列。`);
+          }} else {{
+            showToast('表单存在校验未通过项，请根据提示修正后再提交。');
+          }}
+        }});
+      }}
+
+      const dialog = document.getElementById('review-dialog');
+      const openBtn = document.getElementById('open-dialog-btn');
+      const cancelBtn = document.getElementById('dialog-cancel-btn');
+      const confirmBtn = document.getElementById('dialog-confirm-btn');
+      let lastTrigger = null;
+      const closeDialog = (confirmed) => {{
+        if (!dialog) return;
+        if (typeof dialog.close === 'function' && dialog.open) {{
+          dialog.close();
+        }} else {{
+          dialog.removeAttribute('open');
+        }}
+        if (confirmed) showToast('状态矩阵快照已完成归档确认。');
+        if (lastTrigger && typeof lastTrigger.focus === 'function') {{
+          lastTrigger.focus();
+        }}
+      }};
+      if (openBtn && dialog) {{
+        openBtn.addEventListener('click', () => {{
+          lastTrigger = openBtn;
+          if (typeof dialog.showModal === 'function') {{
+            dialog.showModal();
+          }} else {{
+            dialog.setAttribute('open', '');
+          }}
+        }});
+        dialog.addEventListener('cancel', (e) => {{
+          e.preventDefault();
+          closeDialog(false);
+        }});
+      }}
+      if (cancelBtn) cancelBtn.addEventListener('click', () => closeDialog(false));
+      if (confirmBtn) confirmBtn.addEventListener('click', () => closeDialog(true));
+    }})();
+  </script>
+</body>
+</html>
+"""
+
+    tsx_code = f"""// Generated by yf-design export_state_matrix — {brand_name} (React + TypeScript)
+import React, {{ useMemo, useRef, useState }} from 'react';
+
+export type ControlVisualState = 'default' | 'hover' | 'focus-visible' | 'active' | 'error' | 'disabled';
+
+export interface EnterpriseButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {{
+  variant?: 'primary' | 'secondary';
+  visualState?: ControlVisualState;
+}}
+
+export const EnterpriseButton: React.FC<EnterpriseButtonProps> = ({{
+  variant = 'primary',
+  visualState = 'default',
+  disabled,
+  className = '',
+  children,
+  ...rest
+}}) => {{
+  const isDisabled = Boolean(disabled || visualState === 'disabled');
+  return (
+    <button
+      type={{rest.type ?? 'button'}}
+      disabled={{isDisabled}}
+      data-state={{visualState}}
+      className={{`yf-btn yf-btn-${{variant}} ${{className}}`.trim()}}
+      style={{{{
+        minHeight: 40,
+        padding: '8px 16px',
+        borderRadius: 8,
+        border: '1.5px solid var(--border-strong)',
+        background: variant === 'primary' ? 'var(--accent-btn-bg)' : 'var(--surface)',
+        color: variant === 'primary' ? 'var(--accent-btn-fg)' : 'var(--fg)',
+        cursor: isDisabled ? 'not-allowed' : 'pointer',
+      }}}}
+      {{...rest}}
+    >
+      {{children}}
+    </button>
+  );
+}};
+
+export interface DataTableRow {{
+  id: string;
+  module: string;
+  owner: string;
+  score: number;
+  status: 'pass' | 'warn' | 'fail';
+}}
+
+export const EnterpriseDataTable: React.FC<{{ rows: DataTableRow[] }}> = ({{ rows }}) => {{
+  const [query, setQuery] = useState('');
+  const [sortDir, setSortDir] = useState<'none' | 'ascending' | 'descending'>('none');
+
+  const filtered = useMemo(() => {{
+    const q = query.trim().toLowerCase();
+    const list = q
+      ? rows.filter((r) => `${{r.module}} ${{r.owner}} ${{r.status}}`.toLowerCase().includes(q))
+      : rows.slice();
+    if (sortDir === 'ascending') list.sort((a, b) => a.score - b.score);
+    if (sortDir === 'descending') list.sort((a, b) => b.score - a.score);
+    return list;
+  }}, [rows, query, sortDir]);
+
+  const toggleSort = () =>
+    setSortDir((prev) => (prev === 'ascending' ? 'descending' : 'ascending'));
+
+  return (
+    <div>
+      <label htmlFor="yf-tsx-filter">筛选记录</label>
+      <input
+        id="yf-tsx-filter"
+        type="search"
+        value={{query}}
+        onChange={{(e) => setQuery(e.target.value)}}
+      />
+      <div style={{{{ overflowX: 'auto', width: '100%' }}}}>
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">模块名称</th>
+              <th scope="col">负责人</th>
+              <th scope="col" aria-sort={{sortDir}}>
+                <button type="button" onClick={{toggleSort}}>对比度分值</button>
+              </th>
+              <th scope="col">状态</th>
+            </tr>
+          </thead>
+          <tbody>
+            {{filtered.map((row) => (
+              <tr key={{row.id}}>
+                <td>{{row.module}}</td>
+                <td>{{row.owner}}</td>
+                <td>{{row.score}}</td>
+                <td>{{row.status}}</td>
+              </tr>
+            ))}}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}};
+
+export const EnterpriseDialog: React.FC<{{
+  title: string;
+  description: string;
+  triggerLabel?: string;
+}}> = ({{ title, description, triggerLabel = '打开审阅弹窗' }}) => {{
+  const dialogRef = useRef<HTMLDialogElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const [toast, setToast] = useState('');
+
+  const closeDialog = (confirmed: boolean) => {{
+    dialogRef.current?.close();
+    if (confirmed) setToast('已完成归档确认');
+    triggerRef.current?.focus();
+  }};
+
+  return (
+    <div>
+      <button ref={{triggerRef}} type="button" onClick={{() => dialogRef.current?.showModal()}}>
+        {{triggerLabel}}
+      </button>
+      <dialog ref={{dialogRef}} aria-label={{title}}>
+        <h3>{{title}}</h3>
+        <p>{{description}}</p>
+        <button type="button" onClick={{() => closeDialog(false)}}>取消</button>
+        <button type="button" onClick={{() => closeDialog(true)}}>确认</button>
+      </dialog>
+      {{toast && <div role="status" aria-live="polite">{{toast}}</div>}}
+    </div>
+  );
+}};
+"""
+
+    vue_code = f"""<!-- Generated by yf-design export_state_matrix — {brand_name} (Vue 3 SFC) -->
+<script setup lang="ts">
+import {{ computed, ref }} from 'vue';
+
+export interface StateRow {{
+  id: string;
+  module: string;
+  owner: string;
+  score: number;
+  status: 'pass' | 'warn' | 'fail';
+}}
+
+const props = defineProps<{{ rows: StateRow[] }}>();
+const query = ref('');
+const sortDir = ref<'none' | 'ascending' | 'descending'>('none');
+const toastMessage = ref('');
+const dialogRef = ref<HTMLDialogElement | null>(null);
+const triggerRef = ref<HTMLButtonElement | null>(null);
+
+const visibleRows = computed(() => {{
+  const q = query.value.trim().toLowerCase();
+  const list = q
+    ? props.rows.filter((r) => `${{r.module}} ${{r.owner}} ${{r.status}}`.toLowerCase().includes(q))
+    : [...props.rows];
+  if (sortDir.value === 'ascending') list.sort((a, b) => a.score - b.score);
+  if (sortDir.value === 'descending') list.sort((a, b) => b.score - a.score);
+  return list;
+}});
+
+function toggleSort() {{
+  sortDir.value = sortDir.value === 'ascending' ? 'descending' : 'ascending';
+}}
+
+function openDialog() {{
+  dialogRef.value?.showModal();
+}}
+
+function closeDialog(confirmed: boolean) {{
+  dialogRef.value?.close();
+  if (confirmed) toastMessage.value = '状态矩阵快照已确认归档';
+  triggerRef.value?.focus();
+}}
+</script>
+
+<template>
+  <section class="yf-vue-states">
+    <label for="yf-vue-filter">筛选记录</label>
+    <input id="yf-vue-filter" v-model="query" type="search" class="yf-input" />
+    <div class="yf-table-scroll">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">模块名称</th>
+            <th scope="col">负责人</th>
+            <th scope="col" :aria-sort="sortDir">
+              <button type="button" class="yf-btn" @click="toggleSort">对比度分值</button>
+            </th>
+            <th scope="col">状态</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="row in visibleRows" :key="row.id">
+            <td>{{{{ row.module }}}}</td>
+            <td>{{{{ row.owner }}}}</td>
+            <td>{{{{ row.score }}}}</td>
+            <td>{{{{ row.status }}}}</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <button ref="triggerRef" type="button" class="yf-btn" @click="openDialog">打开审阅弹窗</button>
+    <dialog ref="dialogRef" aria-label="确认归档">
+      <h3>确认归档</h3>
+      <button type="button" class="yf-btn" @click="closeDialog(false)">取消</button>
+      <button type="button" class="yf-btn" @click="closeDialog(true)">确认</button>
+    </dialog>
+    <div v-if="toastMessage" role="status" aria-live="polite">{{{{ toastMessage }}}}</div>
+  </section>
+</template>
+
+<style scoped>
+.yf-table-scroll {{ width: 100%; overflow-x: auto; }}
+.yf-btn, .yf-input {{
+  min-height: 40px;
+  border: 1.5px solid var(--border-strong);
+  border-radius: 8px;
+  padding: 8px 14px;
+}}
+.yf-btn:focus-visible, .yf-input:focus-visible {{
+  outline: 3px solid var(--focus-ring);
+  outline-offset: 2px;
+}}
+@media (forced-colors: active) {{
+  .yf-btn, .yf-input {{ border: 1.5px solid ButtonText; }}
+}}
+</style>
+"""
+
+    wc_code = f"""// Generated by yf-design export_state_matrix — {brand_name} (Native Web Components Shadow DOM)
+class YfStateButton extends HTMLElement {{
+  constructor() {{
+    super();
+    const root = this.attachShadow({{ mode: 'open' }});
+    const variant = this.getAttribute('variant') || 'primary';
+    const disabled = this.hasAttribute('disabled');
+    root.innerHTML = `
+      <style>
+        button {{
+          min-height: 40px;
+          padding: 8px 16px;
+          border-radius: 8px;
+          font-weight: 600;
+          border: 1.5px solid var(--border-strong, currentColor);
+          background: ${{variant === 'primary' ? 'var(--accent-btn-bg, #1f4e46)' : 'var(--surface, #fff)'}};
+          color: ${{variant === 'primary' ? 'var(--accent-btn-fg, #fff)' : 'var(--fg, #141414)'}};
+          cursor: ${{disabled ? 'not-allowed' : 'pointer'}};
+        }}
+        button:focus-visible {{
+          outline: 3px solid var(--focus-ring, Highlight);
+          outline-offset: 2px;
+        }}
+        @media (forced-colors: active) {{
+          button {{ border: 1.5px solid ButtonText; }}
+        }}
+      </style>
+      <button type="button" ${{disabled ? 'disabled' : ''}}><slot></slot></button>
+    `;
+  }}
+}}
+
+class YfStateDialog extends HTMLElement {{
+  constructor() {{
+    super();
+    this.attachShadow({{ mode: 'open' }});
+    this.shadowRoot.innerHTML = `
+      <style>
+        dialog {{
+          border: 2px solid var(--border-strong, currentColor);
+          border-radius: 12px;
+          padding: 20px;
+          background: var(--surface, #fff);
+          color: var(--fg, #141414);
+        }}
+        button {{
+          min-height: 36px;
+          padding: 6px 14px;
+          border: 1.5px solid var(--border-strong, currentColor);
+          border-radius: 8px;
+        }}
+        button:focus-visible {{
+          outline: 3px solid var(--focus-ring, Highlight);
+          outline-offset: 2px;
+        }}
+      </style>
+      <dialog><slot></slot><button type="button" part="close">关闭</button></dialog>
+    `;
+    const dlg = this.shadowRoot.querySelector('dialog');
+    const closeBtn = this.shadowRoot.querySelector('button');
+    if (closeBtn && dlg) {{
+      closeBtn.addEventListener('click', () => dlg.close());
+    }}
+  }}
+  open() {{
+    const dlg = this.shadowRoot.querySelector('dialog');
+    if (dlg && typeof dlg.showModal === 'function') dlg.showModal();
+  }}
+}}
+
+if (typeof customElements !== 'undefined') {{
+  if (!customElements.get('yf-state-button')) customElements.define('yf-state-button', YfStateButton);
+  if (!customElements.get('yf-state-dialog')) customElements.define('yf-state-dialog', YfStateDialog);
+}}
+"""
+
+    html_path = out_root / "state-matrix.html"
+    tsx_path = out_root / "EnterpriseStates.tsx"
+    vue_path = out_root / "EnterpriseStates.vue"
+    wc_path = out_root / "yf-enterprise-states.js"
+    manifest_path = out_root / "states_manifest.json"
+
+    html_path.write_text(state_html, encoding="utf-8")
+    tsx_path.write_text(tsx_code, encoding="utf-8")
+    vue_path.write_text(vue_code, encoding="utf-8")
+    wc_path.write_text(wc_code, encoding="utf-8")
+
+    manifest: dict[str, Any] = {
+        "ok": True,
+        "brand": brand_name,
+        "palette": bundle["source"],
+        "seed_hex": bundle.get("seed_hex"),
+        "seed_scheme": bundle.get("seed_scheme"),
+        "states": ["default", "hover", "focus-visible", "active", "error", "disabled"],
+        "controls": ["primary-button", "secondary-button", "text-input", "select", "switch"],
+        "components": ["DataTable", "ValidationForm", "Toast", "ModalDialog"],
+        "wcag_checks": bundle["wcag_checks"],
+        "files": {
+            "html": str(html_path),
+            "react_tsx": str(tsx_path),
+            "vue_sfc": str(vue_path),
+            "web_components": str(wc_path),
+            "manifest": str(manifest_path),
+        },
+    }
+    write_json(manifest_path, manifest)
+    return manifest
+
+
 def main(argv: list[str] | None = None) -> int:
     configure_utf8_stdio()
     parser = argparse.ArgumentParser(
@@ -8013,6 +9715,21 @@ def main(argv: list[str] | None = None) -> int:
     p_em.add_argument("--seed-scheme", default="tonal", choices=palette.SEED_SCHEMES, help="种子色和谐方案")
     p_em.add_argument("--out", type=Path, required=True, help="输出 HTML 路径")
     p_em.add_argument("--json", action="store_true", help="以 JSON 格式输出结果")
+
+    p_ct = sub.add_parser("compile-tokens", help="Style Dictionary 级六端 W3C DTCG 令牌编译器（支持别名解析与环路检测）")
+    p_ct.add_argument("input", type=Path, help="输入 W3C DTCG JSON 路径")
+    p_ct.add_argument("--out-dir", type=Path, required=True, help="六端编译产物输出目录")
+    p_ct.add_argument("--brand", default="Studio", help="品牌名称")
+    p_ct.add_argument("--formats", help="输出格式（逗号分隔：css,tailwind,scss,figma,swift,android 或 all）")
+    p_ct.add_argument("--json", action="store_true", help="以 JSON 格式输出结果")
+
+    p_st = sub.add_parser("states", help="导出 Radix/shadcn 级企业 6 状态交互矩阵套件与三端组件源码")
+    p_st.add_argument("--out-dir", type=Path, required=True, help="输出目录")
+    p_st.add_argument("--palette", default="warm-editorial", help="预设色板名")
+    p_st.add_argument("--seed", help="单种子色 #RRGGBB（启用动态 OKLCH 主题）")
+    p_st.add_argument("--seed-scheme", default="tonal", choices=palette.SEED_SCHEMES, help="种子色和谐方案")
+    p_st.add_argument("--brand", default="Studio", help="品牌名称")
+    p_st.add_argument("--json", action="store_true", help="以 JSON 格式输出结果")
 
     args = parser.parse_args(argv)
     if args.cmd == "tokens":
@@ -8138,6 +9855,21 @@ def main(argv: list[str] | None = None) -> int:
             palette_name=args.palette,
             seed_hex=args.seed,
             seed_scheme=args.seed_scheme,
+        )
+    elif args.cmd == "compile-tokens":
+        res = compile_dtcg_tokens(
+            args.input,
+            args.out_dir,
+            brand_name=args.brand,
+            formats=args.formats,
+        )
+    elif args.cmd == "states":
+        res = export_state_matrix(
+            args.out_dir,
+            palette_name=args.palette,
+            seed_hex=args.seed,
+            seed_scheme=args.seed_scheme,
+            brand_name=args.brand,
         )
     else:
         res = build_redesign_compare(
