@@ -35,6 +35,8 @@ MOCKUP_SCENES: tuple[str, ...] = (
     "phone-stand",
     "packaging-box",
     "tote-studio",
+    "bottle-cylinder",
+    "apparel-hoodie",
 )
 
 DIELINE_TYPES: tuple[str, ...] = (
@@ -1538,6 +1540,467 @@ def _render_tote_studio(artwork_rgb: Any, theme: dict[str, Any]) -> tuple[Any, l
     return canvas, art_quad
 
 
+def _render_bottle_cylinder(
+    artwork_rgb: Any,
+    theme: dict[str, Any],
+) -> tuple[Any, list[tuple[float, float]]]:
+    """场景 6：圆柱曲面陶瓷/磨砂玻璃瓶真实贴标（cv2.remap 柱面投影反映射 + Lambertian 漫反射 + 菲涅尔压暗 + 双棚拍柔光箱高光）。"""
+    import cv2
+    import numpy as np
+
+    w, h = 1600, 1200
+    canvas = _studio_backdrop(w, h, theme["bg"], horizon_ratio=0.73, warm_shift=0.008, grain=2.0)
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+
+    cx = 800.0
+    radius = 178.0
+    y_cap_top = 152.0
+    y_cap_bot = 272.0
+    y_neck_bot = 324.0
+    y_shoulder_bot = 442.0
+    y_base = 1004.0
+    r_cap = 66.0
+    r_neck = 61.0
+    base_ry = 26.0
+
+    # 双层桌面投影（环境大柔影 + 瓶底接触影）
+    _draw_soft_ellipse_shadow(canvas, (852.0, y_base + 18.0), (268.0, 44.0), 0.0, opacity=0.20, blur_sigma=32.0)
+    _draw_soft_ellipse_shadow(canvas, (cx + 4.0, y_base + 12.0), (radius + 10.0, 28.0), 0.0, opacity=0.46, blur_sigma=8.0)
+
+    # 构建精致圆柱瓶体轮廓（含瓶底透视椭圆弧与圆润瓶肩弧）
+    body_pts: list[tuple[float, float]] = []
+    # 右侧瓶颈至瓶肩圆润过渡
+    for i in range(25):
+        t = i / 24.0
+        s = 0.5 - 0.5 * math.cos(math.pi * t)
+        rx = r_neck + (radius - r_neck) * (s ** 0.82)
+        by = y_neck_bot + (y_shoulder_bot - y_neck_bot) * t
+        body_pts.append((cx + rx, by))
+    # 右侧直壁到瓶底
+    body_pts.append((cx + radius, y_base))
+    # 瓶底透视椭圆下半弧（右→左）
+    for i in range(1, 33):
+        ang = math.pi * (i / 32.0)
+        bx = cx + radius * math.cos(ang)
+        by = y_base + base_ry * math.sin(ang)
+        body_pts.append((bx, by))
+    # 左侧直壁到瓶肩再回瓶颈
+    for i in range(24, -1, -1):
+        t = i / 24.0
+        s = 0.5 - 0.5 * math.cos(math.pi * t)
+        rx = r_neck + (radius - r_neck) * (s ** 0.82)
+        by = y_neck_bot + (y_shoulder_bot - y_neck_bot) * t
+        body_pts.append((cx - rx, by))
+
+    # 柱面法向与物理光照场（自适应局部半径，瓶肩与瓶身均保持立体感）
+    local_r = np.full((h, w), radius, dtype=np.float32)
+    in_shoulder = (yy >= y_neck_bot) & (yy < y_shoulder_bot)
+    t_sh = np.clip((yy - y_neck_bot) / max(1.0, y_shoulder_bot - y_neck_bot), 0.0, 1.0)
+    s_sh = 0.5 - 0.5 * np.cos(np.pi * t_sh)
+    local_r = np.where(in_shoulder, r_neck + (radius - r_neck) * (s_sh ** 0.82), local_r)
+    local_r = np.where(yy < y_neck_bot, r_neck, local_r)
+
+    nx = np.clip((xx - cx) / np.maximum(local_r, 1.0), -1.0, 1.0)
+    nz = np.sqrt(np.maximum(0.0, 1.0 - nx * nx))
+
+    # Lambertian 漫反射（左上方棚拍主光）+ 边缘菲涅尔压暗
+    lx, lz = -0.42, 0.9075
+    lambert = np.clip(nx * lx + nz * lz, 0.0, 1.0)
+    fresnel_dark = 1.0 - 0.25 * ((1.0 - nz) ** 2.1)
+    shoulder_lift = np.where(in_shoulder, 0.07 * (1.0 - t_sh), 0.0)
+    bottle_diffuse = np.clip((0.50 + 0.56 * lambert + shoulder_lift) * fresnel_dark, 0.30, 1.12)
+
+    # 温润磨砂陶瓷/雾面玻璃瓶体底色（轻微呼应策展主色）
+    base_l, base_c, base_h = hex_to_oklch(theme.get("bg", "#F4EFE6"))
+    bottle_hex = nudge_away_from_tailwind(oklch_to_hex(min(0.92, max(0.84, base_l)), min(0.018, base_c * 0.65), base_h))
+    bottle_rgb = _hex_to_rgb_f32(bottle_hex)
+    _draw_aa_polygon(canvas, body_pts, bottle_rgb, lighting=bottle_diffuse[..., None])
+
+    # 瓶颈过渡环（磨砂浅金属/香槟环）
+    collar_pts = [
+        (cx - r_neck - 4.0, y_cap_bot - 2.0),
+        (cx + r_neck + 4.0, y_cap_bot - 2.0),
+        (cx + r_neck + 4.0, y_neck_bot + 6.0),
+        (cx - r_neck - 4.0, y_neck_bot + 6.0),
+    ]
+    nx_cap = np.clip((xx - cx) / max(1.0, r_cap), -1.0, 1.0)
+    nz_cap = np.sqrt(np.maximum(0.0, 1.0 - nx_cap * nx_cap))
+    metal_light = np.clip(
+        0.56 + 0.44 * np.clip(nx_cap * lx + nz_cap * lz, 0.0, 1.0) + 0.22 * np.exp(-((nx_cap + 0.44) / 0.14) ** 2),
+        0.35,
+        1.18,
+    )[..., None]
+    _draw_aa_polygon(canvas, collar_pts, (192.0, 184.0, 171.0), lighting=metal_light)
+
+    # 磨砂胡桃木/深炭金属圆柱瓶盖（含顶部椭圆透视盖面）
+    cap_pts: list[tuple[float, float]] = [
+        (cx - r_cap, y_cap_top),
+        (cx + r_cap, y_cap_top),
+        (cx + r_cap, y_cap_bot),
+    ]
+    for i in range(1, 17):
+        ang = math.pi * (i / 16.0)
+        cap_pts.append((cx + r_cap * math.cos(ang), y_cap_bot + 7.5 * math.sin(ang)))
+    cap_wood_grain = 1.0 + 0.025 * np.sin(xx * 0.65 + np.sin(yy * 0.04))
+    cap_light = np.clip((0.52 + 0.50 * np.clip(nx_cap * lx + nz_cap * lz, 0.0, 1.0)) * cap_wood_grain, 0.32, 1.12)[..., None]
+    _draw_aa_polygon(canvas, cap_pts, (62.0, 52.0, 44.0), lighting=cap_light)
+
+    cap_top_pts = [
+        (cx + r_cap * math.cos(2.0 * math.pi * i / 36.0), y_cap_top + 11.0 * math.sin(2.0 * math.pi * i / 36.0))
+        for i in range(36)
+    ]
+    _draw_aa_polygon(canvas, cap_top_pts, (86.0, 74.0, 64.0), lighting=1.04)
+
+    # ── 真实圆柱投影反映射贴标（cv2.remap） ──
+    y_lbl_top = 488.0
+    y_lbl_bot = 928.0
+    lbl_h = y_lbl_bot - y_lbl_top
+    theta_max = math.radians(76.0)
+    arc_drop = 24.0
+
+    # 展开平面标签的物理宽高比 = 弧长 / 标签高
+    arc_width = 2.0 * radius * theta_max
+    cropped = _cover_crop(artwork_rgb, arc_width / lbl_h)
+    ah, aw = cropped.shape[:2]
+
+    # 柱面角 theta = arcsin(clip((x - xc) / R, -1, 1))，边缘产生真实余弦透视压缩
+    nx_body = np.clip((xx - cx) / radius, -1.0, 1.0)
+    theta = np.arcsin(nx_body)
+    cos_t = np.cos(theta)
+
+    # 垂直方向叠加 arc_drop * cos(theta)，使标签横线与文字随柱面自然下弯
+    y_curve_top = y_lbl_top + arc_drop * cos_t
+    map_x = ((theta / (2.0 * theta_max) + 0.5) * float(aw - 1)).astype(np.float32)
+    map_y = (((yy - y_curve_top) / lbl_h) * float(ah - 1)).astype(np.float32)
+
+    warped_label = cv2.remap(
+        cropped.astype(np.float32),
+        map_x,
+        map_y,
+        interpolation=cv2.INTER_LANCZOS4,
+        borderMode=cv2.BORDER_REPLICATE,
+    )
+
+    # 零锯齿解析软掩码（水平柱面角范围 + 垂直弯曲上下缘）
+    in_cyl = np.abs(xx - cx) <= radius
+    aa_theta = 1.6 / radius
+    mask_h = np.clip((theta_max - np.abs(theta)) / aa_theta + 0.5, 0.0, 1.0) * in_cyl.astype(np.float32)
+    y_curve_bot = y_lbl_bot + arc_drop * cos_t
+    mask_top = np.clip((yy - y_curve_top) / 1.6 + 0.5, 0.0, 1.0)
+    mask_bot = np.clip((y_curve_bot - yy) / 1.6 + 0.5, 0.0, 1.0)
+    label_mask = np.clip(mask_h * mask_top * mask_bot, 0.0, 1.0)
+
+    # 标签同步承接柱面 Lambertian 漫反射与边缘菲涅尔压暗
+    lbl_shade = np.clip((0.58 + 0.48 * lambert) * (1.0 - 0.22 * ((1.0 - nz) ** 2.0)), 0.36, 1.06)[..., None]
+    shaded_label = np.clip(warped_label * lbl_shade, 0.0, 255.0)
+    m3 = label_mask[..., None]
+    canvas[:] = canvas * (1.0 - m3) + shaded_label * m3
+
+    # 瓶身 + 标签共用双条纵贯棚拍柔光箱高光（Screen 混合），彻底消除贴纸割裂感
+    body_mask_hi = np.zeros((h * 2, w * 2), dtype=np.uint8)
+    cv2.fillPoly(body_mask_hi, [np.round(np.asarray(body_pts, dtype=np.float32) * 2.0).astype(np.int32)], 255)
+    body_mask = cv2.resize(body_mask_hi, (w, h), interpolation=cv2.INTER_AREA).astype(np.float32) / 255.0
+
+    spec_key = 0.42 * np.exp(-((nx + 0.45) / 0.12) ** 2)
+    spec_rim = 0.24 * np.exp(-((nx - 0.67) / 0.085) ** 2)
+    # 标签区偏哑光纸质，高光略柔和（0.58x）；裸瓶玻璃/陶瓷区高光更通透
+    surface_gloss = 1.0 - 0.42 * label_mask
+    spec_band = np.clip((spec_key + spec_rim) * surface_gloss * body_mask, 0.0, 0.65)[..., None]
+    c_norm = np.clip(canvas / 255.0, 0.0, 1.0)
+    canvas[:] = np.clip((1.0 - (1.0 - c_norm) * (1.0 - spec_band)) * 255.0, 0.0, 255.0)
+
+    r_lbl = radius * math.sin(theta_max)
+    label_quad = [
+        (cx - r_lbl, y_lbl_top),
+        (cx + r_lbl, y_lbl_top),
+        (cx + r_lbl, y_lbl_bot + arc_drop),
+        (cx - r_lbl, y_lbl_bot + arc_drop),
+    ]
+    return canvas, label_quad
+
+
+def _smooth_closed_polygon(pts: list[tuple[float, float]], steps: int = 8) -> list[tuple[float, float]]:
+    """使用封闭向心 Catmull-Rom 样条平滑轮廓折线，消除衣物与兜帽的 2D 多边形硬角。"""
+    n = len(pts)
+    if n < 3 or steps <= 1:
+        return pts
+    out: list[tuple[float, float]] = []
+    for i in range(n):
+        p0 = pts[(i - 1) % n]
+        p1 = pts[i]
+        p2 = pts[(i + 1) % n]
+        p3 = pts[(i + 2) % n]
+        for s in range(steps):
+            t = s / float(steps)
+            t2 = t * t
+            t3 = t2 * t
+            x = 0.5 * (
+                (2.0 * p1[0])
+                + (-p0[0] + p2[0]) * t
+                + (2.0 * p0[0] - 5.0 * p1[0] + 4.0 * p2[0] - p3[0]) * t2
+                + (-p0[0] + 3.0 * p1[0] - 3.0 * p2[0] + p3[0]) * t3
+            )
+            y = 0.5 * (
+                (2.0 * p1[1])
+                + (-p0[1] + p2[1]) * t
+                + (2.0 * p0[1] - 5.0 * p1[1] + 4.0 * p2[1] - p3[1]) * t2
+                + (-p0[1] + 3.0 * p1[1] - 3.0 * p2[1] + p3[1]) * t3
+            )
+            out.append((x, y))
+    return out
+
+
+def _render_apparel_hoodie(
+    artwork_rgb: Any,
+    theme: dict[str, Any],
+) -> tuple[Any, list[tuple[float, float]]]:
+    """场景 7：重磅纯棉连帽卫衣褶皱置换样机（光滑有机轮廓 + 腋下/垂坠物理褶皱高度场 + 显著 cv2.remap 畸变 + Multiply 织物融合）。"""
+    import cv2
+    import numpy as np
+
+    w, h = 1600, 1200
+    canvas = _studio_backdrop(w, h, theme["bg"], horizon_ratio=None, warm_shift=0.009, grain=2.1)
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+
+    cx = 800.0
+    # 构造自然垂坠重磅连帽卫衣控制点并经 Catmull-Rom 曲线平滑，彻底告别折线纸片感
+    hoodie_ctrl: list[tuple[float, float]] = [
+        (694.0, 214.0), (618.0, 240.0), (506.0, 292.0),
+        (426.0, 396.0), (344.0, 566.0), (276.0, 774.0), (256.0, 890.0),
+        (356.0, 916.0), (416.0, 764.0), (488.0, 594.0), (536.0, 518.0),
+        (524.0, 738.0), (516.0, 964.0), (528.0, 1044.0),
+        (660.0, 1056.0), (800.0, 1058.0), (940.0, 1056.0), (1072.0, 1044.0),
+        (1084.0, 964.0), (1076.0, 738.0), (1064.0, 518.0),
+        (1112.0, 594.0), (1184.0, 764.0), (1244.0, 916.0), (1344.0, 890.0),
+        (1324.0, 774.0), (1256.0, 566.0), (1174.0, 396.0), (1094.0, 292.0),
+        (982.0, 240.0), (906.0, 214.0),
+    ]
+    hoodie_pts = _smooth_closed_polygon(hoodie_ctrl, steps=6)
+
+    hood_outer_pts = _smooth_closed_polygon([
+        (686.0, 216.0), (664.0, 154.0), (718.0, 104.0), (800.0, 92.0),
+        (882.0, 104.0), (936.0, 154.0), (914.0, 216.0),
+        (868.0, 292.0), (800.0, 310.0), (732.0, 292.0),
+    ], steps=8)
+    hood_inner_pts = _smooth_closed_polygon([
+        (716.0, 206.0), (730.0, 152.0), (800.0, 136.0), (870.0, 152.0),
+        (884.0, 206.0), (850.0, 274.0), (800.0, 290.0), (750.0, 274.0),
+    ], steps=8)
+
+    # 双层平铺柔和落地投影
+    shadow_far = [(p[0] + 18.0, p[1] + 24.0) for p in hoodie_pts]
+    shadow_near = [(p[0] + 6.0, p[1] + 10.0) for p in hoodie_pts]
+    _draw_soft_shadow(canvas, shadow_far, opacity=0.22, blur_sigma=28.0)
+    _draw_soft_shadow(canvas, shadow_near, opacity=0.32, blur_sigma=10.0)
+
+    # 程序化生成物理垂坠褶皱高度场 H(x, y)：强化躯干大垂褶 + 左右腋下斜向拉力褶 + 袖管折痕
+    xn = (xx - 516.0) / 568.0
+    yn = (yy - 240.0) / 810.0
+    # 躯干主垂坠波浪（非对称频率更像真实布料垂落）
+    fold_drape = (
+        0.58 * np.sin(xn * math.pi * 3.8 + 0.72 * yn + 0.35)
+        + 0.36 * np.sin(xn * math.pi * 6.4 - 0.55 * yn + 1.15)
+    ) * (0.48 + 0.52 * np.clip(yn, 0.0, 1.0))
+    # 左/右腋下向胸中延伸的斜向自然拉力褶
+    ax_l = np.exp(-((xn - 0.14) ** 2 / 0.065 + (yn - 0.38) ** 2 / 0.075))
+    ax_r = np.exp(-((xn - 0.86) ** 2 / 0.065 + (yn - 0.38) ** 2 / 0.075))
+    fold_diag_l = np.sin((xn * 4.2 - yn * 3.4) * math.pi) * (0.35 + 0.85 * ax_l) * np.exp(-((xn - 0.25) / 0.36) ** 2)
+    fold_diag_r = np.sin(((1.0 - xn) * 4.2 - yn * 3.4) * math.pi) * (0.35 + 0.85 * ax_r) * np.exp(-((xn - 0.75) / 0.36) ** 2)
+    # 胸中柔和斜向大起伏（让印花清晰随褶皱弯曲）
+    chest_wave = 0.48 * np.sin((xn * 2.7 + yn * 1.45) * math.pi + 0.4) * np.exp(-((yn - 0.42) / 0.36) ** 2)
+    # 局域自然肘弯单折（仅集中于左右肘弯，消除全袖等距斑马正弦纹）+ 袖筒自然圆润压暗
+    elbow_l = np.exp(-(((xx - 372.0) / 86.0) ** 2 + ((yy - 635.0) / 56.0) ** 2))
+    elbow_r = np.exp(-(((xx - 1228.0) / 86.0) ** 2 + ((yy - 635.0) / 56.0) ** 2))
+    sleeve_fold = (
+        0.26 * np.sin((yy - 635.0) * 0.042 + 0.4) * elbow_l
+        + 0.26 * np.sin((yy - 640.0) * 0.039 - 0.3) * elbow_r
+    ).astype(np.float32)
+
+    height_field = (0.55 * fold_drape + 0.38 * fold_diag_l + 0.38 * fold_diag_r + chest_wave + sleeve_fold).astype(np.float32)
+    height_field = cv2.GaussianBlur(height_field, (0, 0), sigmaX=7.0, sigmaY=7.0)
+    # 归一化高度场使波峰波谷幅度稳定
+    hf_std = max(0.25, float(np.std(height_field[260:1020, 520:1080])))
+    height_field = (height_field / hf_std * 0.65).astype(np.float32)
+
+    dh_dy, dh_dx = np.gradient(height_field)
+
+    # 重磅纯棉经纬粗织纹理 + 强烈立体感棚拍侧光（亮脊 + 暗谷 + 躯干圆润体积压暗）
+    rng = np.random.default_rng(5220)
+    cotton_slub = rng.normal(0.0, 0.014, (h, w)).astype(np.float32)
+    weave = 1.0 + 0.020 * np.sin(xx * 1.85) + 0.018 * np.sin(yy * 1.95) + cotton_slub
+    torso_round = 0.13 * np.clip(((xn - 0.5) / 0.52) ** 2, 0.0, 1.4)
+    collar_ao = 0.15 * np.exp(-(((xx - cx) / 145.0) ** 2 + ((yy - 308.0) / 58.0) ** 2))
+    axilla_ao = 0.14 * (ax_l + ax_r)
+    fold_shading = np.clip(
+        0.96
+        - 4.6 * dh_dx
+        - 2.4 * dh_dy
+        + 0.075 * height_field
+        - torso_round
+        - collar_ao
+        - axilla_ao,
+        0.64,
+        1.11,
+    )
+    hoodie_light = np.clip(weave * fold_shading, 0.62, 1.12)[..., None]
+
+    # 重磅燕麦本白棉卫衣底色
+    cotton_base = (229.0, 224.0, 215.0)
+    _draw_aa_polygon(canvas, hoodie_pts, cotton_base, lighting=hoodie_light)
+
+    # 兜帽落胸柔影 + 立体双层兜帽外廓 + 深凹渐变内衬与后领贴边车线
+    _draw_soft_shadow(canvas, [(p[0] + 6.0, p[1] + 18.0) for p in hood_outer_pts], opacity=0.22, blur_sigma=16.0)
+    hood_fold = 0.94 + 0.09 * np.sin((xx - cx) * 0.042 + 0.4) - 0.12 * np.clip(((xx - cx) / 135.0) ** 2, 0.0, 1.2)
+    hood_light = np.clip(hood_fold * weave, 0.70, 1.09)[..., None]
+    _draw_aa_polygon(canvas, hood_outer_pts, (220.0, 214.0, 204.0), lighting=hood_light)
+
+    # 兜帽深凹内腔：顶暗底柔 + 左右侧壁环绕阴影，彻底告别平涂八边形
+    in_rx = (xx - cx) / 84.0
+    in_ry = (yy - 222.0) / 82.0
+    cavity_ao = np.clip(
+        0.54
+        + 0.28 * np.clip((yy - 140.0) / 150.0, 0.0, 1.0)
+        - 0.16 * np.clip(in_rx * in_rx, 0.0, 1.2)
+        + 0.05 * np.sin((xx - cx) * 0.08),
+        0.38,
+        0.84,
+    )
+    _draw_aa_polygon(canvas, hood_inner_pts, (172.0, 166.0, 157.0), lighting=(cavity_ao * weave)[..., None])
+    # 兜帽帽口内侧暗边与后领车线弧（单次 cv2.polylines 极速抗锯齿渲染）
+    hood_line_mask = np.zeros((h, w), dtype=np.float32)
+    cv2.polylines(
+        hood_line_mask,
+        [np.round(np.asarray(hood_inner_pts, dtype=np.float32)).astype(np.int32).reshape((-1, 1, 2))],
+        True,
+        0.45,
+        2,
+        cv2.LINE_AA,
+    )
+    collar_stitch = [
+        (cx - 56.0 + 112.0 * (k / 24.0), 258.0 + 14.0 * math.sin(math.pi * k / 24.0))
+        for k in range(25)
+    ]
+    for k in range(0, len(collar_stitch) - 1, 2):
+        p0 = (int(round(collar_stitch[k][0])), int(round(collar_stitch[k][1])))
+        p1 = (int(round(collar_stitch[k + 1][0])), int(round(collar_stitch[k + 1][1])))
+        cv2.line(hood_line_mask, p0, p1, 0.55, 1, cv2.LINE_AA)
+    hlm = np.clip(hood_line_mask, 0.0, 1.0)[..., None]
+    canvas[:] = canvas * (1.0 - hlm) + np.array([115.0, 109.0, 101.0], dtype=np.float32) * hlm
+
+    # 领口金属气眼与带投射阴影的自然微弯棉质抽绳
+    for side in (-1.0, 1.0):
+        ex = cx + side * 34.0
+        ey = 296.0
+        cv2.circle(canvas, (int(ex), int(ey)), 5, (132.0, 126.0, 118.0), -1, cv2.LINE_AA)
+        cv2.circle(canvas, (int(ex), int(ey)), 2, (82.0, 76.0, 70.0), -1, cv2.LINE_AA)
+        cord_pts: list[tuple[int, int]] = []
+        cord_sh_pts: list[tuple[int, int]] = []
+        for idx in range(29):
+            t = idx / 28.0
+            px = ex + side * (8.5 * math.sin(t * math.pi * 1.15) + 5.5 * t)
+            py = ey + 124.0 * t
+            cord_pts.append((int(round(px)), int(round(py))))
+            cord_sh_pts.append((int(round(px + 5.0)), int(round(py + 6.0))))
+        # 先画抽绳在胸前的柔和阴影层
+        sh_layer = np.zeros((h, w), dtype=np.float32)
+        cv2.polylines(sh_layer, [np.array(cord_sh_pts, dtype=np.int32).reshape((-1, 1, 2))], False, 1.0, 7, cv2.LINE_AA)
+        sh_layer = cv2.GaussianBlur(sh_layer, (0, 0), sigmaX=4.0, sigmaY=4.0) * 0.24
+        canvas[:] = canvas * (1.0 - sh_layer[..., None])
+
+        arr_c = np.array(cord_pts, dtype=np.int32).reshape((-1, 1, 2))
+        cv2.polylines(canvas, [arr_c], False, (172.0, 166.0, 156.0), 6, cv2.LINE_AA)
+        cv2.polylines(canvas, [arr_c], False, (238.0, 234.0, 226.0), 3, cv2.LINE_AA)
+        ax, ay = cord_pts[-1]
+        cv2.line(canvas, (ax, ay), (ax + int(side * 1), ay + 15), (138.0, 132.0, 124.0), 5, cv2.LINE_AA)
+        cv2.line(canvas, (ax - 1, ay + 1), (ax, ay + 14), (206.0, 200.0, 192.0), 1, cv2.LINE_AA)
+
+    # 罗纹下摆与左右罗纹袖口立体竖棱纹理
+    rib_pattern = (0.94 + 0.065 * np.sin(xx * 1.05))[..., None]
+    hem_pts = [(520.0, 976.0), (1080.0, 976.0), (1072.0, 1044.0), (800.0, 1058.0), (528.0, 1044.0)]
+    _draw_aa_polygon(canvas, hem_pts, (220.0, 215.0, 206.0), lighting=hoodie_light * rib_pattern)
+    _blend_aa_line(canvas, (522.0, 976.0), (1078.0, 976.0), (148.0, 142.0, 132.0), thickness=2, alpha=0.65)
+    _blend_aa_line(canvas, (522.0, 980.0), (1078.0, 980.0), (244.0, 240.0, 232.0), thickness=1, alpha=0.45)
+
+    for cuff_pts in (
+        [(266.0, 838.0), (376.0, 864.0), (356.0, 916.0), (256.0, 890.0)],
+        [(1224.0, 864.0), (1334.0, 838.0), (1344.0, 890.0), (1244.0, 916.0)],
+    ):
+        _draw_aa_polygon(canvas, cuff_pts, (220.0, 215.0, 206.0), lighting=hoodie_light * rib_pattern)
+        _blend_aa_line(canvas, cuff_pts[0], cuff_pts[1], (148.0, 142.0, 132.0), thickness=2, alpha=0.60)
+
+    # 立体袋鼠兜：柔和外投射影 + 微凸鼓胀光照 + 袋口斜切暗谷 + 双针车线
+    pocket_ctrl = [
+        (648.0, 772.0), (800.0, 768.0), (952.0, 772.0),
+        (1008.0, 886.0), (992.0, 974.0), (800.0, 978.0), (608.0, 974.0), (592.0, 886.0),
+    ]
+    pocket_pts = _smooth_closed_polygon(pocket_ctrl, steps=5)
+    _draw_soft_shadow(canvas, [(p[0] + 3.0, p[1] + 7.0) for p in pocket_pts], opacity=0.20, blur_sigma=9.0)
+    pocket_puff = np.clip(1.03 - 0.08 * (((xx - cx) / 210.0) ** 2 + ((yy - 875.0) / 120.0) ** 2), 0.90, 1.05)[..., None]
+    _draw_aa_polygon(canvas, pocket_pts, (225.0, 220.0, 211.0), lighting=hoodie_light * pocket_puff)
+    # 两侧斜切袋口柔化暗谷阴影（带高斯柔边立体折入感）
+    slit_mask = np.zeros((h, w), dtype=np.float32)
+    cv2.line(slit_mask, (648, 774), (594, 886), 1.0, 9, cv2.LINE_AA)
+    cv2.line(slit_mask, (952, 774), (1006, 886), 1.0, 9, cv2.LINE_AA)
+    slit_sh = cv2.GaussianBlur(slit_mask, (0, 0), sigmaX=4.5, sigmaY=4.5) * 0.28
+    canvas[:] = canvas * (1.0 - slit_sh[..., None])
+    _blend_aa_line(canvas, (648.0, 774.0), (594.0, 886.0), (112.0, 106.0, 98.0), thickness=3, alpha=0.62)
+    _blend_aa_line(canvas, (952.0, 774.0), (1006.0, 886.0), (112.0, 106.0, 98.0), thickness=3, alpha=0.62)
+    # 袋鼠兜双针暗车缝虚线（单次掩码合成，毫秒级极速）
+    pkt_line_mask = np.zeros((h, w), dtype=np.float32)
+    for idx in range(0, len(pocket_pts), 2):
+        p0 = (int(round(pocket_pts[idx][0])), int(round(pocket_pts[idx][1])))
+        p1 = (int(round(pocket_pts[(idx + 1) % len(pocket_pts)][0])), int(round(pocket_pts[(idx + 1) % len(pocket_pts)][1])))
+        cv2.line(pkt_line_mask, p0, p1, 0.65, 1, cv2.LINE_AA)
+    plm = np.clip(pkt_line_mask, 0.0, 1.0)[..., None]
+    canvas[:] = canvas * (1.0 - plm) + np.array([148.0, 142.0, 132.0], dtype=np.float32) * plm
+
+    # ── 胸前印花区显著物理褶皱置换（cv2.remap）+ Multiply 正片叠底 + 亮脊漫反射高光 ──
+    chest_quad = [(614.0, 398.0), (986.0, 398.0), (986.0, 738.0), (614.0, 738.0)]
+    target_aspect = _quad_aspect(chest_quad)
+    cropped = _cover_crop(artwork_rgb, target_aspect)
+    ah, aw = cropped.shape[:2]
+
+    src_pts = np.array([[0.0, 0.0], [aw - 1.0, 0.0], [aw - 1.0, ah - 1.0], [0.0, ah - 1.0]], dtype=np.float32)
+    dst_pts = np.array(chest_quad, dtype=np.float32)
+    hmat = cv2.getPerspectiveTransform(src_pts, dst_pts)
+
+    warped_art = cv2.warpPerspective(
+        cropped,
+        hmat,
+        (w, h),
+        flags=cv2.INTER_LANCZOS4,
+        borderMode=cv2.BORDER_REPLICATE,
+    ).astype(np.float32)
+
+    mask_hi = np.zeros((h * 2, w * 2), dtype=np.uint8)
+    cv2.fillPoly(mask_hi, [np.round(dst_pts * 2.0).astype(np.int32)], 255)
+    art_mask = cv2.resize(mask_hi, (w, h), interpolation=cv2.INTER_AREA).astype(np.float32) / 255.0
+    art_mask = cv2.GaussianBlur(art_mask, (0, 0), sigmaX=2.2, sigmaY=2.2)
+
+    # 利用高度场梯度 + 垂坠低频位移场对胸前印花施加清晰可见的布褶起伏畸变（±14px）
+    disp_x = np.clip(dh_dx * 420.0 + height_field * 7.5, -15.0, 15.0).astype(np.float32)
+    disp_y = np.clip(dh_dy * 420.0 + height_field * 6.0, -14.0, 14.0).astype(np.float32)
+    map_x = np.clip(xx + disp_x, 0.0, float(w - 1))
+    map_y = np.clip(yy + disp_y, 0.0, float(h - 1))
+
+    warped_art = cv2.remap(warped_art, map_x, map_y, interpolation=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+    art_mask = cv2.remap(art_mask, map_x, map_y, interpolation=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0.0)
+
+    # Multiply 正片叠底：透出底层棉布经纬肌理与深沉褶皱暗谷，彻底告别白块贴纸感
+    white_ref = max(float(np.percentile(cropped, 97)), 240.0)
+    ink_transmittance = np.clip(warped_art / white_ref, 0.0, 1.0)
+    multiplied = canvas * (0.09 + 0.91 * ink_transmittance)
+
+    # 在褶皱亮脊叠加柔和织物漫反射高光，增强立体起伏
+    ridge = np.clip(height_field, 0.0, 1.2)[..., None] * 0.085
+    m_norm = np.clip(multiplied / 255.0, 0.0, 1.0)
+    printed_hoodie = (1.0 - (1.0 - m_norm) * (1.0 - ridge)) * 255.0
+
+    m3 = np.clip(art_mask, 0.0, 1.0)[..., None]
+    canvas[:] = np.clip(canvas * (1.0 - m3) + printed_hoodie * m3, 0.0, 255.0)
+    return canvas, chest_quad
+
+
 def render_mockup(
     artwork_path: Path | str,
     scene: str,
@@ -1549,12 +2012,13 @@ def render_mockup(
     custom_quad: list[tuple[float, float]] | None = None,
     scene_bg: Path | str | None = None,
 ) -> dict[str, Any]:
-    """将平面画稿经透视映射与棚拍光照渲染到 5 套内置 3D 样机或自定义底图并导出高清 PNG。"""
+    """将平面画稿经透视/曲面/褶皱置换映射与棚拍光照渲染到 7 套内置 3D 样机或自定义底图并导出高清 PNG。"""
     import numpy as np
     from PIL import Image
 
     artwork_rgb = _load_rgb_image(artwork_path)
     theme = _resolve_studio_palette(palette_name)
+    mapping_type = "planar"
 
     if custom_quad is not None and scene_bg is not None:
         if len(custom_quad) != 4:
@@ -1583,8 +2047,15 @@ def render_mockup(
         elif scene_key == "packaging-box":
             side_rgb = _load_rgb_image(side_artwork_path) if side_artwork_path is not None else None
             out_f32, quad = _render_packaging_box(artwork_rgb, theme, side_artwork_rgb=side_rgb, title=title)
-        else:
+        elif scene_key == "tote-studio":
             out_f32, quad = _render_tote_studio(artwork_rgb, theme)
+            mapping_type = "displacement"
+        elif scene_key == "bottle-cylinder":
+            out_f32, quad = _render_bottle_cylinder(artwork_rgb, theme)
+            mapping_type = "cylindrical"
+        else:
+            out_f32, quad = _render_apparel_hoodie(artwork_rgb, theme)
+            mapping_type = "displacement"
 
     out_u8 = np.clip(np.round(out_f32), 0, 255).astype(np.uint8)
     target = Path(out_png)
@@ -1599,6 +2070,7 @@ def render_mockup(
         "size": [int(w), int(h)],
         "quad": [[round(float(x), 2), round(float(y), 2)] for x, y in quad],
         "palette": palette_name,
+        "mapping_type": mapping_type,
     }
 
 

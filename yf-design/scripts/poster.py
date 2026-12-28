@@ -4,6 +4,7 @@ import argparse
 import base64
 import hashlib
 import json
+import math
 import re
 import sys
 from contextlib import contextmanager, nullcontext
@@ -1274,6 +1275,991 @@ def render_cmyk_separation_proof(
     }
 
 
+def _parse_hex_rgb01(raw_hex: str) -> tuple[float, float, float]:
+    """解析 #RRGGBB 为 [0, 1] 浮点 RGB 元组。"""
+    token = str(raw_hex or "").strip()
+    if not re.fullmatch(r"#[0-9a-fA-F]{6}", token):
+        raise ValueError(f"专色必须为 #RRGGBB 格式，收到：{raw_hex!r}")
+    return (
+        int(token[1:3], 16) / 255.0,
+        int(token[3:5], 16) / 255.0,
+        int(token[5:7], 16) / 255.0,
+    )
+
+
+def _halftone_dot_layer(
+    channel: Any,
+    angle_deg: float,
+    pitch: float,
+    *,
+    shift_x: float = 0.0,
+    shift_y: float = 0.0,
+    grain_jitter: Any | None = None,
+) -> Any:
+    """纯 NumPy 矢量化旋转坐标抗锯齿圆点挂网函数，返回 [0, 1] 油墨覆盖率。"""
+    import numpy as np
+
+    h, w = channel.shape
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    xs = xx - float(shift_x)
+    ys = yy - float(shift_y)
+
+    rad = math.radians(float(angle_deg))
+    c_a = math.cos(rad)
+    s_a = math.sin(rad)
+    u = xs * c_a + ys * s_a
+    v = -xs * s_a + ys * c_a
+
+    inv_p = 1.0 / max(2.5, float(pitch))
+    du = u * inv_p - np.floor(u * inv_p + 0.5)
+    dv = v * inv_p - np.floor(v * inv_p + 0.5)
+    dist = np.sqrt(du * du + dv * dv)
+
+    # 错位采样对应原通道浓度（模拟印版物理偏移）
+    if abs(shift_x) > 1e-3 or abs(shift_y) > 1e-3:
+        sx = np.clip(np.rint(xs).astype(np.int32), 0, w - 1)
+        sy = np.clip(np.rint(ys).astype(np.int32), 0, h - 1)
+        tone = channel[sy, sx]
+    else:
+        tone = channel
+
+    if grain_jitter is not None:
+        tone = np.clip(tone + grain_jitter, 0.0, 1.0)
+
+    r_dot = np.sqrt(np.clip(tone, 0.0, 1.0)) * 0.58
+    aa = max(0.06, 1.15 * inv_p)
+    return np.clip((r_dot - dist) / aa + 0.5, 0.0, 1.0)
+
+
+def render_halftone_effect(
+    image_or_path: Path | str | bytes | Any,
+    out_png: Path | str,
+    *,
+    mode: str = "cmyk-rosette",
+    lpi: float = 10.0,
+    ink_colors: list[str] | tuple[str, ...] | None = None,
+    misregister_px: float = 2.5,
+    paper_grain: float = 0.06,
+    zoom_inset: bool = False,
+) -> dict[str, Any]:
+    """CMYK 经典防龟纹玫瑰斑挂网半调 & Risograph 2–3 专色孔版错位套印数字模拟引擎。"""
+    import numpy as np
+    from PIL import Image, ImageDraw, ImageFont
+
+    mode_key = str(mode or "").strip().lower()
+    if mode_key not in ("cmyk-rosette", "risograph"):
+        raise ValueError(f"未知 halftone 模式 {mode!r}，可选：cmyk-rosette, risograph")
+    lpi_val = float(lpi)
+    if lpi_val <= 0.0:
+        raise ValueError("lpi 须为正数。")
+    mis_px = float(misregister_px)
+    grain_val = max(0.0, min(0.35, float(paper_grain)))
+
+    art = _load_rgb_image(image_or_path)
+    rgb_f32 = np.asarray(art, dtype=np.float32) / 255.0
+    h, w = rgb_f32.shape[:2]
+    pitch = max(3.5, 96.0 / lpi_val)
+    rng = np.random.default_rng(5221)
+
+    if mode_key == "cmyk-rosette":
+        angles: dict[str, float] = {"C": 15.0, "M": 75.0, "Y": 0.0, "K": 45.0}
+        c, m, y, k, _ = _compute_gcr_cmyk(rgb_f32, gcr_strength=0.75)
+
+        dc = _halftone_dot_layer(c, angles["C"], pitch)
+        dm = _halftone_dot_layer(m, angles["M"], pitch)
+        dy = _halftone_dot_layer(y, angles["Y"], pitch)
+        dk = _halftone_dot_layer(k, angles["K"], pitch)
+
+        # 印前黑字实墨保护（Solid-K Overprint）：防止细笔画深黑文字被粗白隙切碎
+        lum = 0.2126 * rgb_f32[..., 0] + 0.7152 * rgb_f32[..., 1] + 0.0722 * rgb_f32[..., 2]
+        chroma = rgb_f32.max(axis=2) - rgb_f32.min(axis=2)
+        solid_k = np.clip((0.28 - lum) / 0.14, 0.0, 1.0) * np.clip((0.22 - chroma) / 0.12, 0.0, 1.0)
+        dk = np.maximum(dk, solid_k)
+
+        # 胶印减色叠印在微暖胶版纸面
+        paper = np.array([0.976, 0.969, 0.953], dtype=np.float32).reshape(1, 1, 3)
+        c_ink = np.array([0.06, 0.68, 0.88], dtype=np.float32).reshape(1, 1, 3)
+        m_ink = np.array([0.88, 0.10, 0.52], dtype=np.float32).reshape(1, 1, 3)
+        y_ink = np.array([0.98, 0.88, 0.06], dtype=np.float32).reshape(1, 1, 3)
+        k_ink = np.array([0.10, 0.10, 0.11], dtype=np.float32).reshape(1, 1, 3)
+
+        out = paper * (1.0 - dc[..., None] * (1.0 - c_ink))
+        out *= 1.0 - dm[..., None] * (1.0 - m_ink)
+        out *= 1.0 - dy[..., None] * (1.0 - y_ink)
+        out *= 1.0 - dk[..., None] * (1.0 - k_ink)
+
+        if grain_val > 0.0:
+            noise = rng.normal(0.0, grain_val * 0.22, size=(h, w, 1)).astype(np.float32)
+            out = np.clip(out + noise, 0.0, 1.0)
+
+        ink_colors_used = ["#0FADD9", "#E01A85", "#FAE00F", "#1A1A1C"]
+        effective_misregister = 0.0
+    else:
+        raw_inks = list(ink_colors) if ink_colors is not None else ["#1B4D5C", "#D64933"]
+        cleaned_inks = [str(c).strip().upper() for c in raw_inks if str(c).strip()]
+        if len(cleaned_inks) not in (2, 3):
+            raise ValueError(f"risograph 模式需提供 2 或 3 个 #RRGGBB 专色，收到 {len(cleaned_inks)} 个。")
+        ink_rgbs = np.array([_parse_hex_rgb01(hx) for hx in cleaned_inks], dtype=np.float32)
+        n_inks = len(cleaned_inks)
+        riso_angles_seq = (15.0, 75.0, 45.0)[:n_inks]
+        angles = {f"ink_{idx + 1}": ang for idx, ang in enumerate(riso_angles_seq)}
+
+        # 在减色吸收空间 (1 - RGB) 通过最小二乘非负投影分解专色浓度通道
+        abs_img = np.clip(1.0 - rgb_f32, 0.0, 1.0).reshape(-1, 3)
+        abs_inks = np.clip(1.0 - ink_rgbs, 0.05, 1.0)  # (n_inks, 3)
+        gram = abs_inks @ abs_inks.T + np.eye(n_inks, dtype=np.float32) * 1e-3
+        weights = np.linalg.solve(gram, abs_inks @ abs_img.T).T  # (H*W, n_inks)
+        weights = np.clip(weights, 0.0, 1.0).reshape(h, w, n_inks)
+
+        # 暖米艺术纸底 + 柔和纸张纤维肌理
+        paper = np.array([0.966, 0.948, 0.914], dtype=np.float32).reshape(1, 1, 3)
+        fiber_h = rng.normal(0.0, grain_val * 0.25, size=(h, 1, 1)).astype(np.float32)
+        fiber_v = rng.normal(0.0, grain_val * 0.20, size=(1, w, 1)).astype(np.float32)
+        micro_g = rng.normal(0.0, grain_val * 0.32, size=(h, w, 1)).astype(np.float32)
+        out = np.clip(paper + fiber_h + fiber_v + micro_g, 0.0, 1.0)
+
+        # 孔版粗颗粒网点 + 真实机械错位偏移套印
+        riso_pitch = max(4.2, pitch * 1.12)
+        shifts = (
+            (-0.35 * mis_px, -0.25 * mis_px),
+            (0.70 * mis_px, 0.55 * mis_px),
+            (-0.20 * mis_px, 0.85 * mis_px),
+        )
+        for idx in range(n_inks):
+            stencil_jitter = rng.normal(0.0, 0.035 + grain_val * 0.25, size=(h, w)).astype(np.float32)
+            sx, sy = shifts[idx]
+            dot_cov = _halftone_dot_layer(
+                weights[..., idx],
+                riso_angles_seq[idx],
+                riso_pitch,
+                shift_x=sx,
+                shift_y=sy,
+                grain_jitter=stencil_jitter,
+            )
+            ink_col = ink_rgbs[idx].reshape(1, 1, 3)
+            # 孔版油墨带轻微半透明叠印特性（0.92 遮盖力）
+            out = out * (1.0 - (dot_cov[..., None] * 0.92) * (1.0 - ink_col))
+
+        ink_colors_used = cleaned_inks
+        effective_misregister = mis_px
+
+    out_u8 = np.clip(np.rint(out * 255.0), 0, 255).astype(np.uint8)
+    canvas = Image.fromarray(out_u8, mode="RGB")
+
+    # 可选右下角 400% 局部玫瑰斑/孔版网点高清重算放大镜插图（零马赛克锯齿，原生平滑圆点！）
+    if zoom_inset and w >= 120 and h >= 120:
+        crop_s = max(24, min(72, min(w, h) // 7))
+        cx0 = max(0, (w - crop_s) // 2)
+        cy0 = max(0, (h - crop_s) // 2)
+        inset_s = min(crop_s * 4, max(80, min(w, h) // 2 - 20))
+
+        pad = max(12, min(28, min(w, h) // 36))
+        label_h = 26
+        ix1 = w - pad
+        iy1 = h - pad
+        ix0 = max(pad, ix1 - inset_s)
+        iy0 = max(pad + label_h, iy1 - inset_s)
+        actual_w = ix1 - ix0
+        actual_h = iy1 - iy0
+
+        # 从连续调原图 LANCZOS 放大 4× 后以 4× 网点周期解析重算光滑圆点，彻底消除低分最近邻马赛克
+        zoom_scale = actual_w / max(1.0, float(crop_s))
+        src_patch = art.crop((cx0, cy0, cx0 + crop_s, cy0 + crop_s)).resize(
+            (actual_w, actual_h), Image.Resampling.LANCZOS
+        )
+        z_rgb = np.asarray(src_patch, dtype=np.float32) / 255.0
+        if mode_key == "cmyk-rosette":
+            zc, zm, zy, zk, _ = _compute_gcr_cmyk(z_rgb, gcr_strength=0.75)
+            z_pitch = pitch * zoom_scale
+            zdc = _halftone_dot_layer(zc, angles["C"], z_pitch)
+            zdm = _halftone_dot_layer(zm, angles["M"], z_pitch)
+            zdy = _halftone_dot_layer(zy, angles["Y"], z_pitch)
+            zdk = _halftone_dot_layer(zk, angles["K"], z_pitch)
+            z_out = paper * (1.0 - zdc[..., None] * (1.0 - c_ink))
+            z_out *= 1.0 - zdm[..., None] * (1.0 - m_ink)
+            z_out *= 1.0 - zdy[..., None] * (1.0 - y_ink)
+            z_out *= 1.0 - zdk[..., None] * (1.0 - k_ink)
+            zoomed = Image.fromarray(np.clip(np.rint(z_out * 255.0), 0, 255).astype(np.uint8), mode="RGB")
+        else:
+            patch = canvas.crop((cx0, cy0, cx0 + crop_s, cy0 + crop_s))
+            zoomed = patch.resize((actual_w, actual_h), Image.Resampling.BICUBIC)
+
+        draw = ImageDraw.Draw(canvas)
+        # 在采样区绘制细框标记放大镜来源位置
+        draw.rectangle((cx0, cy0, cx0 + crop_s, cy0 + crop_s), outline=(244, 240, 232), width=2)
+        draw.rectangle((cx0 - 1, cy0 - 1, cx0 + crop_s + 1, cy0 + crop_s + 1), outline=(26, 28, 30), width=1)
+        # 细框外投影 + 深炭外框 + 顶部标签条
+        draw.rectangle((ix0 - 4, iy0 - label_h - 4, ix1 + 4, iy1 + 4), fill=(26, 28, 30))
+        canvas.paste(zoomed, (ix0, iy0))
+        draw.rectangle((ix0, iy0 - label_h, ix1, iy0), fill=(26, 28, 30))
+        draw.rectangle((ix0 - 1, iy0 - 1, ix1, iy1), outline=(238, 234, 224), width=1)
+
+        tag_text = "400% ROSETTE ZOOM" if mode_key == "cmyk-rosette" else "400% RISO ZOOM"
+        font_p = find_system_font(cjk=False)
+        try:
+            f_lbl = ImageFont.truetype(str(font_p), 13) if font_p else ImageFont.load_default()
+        except OSError:
+            f_lbl = ImageFont.load_default()
+        draw.text((ix0 + 8, iy0 - label_h + 6), tag_text, fill=(244, 240, 232), font=f_lbl)
+
+    out_path = Path(out_png)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    buf = BytesIO()
+    canvas.save(buf, format="PNG")
+    write_artifact(out_path, buf.getvalue())
+
+    return {
+        "ok": True,
+        "mode": mode_key,
+        "output_png": str(out_path.resolve()),
+        "size": [int(w), int(h)],
+        "angles": angles,
+        "lpi": lpi_val,
+        "ink_colors": ink_colors_used,
+        "misregister_px": round(effective_misregister, 2),
+        "zoom_inset": bool(zoom_inset),
+        "note": "本输出为数字半调/孔版模拟校样，正式上机印刷与挂网角度须以印厂 RIP 挂网分色及实机打样为准。",
+    }
+
+
+def _build_preflight_html_report(result: dict[str, Any], page_thumbs: list[dict[str, Any]]) -> str:
+    """生成高审美反 AI 味离线 HTML 印前体检单（OKLCH 暖纸色板、零 Tailwind、零 Emoji、ui_audit 0 Error）。"""
+    summary = result["summary"]
+    status = summary["status"]
+    status_badge_cls = {
+        "PASS": "badge-pass",
+        "WARN": "badge-warn",
+        "FAIL": "badge-fail",
+    }.get(status, "badge-warn")
+
+    cards_html_parts: list[str] = []
+    for card in summary["cards"]:
+        c_cls = {
+            "PASS": "card-pass",
+            "WARN": "card-warn",
+            "FAIL": "card-fail",
+            "INFO": "card-info",
+        }.get(card["status"], "card-info")
+        cards_html_parts.append(
+            f"""<article class="kpi-card {c_cls}">
+  <div class="kpi-top">
+    <span class="kpi-title">{escape(str(card["title"]))}</span>
+    <span class="kpi-pill">{escape(str(card["status"]))}</span>
+  </div>
+  <div class="kpi-metric">{escape(str(card["metric"]))}</div>
+  <p class="kpi-detail">{escape(str(card["detail"]))}</p>
+</article>"""
+        )
+
+    thumbs_html_parts: list[str] = []
+    for th in page_thumbs:
+        p_st = str(th.get("status") or "PASS").upper()
+        p_cls = "badge-pass" if p_st == "PASS" else ("badge-fail" if p_st == "FAIL" else "badge-warn")
+        bleed_txt = f" · 出血 {th['bleed_mm']}" if th.get("bleed_mm") else ""
+        thumbs_html_parts.append(
+            f"""<figure class="page-thumb">
+  <img src="data:image/png;base64,{th["b64"]}" alt="第 {th["page"]} 页印前缩略预览">
+  <figcaption><span>第 {th["page"]} 页 · {escape(str(th["dim_mm"]))}{escape(bleed_txt)}</span> <span class="sev-tag {p_cls}">{escape(p_st)}</span></figcaption>
+</figure>"""
+        )
+
+    issues = result["issues"]
+    if issues:
+        rows: list[str] = []
+        for iss in issues:
+            sev = str(iss["severity"]).upper()
+            sev_cls = "sev-error" if sev == "ERROR" else "sev-warn"
+            rows.append(
+                f"""<tr>
+  <td><span class="sev-tag {sev_cls}">{escape(sev)}</span></td>
+  <td>{escape(str(iss["category"]))}</td>
+  <td>P{int(iss["page"])}</td>
+  <td>{escape(str(iss["message"]))}</td>
+  <td>{escape(str(iss["fix"]))}</td>
+</tr>"""
+            )
+        issues_section = f"""<table class="issues-table">
+  <thead>
+    <tr>
+      <th>级别</th>
+      <th>检查项</th>
+      <th>页码</th>
+      <th>诊断说明</th>
+      <th>修复建议</th>
+    </tr>
+  </thead>
+  <tbody>
+    {"".join(rows)}
+  </tbody>
+</table>"""
+    else:
+        issues_section = '<p class="clean-note">未检出阻断性错误或预警项，当前 PDF 满足基础印前几何、分辨率、字体与总墨量核查要求。</p>'
+
+    pdf_name = Path(result["pdf_path"]).name
+    return f"""<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>商业印刷 PDF 印前体检单 · {escape(pdf_name)}</title>
+<style>
+  :root {{
+    --paper: #FAF7F2;
+    --surface: #F2ECE2;
+    --card: #FFFDF9;
+    --ink: #1D211E;
+    --ink-muted: #4E554F;
+    --rule: #DDD4C6;
+    --pass-fg: #185145;
+    --pass-bg: #E4F2EE;
+    --warn-fg: #7D490E;
+    --warn-bg: #FBF0DC;
+    --fail-fg: #8E1B2B;
+    --fail-bg: #FCE8EB;
+    --info-fg: #26485A;
+    --info-bg: #E6F0F5;
+  }}
+  * {{ box-sizing: border-box; }}
+  body {{
+    margin: 0;
+    padding: 36px 24px 56px;
+    background: var(--paper);
+    color: var(--ink);
+    font-family: "Noto Sans SC", "Source Han Sans SC", "Microsoft YaHei", "PingFang SC", sans-serif;
+    font-size: 16px;
+    line-height: 1.55;
+  }}
+  .wrap {{
+    max-width: 1120px;
+    margin: 0 auto;
+  }}
+  .masthead {{
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: flex-end;
+    gap: 16px;
+    padding-bottom: 20px;
+    border-bottom: 2px solid var(--ink);
+    margin-bottom: 28px;
+  }}
+  .eyebrow {{
+    font-size: 13px;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--ink-muted);
+    margin: 0 0 6px;
+  }}
+  h1 {{
+    margin: 0;
+    font-family: "Noto Serif SC", "Source Han Serif SC", Georgia, serif;
+    font-size: 28px;
+    line-height: 1.25;
+    font-weight: 700;
+  }}
+  .meta-line {{
+    margin: 8px 0 0;
+    color: var(--ink-muted);
+    font-size: 15px;
+  }}
+  .status-badge {{
+    display: inline-flex;
+    align-items: center;
+    padding: 8px 18px;
+    border-radius: 6px;
+    font-weight: 700;
+    font-size: 16px;
+    letter-spacing: 0.06em;
+  }}
+  .badge-pass {{ background: #E4F2EE; color: #185145; }}
+  .badge-warn {{ background: #FBF0DC; color: #7D490E; }}
+  .badge-fail {{ background: #FCE8EB; color: #8E1B2B; }}
+  .kpi-grid {{
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+    gap: 16px;
+    margin-bottom: 32px;
+  }}
+  .kpi-card {{
+    background: var(--card);
+    border: 1px solid var(--rule);
+    border-left: 4px solid var(--rule);
+    border-radius: 8px;
+    padding: 18px 20px;
+  }}
+  .card-pass {{ border-left-color: #1F5E51; }}
+  .card-warn {{ border-left-color: #A86418; }}
+  .card-fail {{ border-left-color: #B3263A; }}
+  .card-info {{ border-left-color: #2B5970; }}
+  .kpi-top {{
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 8px;
+  }}
+  .kpi-title {{
+    font-weight: 700;
+    font-size: 15px;
+    color: var(--ink);
+  }}
+  .kpi-pill {{
+    font-size: 12px;
+    font-weight: 700;
+    padding: 3px 9px;
+    border-radius: 4px;
+    background: var(--surface);
+    color: var(--ink);
+  }}
+  .kpi-metric {{
+    font-size: 22px;
+    font-weight: 700;
+    margin-bottom: 6px;
+    font-variant-numeric: tabular-nums;
+  }}
+  .kpi-detail {{
+    margin: 0;
+    font-size: 14px;
+    color: var(--ink-muted);
+  }}
+  h2 {{
+    font-family: "Noto Serif SC", "Source Han Serif SC", Georgia, serif;
+    font-size: 20px;
+    margin: 30px 0 14px;
+    padding-bottom: 8px;
+    border-bottom: 1px solid var(--rule);
+  }}
+  .thumb-grid {{
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+    gap: 16px;
+    margin-bottom: 28px;
+  }}
+  .page-thumb {{
+    margin: 0;
+    background: var(--card);
+    border: 1px solid var(--rule);
+    border-radius: 8px;
+    padding: 10px;
+    text-align: center;
+  }}
+  .page-thumb img {{
+    max-width: 100%;
+    height: auto;
+    border: 1px solid var(--rule);
+    display: block;
+    margin: 0 auto 8px;
+  }}
+  .page-thumb figcaption {{
+    font-size: 13px;
+    color: var(--ink-muted);
+  }}
+  .issues-table {{
+    width: 100%;
+    border-collapse: collapse;
+    background: var(--card);
+    border: 1px solid var(--rule);
+    border-radius: 8px;
+    overflow: hidden;
+    font-size: 15px;
+  }}
+  .issues-table th, .issues-table td {{
+    text-align: left;
+    padding: 12px 14px;
+    border-bottom: 1px solid var(--rule);
+    vertical-align: top;
+  }}
+  .issues-table th {{
+    background: var(--surface);
+    font-weight: 700;
+    color: var(--ink);
+    white-space: nowrap;
+  }}
+  .sev-tag {{
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 4px;
+    font-size: 12px;
+    font-weight: 700;
+  }}
+  .sev-error {{ background: #FCE8EB; color: #8E1B2B; }}
+  .sev-warn {{ background: #FBF0DC; color: #7D490E; }}
+  .clean-note {{
+    background: #E4F2EE;
+    color: #185145;
+    padding: 16px 20px;
+    border-radius: 8px;
+    font-weight: 600;
+  }}
+  .disclaimer {{
+    margin-top: 34px;
+    padding: 14px 18px;
+    background: var(--surface);
+    border-radius: 6px;
+    font-size: 14px;
+    color: var(--ink-muted);
+  }}
+  a:focus-visible, button:focus-visible {{
+    outline: 2px solid #1F5E51;
+    outline-offset: 2px;
+  }}
+</style>
+</head>
+<body>
+<main class="wrap">
+  <header class="masthead">
+    <div>
+      <p class="eyebrow">PREPRESS INDUSTRIAL PREFLIGHT REPORT</p>
+      <h1>商业印刷 PDF 印前体检单</h1>
+      <p class="meta-line">文件：{escape(pdf_name)} · 共 {int(result["page_count"])} 页 · 最低分辨率门槛 {result["thresholds"]["min_dpi"]:.0f} DPI · 期望出血 {result["thresholds"]["expected_bleed_mm"]:.1f} mm · TAC 限值 {result["thresholds"]["max_tac_pct"]:.0f}%</p>
+    </div>
+    <div class="status-badge {status_badge_cls}">结论：{escape(status)}</div>
+  </header>
+
+  <section aria-label="六项工业印前核查卡片">
+    <div class="kpi-grid">
+      {"".join(cards_html_parts)}
+    </div>
+  </section>
+
+  <section aria-label="问题与修复清单">
+    <h2>问题清单与修复建议（Error {int(summary["error_count"])} · Warn {int(summary["warn_count"])}）</h2>
+    {issues_section}
+  </section>
+
+  <section aria-label="逐页缩略预览">
+    <h2>逐页版面缩略预览</h2>
+    <div class="thumb-grid">
+      {"".join(thumbs_html_parts)}
+    </div>
+  </section>
+
+  <footer class="disclaimer">
+    {escape(str(summary["note"]))}
+  </footer>
+</main>
+</body>
+</html>
+"""
+
+
+def preflight_print_pdf(
+    pdf_path: Path | str,
+    *,
+    out_html: Path | str | None = None,
+    out_json: Path | str | None = None,
+    min_dpi: float = 300.0,
+    expected_bleed_mm: float = 3.0,
+    max_tac_pct: float = 300.0,
+    check_tac: bool = True,
+) -> dict[str, Any]:
+    """商业印刷 PDF 6 项工业 Preflight 体检引擎（几何出血、图像有效 DPI、字体嵌入、色彩透明、TAC 总墨量与汇总结论）。"""
+    from PIL import Image
+
+    src_path = Path(pdf_path)
+    if not src_path.is_file():
+        raise FileNotFoundError(f"未找到待体检 PDF：{src_path}")
+    min_dpi_val = float(min_dpi)
+    bleed_exp = float(expected_bleed_mm)
+    tac_limit = float(max_tac_pct)
+    if min_dpi_val <= 0.0 or tac_limit <= 0.0 or bleed_exp < 0.0:
+        raise ValueError("min_dpi / max_tac_pct 须为正数，expected_bleed_mm 不能为负数。")
+
+    pymupdf = import_pymupdf()
+    pt_to_mm = 25.4 / 72.0
+
+    issues: list[dict[str, Any]] = []
+    geometry_pages: list[dict[str, Any]] = []
+    image_entries: list[dict[str, Any]] = []
+    font_entries: list[dict[str, Any]] = []
+    cs_counts: dict[str, int] = {"RGB": 0, "CMYK": 0, "Gray": 0, "Indexed": 0, "Other": 0}
+    smask_count = 0
+    transparency_pages: list[int] = []
+    page_thumbs: list[dict[str, Any]] = []
+
+    tac_pages_checked: list[dict[str, Any]] = []
+    tac_max_overall = 0.0
+    tac_means: list[float] = []
+    tac_over_pages: list[int] = []
+
+    doc = pymupdf.open(str(src_path))
+    try:
+        page_count = doc.page_count
+        if page_count <= 0:
+            raise ValueError("PDF 页面数为 0，无法执行印前体检。")
+
+        # 确定 TAC 抽检页索引（最多抽检 8 页）
+        if check_tac:
+            if page_count <= 8:
+                tac_indices = set(range(page_count))
+            else:
+                step = max(1, page_count // 8)
+                tac_indices = set(range(0, page_count, step)) | {page_count - 1}
+        else:
+            tac_indices = set()
+
+        seen_fonts: set[tuple[int, str]] = set()
+
+        for p_idx in range(page_count):
+            page = doc[p_idx]
+            page_no = p_idx + 1
+
+            # 1. 几何与出血检查
+            mbox = page.mediabox
+            tbox = page.trimbox
+            bbox = page.bleedbox
+            media_mm = [round(mbox.width * pt_to_mm, 2), round(mbox.height * pt_to_mm, 2)]
+            trim_mm = [round(tbox.width * pt_to_mm, 2), round(tbox.height * pt_to_mm, 2)]
+            bleed_mm_box = [round(bbox.width * pt_to_mm, 2), round(bbox.height * pt_to_mm, 2)]
+            bleed_dw = round((mbox.width - tbox.width) * pt_to_mm / 2.0, 2)
+            bleed_dh = round((mbox.height - tbox.height) * pt_to_mm / 2.0, 2)
+            geometry_pages.append({
+                "page": page_no,
+                "mediabox_mm": media_mm,
+                "trimbox_mm": trim_mm,
+                "bleedbox_mm": bleed_mm_box,
+                "bleed_delta_mm": [bleed_dw, bleed_dh],
+            })
+            if bleed_exp > 0.0 and (bleed_dw < bleed_exp - 0.5 or bleed_dh < bleed_exp - 0.5):
+                issues.append({
+                    "severity": "warn",
+                    "category": "geometry",
+                    "page": page_no,
+                    "message": (
+                        f"MediaBox ({media_mm[0]}×{media_mm[1]}mm) 与 TrimBox ({trim_mm[0]}×{trim_mm[1]}mm) "
+                        f"单边出血差为 ({bleed_dw}mm, {bleed_dh}mm)，低于期望 {bleed_exp:.1f}mm。"
+                    ),
+                    "fix": f"导出印刷 PDF 时设置四周 {bleed_exp:.1f}mm 出血并写入标准 TrimBox/BleedBox。",
+                })
+
+            # 2. 嵌入图像有效输出 DPI 与色彩空间检查
+            for img_info in page.get_images(full=True):
+                xref = int(img_info[0])
+                smask = int(img_info[1])
+                img_w = int(img_info[2])
+                img_h = int(img_info[3])
+                cs_raw = str(img_info[5] or "")
+                img_name = str(img_info[7] or "")
+
+                cs_upper = cs_raw.upper()
+                if not any(tok in cs_upper for tok in ("CMYK", "RGB", "GRAY", "INDEX")):
+                    # 回退读取 Image XObject /ColorSpace 与 extract_image 通道数（兼容 DeviceRGB / ICCBased）
+                    try:
+                        _, cs_val = doc.xref_get_key(xref, "ColorSpace")
+                        if cs_val and cs_val != "null":
+                            cs_upper = f"{cs_upper} {cs_val}".upper()
+                    except Exception:
+                        pass
+                    if not any(tok in cs_upper for tok in ("CMYK", "RGB", "GRAY", "INDEX")):
+                        try:
+                            ext_info = doc.extract_image(xref) or {}
+                            cs_name_ext = str(ext_info.get("cs-name") or "").upper()
+                            cs_num = int(ext_info.get("colorspace") or 0)
+                            if cs_name_ext:
+                                cs_upper = f"{cs_upper} {cs_name_ext}".upper()
+                            elif cs_num == 4:
+                                cs_upper = "DEVICECMYK"
+                            elif cs_num == 3:
+                                cs_upper = "DEVICERGB"
+                            elif cs_num == 1:
+                                cs_upper = "DEVICEGRAY"
+                        except Exception:
+                            pass
+
+                if "CMYK" in cs_upper:
+                    cs_bucket = "CMYK"
+                elif "RGB" in cs_upper:
+                    cs_bucket = "RGB"
+                elif "GRAY" in cs_upper:
+                    cs_bucket = "Gray"
+                elif "INDEX" in cs_upper:
+                    cs_bucket = "Indexed"
+                else:
+                    cs_bucket = "Other"
+                cs_counts[cs_bucket] += 1
+
+                if smask > 0:
+                    smask_count += 1
+                    if page_no not in transparency_pages:
+                        transparency_pages.append(page_no)
+
+                rects = page.get_image_rects(xref)
+                if not rects and img_name:
+                    try:
+                        rb = page.get_image_bbox(img_name)
+                        if rb and rb.width > 0 and rb.height > 0:
+                            rects = [rb]
+                    except Exception:
+                        rects = []
+
+                for r_rect in rects:
+                    rw_in = max(1e-4, float(r_rect.width) / 72.0)
+                    rh_in = max(1e-4, float(r_rect.height) / 72.0)
+                    dpi_x = img_w / rw_in
+                    dpi_y = img_h / rh_in
+                    eff_dpi = min(dpi_x, dpi_y)
+                    image_entries.append({
+                        "page": page_no,
+                        "xref": xref,
+                        "pixel_size": [img_w, img_h],
+                        "placed_mm": [round(r_rect.width * pt_to_mm, 2), round(r_rect.height * pt_to_mm, 2)],
+                        "effective_dpi": round(eff_dpi, 1),
+                        "colorspace": cs_bucket,
+                        "has_smask": bool(smask > 0),
+                    })
+                    if eff_dpi < 150.0:
+                        issues.append({
+                            "severity": "error",
+                            "category": "images",
+                            "page": page_no,
+                            "message": f"嵌入位图 ({img_w}×{img_h}px) 实际有效输出分辨率仅 {eff_dpi:.1f} DPI（< 150 DPI 阻断红线）。",
+                            "fix": f"替换为高分辨率原图并确保实际印刷尺寸下有效分辨率 ≥ {min_dpi_val:.0f} DPI。",
+                        })
+                    elif eff_dpi < min_dpi_val:
+                        issues.append({
+                            "severity": "warn",
+                            "category": "images",
+                            "page": page_no,
+                            "message": f"嵌入位图 ({img_w}×{img_h}px) 实际有效输出分辨率为 {eff_dpi:.1f} DPI，低于 {min_dpi_val:.0f} DPI 标准。",
+                            "fix": f"建议补充更高分辨率素材以达到 ≥ {min_dpi_val:.0f} DPI。",
+                        })
+
+            # 3. 字体嵌入与 Type3 位图字体检查
+            for f_info in page.get_fonts(full=True):
+                f_xref = int(f_info[0])
+                f_ext = str(f_info[1] or "").strip().lower()
+                f_type = str(f_info[2] or "").strip()
+                f_base = str(f_info[3] or f_info[4] or "Unknown")
+                embedded = f_ext not in ("", "n/a")
+                is_type3 = f_type.lower() == "type3"
+                key = (page_no, f_base)
+                if key in seen_fonts:
+                    continue
+                seen_fonts.add(key)
+                font_entries.append({
+                    "page": page_no,
+                    "xref": f_xref,
+                    "basefont": f_base,
+                    "type": f_type,
+                    "embedded": embedded,
+                    "is_type3": is_type3,
+                })
+                if is_type3:
+                    issues.append({
+                        "severity": "warn",
+                        "category": "fonts",
+                        "page": page_no,
+                        "message": f"检测到 Type3 位图字体 {f_base!r}，缩放或 RIP 输出时易产生锯齿。",
+                        "fix": "替换为 TrueType/OpenType 矢量轮廓字体或将关键标题转曲。",
+                    })
+                elif not embedded:
+                    issues.append({
+                        "severity": "warn",
+                        "category": "fonts",
+                        "page": page_no,
+                        "message": f"字体 {f_base!r} 未嵌入 PDF（ext={f_ext or 'n/a'}），异机印刷存在替字风险。",
+                        "fix": "导出印刷 PDF/X 时勾选嵌入全部字体子集，或对文字执行转曲。",
+                    })
+
+            # 4. 透明度内容流线索检测
+            try:
+                stream_bytes = page.read_contents()
+                if b"/SMask" in stream_bytes or b"/CA " in stream_bytes or b"/ca " in stream_bytes:
+                    if page_no not in transparency_pages:
+                        transparency_pages.append(page_no)
+            except Exception:
+                pass
+
+            # 5. TAC 总墨量 150 DPI 抽检
+            if p_idx in tac_indices:
+                pix = page.get_pixmap(dpi=150, alpha=False)
+                pil_page = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+                tac_res = check_print_ink_coverage(pil_page, max_tac_pct=tac_limit)
+                tac_max_overall = max(tac_max_overall, float(tac_res["max_tac_pct"]))
+                tac_means.append(float(tac_res["mean_tac_pct"]))
+                tac_pages_checked.append({
+                    "page": page_no,
+                    "ok": bool(tac_res["ok"]),
+                    "max_tac_pct": tac_res["max_tac_pct"],
+                    "mean_tac_pct": tac_res["mean_tac_pct"],
+                    "over_limit_ratio": tac_res["over_limit_ratio"],
+                })
+                if not tac_res["ok"]:
+                    tac_over_pages.append(page_no)
+                    issues.append({
+                        "severity": "error",
+                        "category": "tac",
+                        "page": page_no,
+                        "message": (
+                            f"第 {page_no} 页估算最大总墨量（TAC）达 {tac_res['max_tac_pct']:.1f}%，"
+                            f"超限像素占比 {tac_res['over_limit_ratio'] * 100.0:.2f}%（上限 {tac_limit:.0f}%）。"
+                        ),
+                        "fix": "降低四色叠黑/高饱和深色区域墨量，改用单黑 K 或应用 GCR 分色曲线将 TAC 控制在限值内。",
+                    })
+
+            # HTML 报告缩略图（最多前 12 页，72 DPI 控制体积）
+            if out_html is not None and p_idx < 12:
+                tpix = page.get_pixmap(dpi=60, alpha=False)
+                t_im = Image.frombytes("RGB", (tpix.width, tpix.height), tpix.samples)
+                t_im.thumbnail((240, 320), Image.Resampling.LANCZOS)
+                t_buf = BytesIO()
+                t_im.save(t_buf, format="PNG")
+                p_issues = [item for item in issues if item["page"] == page_no]
+                p_status = (
+                    "FAIL"
+                    if any(item["severity"] == "error" for item in p_issues)
+                    else ("WARN" if any(item["severity"] == "warn" for item in p_issues) else "PASS")
+                )
+                page_thumbs.append({
+                    "page": page_no,
+                    "dim_mm": f"{trim_mm[0]:.0f}×{trim_mm[1]:.0f}mm",
+                    "bleed_mm": f"{bleed_dw:.1f}mm",
+                    "status": p_status,
+                    "b64": base64.b64encode(t_buf.getvalue()).decode("ascii"),
+                })
+    finally:
+        doc.close()
+
+    # 6. 汇总结论与 6 项检查卡片状态
+    error_count = sum(1 for item in issues if item["severity"] == "error")
+    warn_count = sum(1 for item in issues if item["severity"] == "warn")
+    overall_status = "FAIL" if error_count > 0 else ("WARN" if warn_count > 0 else "PASS")
+
+    def _cat_status(cat: str) -> str:
+        cat_issues = [item for item in issues if item["category"] == cat]
+        if any(item["severity"] == "error" for item in cat_issues):
+            return "FAIL"
+        if any(item["severity"] == "warn" for item in cat_issues):
+            return "WARN"
+        return "PASS"
+
+    min_eff_dpi = min((e["effective_dpi"] for e in image_entries), default=None)
+    unembedded_cnt = sum(1 for f in font_entries if not f["embedded"])
+    type3_cnt = sum(1 for f in font_entries if f["is_type3"])
+    mean_tac_overall = round(sum(tac_means) / len(tac_means), 2) if tac_means else 0.0
+
+    color_tips: list[str] = []
+    if cs_counts["RGB"] > 0:
+        color_tips.append(f"含 {cs_counts['RGB']} 处 RGB 图像对象，正式胶印前须经目标 CMYK ICC 转换。")
+    if smask_count > 0 or transparency_pages:
+        color_tips.append(f"检测到 SMask/透明度线索（{smask_count} 处 SMask，涉及 {len(transparency_pages)} 页），建议印前拼合透明或使用 PDF/X-4 流程。")
+
+    cards = [
+        {
+            "id": "geometry",
+            "title": "1. 几何尺寸与出血",
+            "status": _cat_status("geometry"),
+            "metric": f"{geometry_pages[0]['mediabox_mm'][0]:.1f}×{geometry_pages[0]['mediabox_mm'][1]:.1f} mm",
+            "detail": f"共 {page_count} 页 · 首页出血差 {geometry_pages[0]['bleed_delta_mm'][0]:.1f}/{geometry_pages[0]['bleed_delta_mm'][1]:.1f} mm",
+        },
+        {
+            "id": "images",
+            "title": "2. 位图有效输出 DPI",
+            "status": _cat_status("images"),
+            "metric": f"{min_eff_dpi:.1f} DPI" if min_eff_dpi is not None else "纯矢量/无位图",
+            "detail": f"共检测 {len(image_entries)} 处图像绘制实例（门槛 {min_dpi_val:.0f} DPI）",
+        },
+        {
+            "id": "fonts",
+            "title": "3. 字体嵌入与 Type3",
+            "status": _cat_status("fonts"),
+            "metric": f"{len(font_entries)} 款字体",
+            "detail": f"未嵌入 {unembedded_cnt} 款 · Type3 位图字体 {type3_cnt} 款",
+        },
+        {
+            "id": "color_transparency",
+            "title": "4. 色彩空间与透明度",
+            "status": "INFO" if color_tips else "PASS",
+            "metric": f"RGB {cs_counts['RGB']} / CMYK {cs_counts['CMYK']}",
+            "detail": f"Gray {cs_counts['Gray']} · Indexed {cs_counts['Indexed']} · SMask {smask_count}",
+        },
+        {
+            "id": "tac",
+            "title": "5. 总墨量 TAC 核查",
+            "status": _cat_status("tac") if check_tac else "INFO",
+            "metric": f"{tac_max_overall:.1f}%" if check_tac else "已跳过",
+            "detail": (
+                f"均值 {mean_tac_overall:.1f}% · 超限页数 {len(tac_over_pages)} / 抽检 {len(tac_pages_checked)} 页"
+                if check_tac
+                else "调用方通过 --no-tac 跳过总墨量抽检"
+            ),
+        },
+        {
+            "id": "summary",
+            "title": "6. 印前综合结论",
+            "status": overall_status,
+            "metric": f"{overall_status} ({error_count}E / {warn_count}W)",
+            "detail": "Error 项须修复后再上机；Warn 项建议发印前与印厂确认。",
+        },
+    ]
+
+    note = (
+        "本印前体检基于 PDF 结构解析与 RGB→CMYK GCR 数值近似估算，"
+        "用于发印前快速排雷，不替代印刷厂正式 ICC Profile 色彩管理、陷印（Trapping）与 RIP 打样审核。"
+    )
+
+    result: dict[str, Any] = {
+        "ok": True,
+        "pdf_path": str(src_path.resolve()),
+        "page_count": page_count,
+        "thresholds": {
+            "min_dpi": min_dpi_val,
+            "expected_bleed_mm": bleed_exp,
+            "max_tac_pct": tac_limit,
+            "check_tac": bool(check_tac),
+        },
+        "geometry": {"pages": geometry_pages},
+        "images": {
+            "count": len(image_entries),
+            "min_effective_dpi": min_eff_dpi,
+            "items": image_entries,
+        },
+        "fonts": {
+            "count": len(font_entries),
+            "unembedded_count": unembedded_cnt,
+            "type3_count": type3_cnt,
+            "items": font_entries,
+        },
+        "color_transparency": {
+            "colorspaces": cs_counts,
+            "smask_count": smask_count,
+            "transparency_pages": transparency_pages,
+            "tips": color_tips,
+        },
+        "tac": {
+            "checked": bool(check_tac),
+            "max_tac_pct_actual": round(tac_max_overall, 2),
+            "mean_tac_pct": mean_tac_overall,
+            "over_limit_pages": tac_over_pages,
+            "pages": tac_pages_checked,
+        },
+        "issues": issues,
+        "summary": {
+            "status": overall_status,
+            "error_count": error_count,
+            "warn_count": warn_count,
+            "cards": cards,
+            "note": note,
+        },
+        "out_html": None,
+        "out_json": None,
+    }
+
+    if out_html is not None:
+        html_path = Path(out_html)
+        html_path.parent.mkdir(parents=True, exist_ok=True)
+        html_doc = _build_preflight_html_report(result, page_thumbs)
+        write_artifact(html_path, html_doc.encode("utf-8"))
+        result["out_html"] = str(html_path.resolve())
+
+    if out_json is not None:
+        json_path = Path(out_json)
+        json_path.parent.mkdir(parents=True, exist_ok=True)
+        write_artifact(json_path, (json.dumps(result, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
+        result["out_json"] = str(json_path.resolve())
+
+    return result
+
+
 def render(
     html: str,
     size: Size,
@@ -1509,6 +2495,72 @@ def _run_separate_cmyk_cli(sub_argv: list[str]) -> None:
         print(f"{res['out_png']} (Max TAC {res['max_tac_pct_actual']:.1f}%, passed={res['passed']})")
 
 
+def _run_halftone_cli(sub_argv: list[str]) -> None:
+    parser = argparse.ArgumentParser(
+        prog="poster.py halftone",
+        description="CMYK 经典挂网半调（Rosette）与 Risograph 孔版专色错位套印渲染引擎。",
+    )
+    parser.add_argument("source", type=Path, help="输入图像路径（PNG/JPG/WebP）")
+    parser.add_argument("--out", required=True, type=Path, help="输出 PNG 路径")
+    parser.add_argument("--mode", default="cmyk-rosette", choices=("cmyk-rosette", "risograph"), help="渲染模式")
+    parser.add_argument("--lpi", type=float, default=10.0, help="加网线数 LPI（默认 10.0）")
+    parser.add_argument("--ink-colors", default=None, help="risograph 专色列表，逗号分隔 2–3 个 #RRGGBB")
+    parser.add_argument("--misregister-px", type=float, default=2.5, help="risograph 机械错位像素偏移（默认 2.5）")
+    parser.add_argument("--paper-grain", type=float, default=0.06, help="纸张肌理强度 0..0.35（默认 0.06）")
+    parser.add_argument("--zoom-inset", action="store_true", help="在右下角叠加 400%% 局部网点放大镜插图")
+    parser.add_argument("--json", action="store_true", help="以 JSON 输出结果")
+    args = parser.parse_args(sub_argv)
+    if args.json:
+        configure_utf8_stdio()
+    inks = [c.strip() for c in args.ink_colors.split(",") if c.strip()] if args.ink_colors else None
+    res = render_halftone_effect(
+        args.source,
+        args.out,
+        mode=args.mode,
+        lpi=args.lpi,
+        ink_colors=inks,
+        misregister_px=args.misregister_px,
+        paper_grain=args.paper_grain,
+        zoom_inset=args.zoom_inset,
+    )
+    if args.json:
+        print(json.dumps(res, ensure_ascii=False, separators=(",", ":")))
+    else:
+        print(f"{res['output_png']} ({res['mode']}, lpi={res['lpi']})")
+
+
+def _run_preflight_pdf_cli(sub_argv: list[str]) -> None:
+    parser = argparse.ArgumentParser(
+        prog="poster.py preflight-pdf",
+        description="商业印刷 PDF 6 项工业 Preflight 体检引擎（几何出血、有效 DPI、字体、色彩透明、TAC 与 HTML 体检单）。",
+    )
+    parser.add_argument("pdf", type=Path, help="待体检 PDF 路径")
+    parser.add_argument("--out-html", type=Path, default=None, help="可选导出离线 HTML 体检单路径")
+    parser.add_argument("--out-json", type=Path, default=None, help="可选导出 JSON 体检报告路径")
+    parser.add_argument("--min-dpi", type=float, default=300.0, help="最低有效输出 DPI 门槛（默认 300.0）")
+    parser.add_argument("--expected-bleed-mm", type=float, default=3.0, help="期望单边出血毫米数（默认 3.0）")
+    parser.add_argument("--max-tac-pct", type=float, default=300.0, help="总墨量 TAC 限值百分比（默认 300.0）")
+    parser.add_argument("--no-tac", action="store_true", help="跳过 150 DPI 栅格化 TAC 总墨量抽检")
+    parser.add_argument("--json", action="store_true", help="以 JSON 输出结果")
+    args = parser.parse_args(sub_argv)
+    if args.json:
+        configure_utf8_stdio()
+    res = preflight_print_pdf(
+        args.pdf,
+        out_html=args.out_html,
+        out_json=args.out_json,
+        min_dpi=args.min_dpi,
+        expected_bleed_mm=args.expected_bleed_mm,
+        max_tac_pct=args.max_tac_pct,
+        check_tac=not args.no_tac,
+    )
+    if args.json:
+        print(json.dumps(res, ensure_ascii=False, separators=(",", ":")))
+    else:
+        s = res["summary"]
+        print(f"{res['pdf_path']} -> {s['status']} (errors={s['error_count']}, warns={s['warn_count']})")
+
+
 def main(argv: list[str] | None = None) -> None:
     raw_argv = list(sys.argv[1:] if argv is None else argv)
     if raw_argv and raw_argv[0] == "impose":
@@ -1516,6 +2568,12 @@ def main(argv: list[str] | None = None) -> None:
         return
     if raw_argv and raw_argv[0] == "separate-cmyk":
         _run_separate_cmyk_cli(raw_argv[1:])
+        return
+    if raw_argv and raw_argv[0] == "halftone":
+        _run_halftone_cli(raw_argv[1:])
+        return
+    if raw_argv and raw_argv[0] == "preflight-pdf":
+        _run_preflight_pdf_cli(raw_argv[1:])
         return
 
     parser = argparse.ArgumentParser(description="构建离线可编辑海报，导出本地交付文件。")

@@ -272,7 +272,7 @@ class V5130MockupDielineBarcodeTests(unittest.TestCase):
             p_list = subprocess.run([*cli, "list", "--json"], capture_output=True, text=True, encoding="utf-8", check=False)
             self.assertEqual(p_list.returncode, 0, p_list.stderr)
             d_list = json.loads(p_list.stdout)
-            self.assertEqual(len(d_list["mockup_scenes"]), 5)
+            self.assertEqual(len(d_list["mockup_scenes"]), 7)
             self.assertEqual(len(d_list["dieline_types"]), 5)
             self.assertEqual(len(d_list["barcode_symbologies"]), 2)
 
