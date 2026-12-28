@@ -9,7 +9,7 @@
 from __future__ import annotations
 
 import argparse
-from datetime import datetime
+from datetime import datetime, timezone
 import difflib
 import html
 import json
@@ -2314,6 +2314,785 @@ def compare_pdfs(
     return payload
 
 
+def _format_run_axis_label(raw_label: str, idx: int) -> str:
+    """将归档轮次标识格式化为清晰可读的 X 轴短标签，避免在时间戳数字中间生硬截断。"""
+    s = str(raw_label or "").strip()
+    if not s:
+        return f"R{idx + 1}"
+    m = re.match(r"^(run_\d+)(?:_\d{8}T\d{6}Z.*)?$", s, re.IGNORECASE)
+    if m:
+        return m.group(1)
+    if len(s) <= 14:
+        return s
+    parts = [p for p in re.split(r"[_/\-]+", s) if p]
+    if parts and len(parts[0]) <= 12:
+        return parts[0]
+    return s[:11].rstrip("_- ") + "…"
+
+
+def _render_trend_svg(runs: list[dict[str, Any]]) -> str:
+    """绘制纯矢量双折线 SVG 趋势图（左轴通过率 %，右轴平均 SSIM）。"""
+    width, height = 880, 280
+    pad_l, pad_r, pad_t, pad_b = 58, 58, 28, 48
+    plot_w = width - pad_l - pad_r
+    plot_h = height - pad_t - pad_b
+
+    grid_lines: list[str] = []
+    for step in range(5):
+        frac = step / 4.0
+        y = pad_t + plot_h * (1.0 - frac)
+        pct_lbl = f"{int(round(frac * 100))}%"
+        ssim_lbl = f"{frac:.2f}"
+        grid_lines.append(
+            f'<line x1="{pad_l}" y1="{y:.1f}" x2="{width - pad_r}" y2="{y:.1f}" stroke="var(--border)" stroke-width="1"/>'
+            f'<text x="{pad_l - 8}" y="{y + 4:.1f}" text-anchor="end" fill="var(--fg-sec)" font-size="11">{pct_lbl}</text>'
+            f'<text x="{width - pad_r + 8}" y="{y + 4:.1f}" text-anchor="start" fill="var(--fg-sec)" font-size="11">{ssim_lbl}</text>'
+        )
+
+    n = len(runs)
+    pass_pts: list[str] = []
+    ssim_pts: list[str] = []
+    markers: list[str] = []
+    x_labels: list[str] = []
+    for idx, run in enumerate(runs):
+        x = pad_l + (plot_w * 0.5 if n == 1 else plot_w * (idx / (n - 1)))
+        pr = max(0.0, min(100.0, float(run["pass_rate_pct"])))
+        sm = max(0.0, min(1.0, float(run["mean_ssim"])))
+        y_pr = pad_t + plot_h * (1.0 - pr / 100.0)
+        y_sm = pad_t + plot_h * (1.0 - sm)
+        pass_pts.append(f"{x:.1f},{y_pr:.1f}")
+        ssim_pts.append(f"{x:.1f},{y_sm:.1f}")
+        # SSIM 用外圈描边空心圆、通过率用内芯实心圆，即使收敛至同一点也清晰可辨
+        markers.append(
+            f'<circle cx="{x:.1f}" cy="{y_sm:.1f}" r="5.6" fill="var(--surface)" stroke="var(--accent)" stroke-width="2.2"/>'
+            f'<circle cx="{x:.1f}" cy="{y_pr:.1f}" r="3.8" fill="var(--pass-fg)" stroke="var(--surface)" stroke-width="1.2"/>'
+        )
+        lbl = html.escape(_format_run_axis_label(str(run.get("label") or f"R{idx + 1}"), idx))
+        x_labels.append(
+            f'<text x="{x:.1f}" y="{height - 16}" text-anchor="middle" fill="var(--fg-sec)" font-size="11">{lbl}</text>'
+        )
+
+    pass_line = (
+        f'<polyline fill="none" stroke="var(--pass-fg)" stroke-width="2.5" points="{" ".join(pass_pts)}"/>'
+        if len(pass_pts) >= 2
+        else ""
+    )
+    ssim_line = (
+        f'<polyline fill="none" stroke="var(--accent)" stroke-width="2.5" stroke-dasharray="6 4" points="{" ".join(ssim_pts)}"/>'
+        if len(ssim_pts) >= 2
+        else ""
+    )
+
+    return (
+        f'<svg class="trend-svg" viewBox="0 0 {width} {height}" role="img" '
+        f'aria-label="跨版本视觉回归趋势折线图：实线为通过率百分比，虚线为平均 SSIM">'
+        f'{"".join(grid_lines)}'
+        f'{pass_line}{ssim_line}{"".join(markers)}{"".join(x_labels)}'
+        f'<text x="{pad_l}" y="16" fill="var(--pass-fg)" font-size="12" font-weight="700">● 通过率 (%)</text>'
+        f'<text x="{width - pad_r}" y="16" text-anchor="end" fill="var(--accent)" font-size="12" font-weight="700">○ 平均 SSIM (虚线)</text>'
+        "</svg>"
+    )
+
+
+def _render_regression_history_html(
+    *,
+    title: str,
+    palette_name: str,
+    runs: list[dict[str, Any]],
+    top_flaky: list[dict[str, Any]],
+    delta_ssim: float,
+    delta_pass_rate: float,
+) -> str:
+    """生成零 CDN、浅/深双模式跨版本视觉回归趋势治理看板 HTML（通过 ui_audit 0E/0W + 320px 零溢出）。"""
+    import palette as palette_mod
+
+    theme = palette_mod.resolve_theme(palette_name=palette_name) or palette_mod.build_poster_palette()
+    tokens = palette_mod.build_semantic_tokens(theme["accent"])
+    light_vars = dict(palette_mod.build_mode_vars(tokens["light"], is_dark=False))
+    dark_vars = dict(palette_mod.build_mode_vars(tokens["dark"], is_dark=True))
+
+    light_vars.update({
+        "--pass-bg": "#E3F3F7",
+        "--pass-fg": "#0A4A63",
+        "--fail-bg": "#FCEAE7",
+        "--fail-fg": "#8C1D18",
+    })
+    dark_vars.update({
+        "--pass-bg": "#0D2C36",
+        "--pass-fg": "#A8E6F7",
+        "--fail-bg": "#3D1715",
+        "--fail-fg": "#FFC2BC",
+    })
+
+    latest = runs[-1] if runs else {
+        "pass_rate_pct": 100.0,
+        "mean_ssim": 1.0,
+        "mean_delta_e": 0.0,
+        "changed_count": 0,
+        "total_items": 0,
+    }
+    gen_at = datetime.now().strftime("%Y-%m-%d %H:%M")
+    esc_title = html.escape(title)
+    esc_pal = html.escape(palette_name)
+
+    def _fmt_delta(val: float, suffix: str = "", digits: int = 2) -> str:
+        sign = "+" if val > 0 else ""
+        return f"{sign}{val:.{digits}f}{suffix}"
+
+    trend_svg = _render_trend_svg(runs) if runs else '<p class="empty-note">尚无归档回归轮次数据。</p>'
+
+    flaky_rows: list[str] = []
+    for item in top_flaky[:15]:
+        last_st = str(item["last_status"])
+        st_cls = "badge-pass" if last_st.upper() in {"PASS", "IDENTICAL", "OK"} else "badge-fail"
+        flaky_rows.append(
+            "<tr>"
+            f'<td><code>{html.escape(str(item["asset"]))}</code></td>'
+            f'<td>{int(item["changed_runs"])} / {int(item["total_seen"])}</td>'
+            f'<td>{float(item["change_rate_pct"]):.1f}%</td>'
+            f'<td>{float(item["min_ssim"]):.4f}</td>'
+            f'<td>{float(item["max_delta_e"]):.2f}</td>'
+            f'<td><span class="badge {st_cls}">{html.escape(last_st)}</span></td>'
+            "</tr>"
+        )
+    flaky_body = (
+        "\n".join(flaky_rows)
+        if flaky_rows
+        else '<tr><td colspan="6">全部资产在历史轮次中均保持稳定，未发现抖动项。</td></tr>'
+    )
+
+    run_rows: list[str] = []
+    for run in reversed(runs):
+        badge_cls = "badge-pass" if run["changed_count"] == 0 else "badge-fail"
+        badge_txt = "PASS" if run["changed_count"] == 0 else "DIFF"
+        run_rows.append(
+            "<tr>"
+            f'<td><code>{html.escape(str(run["label"]))}</code></td>'
+            f'<td>{html.escape(str(run["kind"]))}</td>'
+            f'<td>{int(run["total_items"])}</td>'
+            f'<td>{int(run["changed_count"])}</td>'
+            f'<td>{float(run["pass_rate_pct"]):.2f}%</td>'
+            f'<td>{float(run["mean_ssim"]):.4f}</td>'
+            f'<td>{float(run["mean_delta_e"]):.2f}</td>'
+            f'<td><span class="badge {badge_cls}">{badge_txt}</span></td>'
+            "</tr>"
+        )
+    runs_body = (
+        "\n".join(run_rows)
+        if run_rows
+        else '<tr><td colspan="8">尚无回归轮次记录。</td></tr>'
+    )
+
+    return f"""<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{esc_title}</title>
+<style>
+:root {{
+  color-scheme: light dark;
+{_css_var_lines(light_vars)}
+  --font-sans: 'Noto Sans SC', 'Source Han Sans SC', 'Segoe UI', 'Microsoft YaHei', sans-serif;
+  --font-mono: 'Consolas', 'Cascadia Mono', ui-monospace, monospace;
+}}
+@media (prefers-color-scheme: dark) {{
+  :root:not([data-theme="light"]) {{
+{_css_var_lines(dark_vars, "    ")}
+  }}
+}}
+:root[data-theme="dark"] {{
+  color-scheme: dark;
+{_css_var_lines(dark_vars)}
+}}
+:root[data-theme="light"] {{
+  color-scheme: light;
+{_css_var_lines(light_vars)}
+}}
+*, *::before, *::after {{
+  box-sizing: border-box;
+}}
+html {{
+  background-color: var(--bg);
+  color: var(--fg);
+  font-family: var(--font-sans);
+  font-size: 16px;
+  line-height: 1.55;
+}}
+body {{
+  margin: 0;
+  background-color: var(--bg);
+  color: var(--fg);
+  font-size: 1rem;
+  line-height: 1.55;
+  overflow-x: clip;
+}}
+.shell {{
+  width: 100%;
+  max-width: 1240px;
+  margin: 0 auto;
+  padding: 24px clamp(12px, 3vw, 32px) 56px;
+}}
+.topbar {{
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 16px;
+  padding-bottom: 20px;
+  border-bottom: 1px solid var(--border);
+}}
+.brand-block {{
+  min-width: 0;
+  flex: 1 1 240px;
+}}
+.eyebrow {{
+  margin: 0 0 6px;
+  font-size: 0.875rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--accent);
+}}
+h1 {{
+  margin: 0 0 8px;
+  font-size: clamp(1.5rem, 3vw, 2.125rem);
+  line-height: 1.2;
+  color: var(--fg);
+  overflow-wrap: anywhere;
+}}
+.subtitle {{
+  margin: 0;
+  font-size: 0.9375rem;
+  color: var(--fg-sec);
+  overflow-wrap: anywhere;
+}}
+.ctrl-btn {{
+  appearance: none;
+  border: 1px solid var(--border-strong);
+  background-color: var(--surface);
+  color: var(--fg);
+  font-family: inherit;
+  font-size: 0.875rem;
+  font-weight: 600;
+  padding: 8px 14px;
+  border-radius: 999px;
+  cursor: pointer;
+}}
+.ctrl-btn:hover {{
+  background-color: var(--surface-alt);
+}}
+.ctrl-btn:focus-visible {{
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}}
+.kpi-strip {{
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 12px;
+  margin: 20px 0 24px;
+}}
+.kpi-card {{
+  background-color: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 14px 16px;
+  min-width: 0;
+}}
+.kpi-label {{
+  display: block;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--fg-sec);
+}}
+.kpi-value {{
+  display: block;
+  margin-top: 4px;
+  font-size: 1.45rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--fg);
+}}
+.kpi-sub {{
+  display: block;
+  margin-top: 2px;
+  font-size: 0.8125rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--fg-sec);
+}}
+.panel {{
+  background-color: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 18px;
+  margin-bottom: 20px;
+}}
+h2 {{
+  margin: 0 0 14px;
+  font-size: 1.2rem;
+  line-height: 1.3;
+  color: var(--fg);
+}}
+.trend-svg {{
+  width: 100%;
+  height: auto;
+  display: block;
+}}
+.table-wrap {{
+  width: 100%;
+  overflow-x: auto;
+}}
+table {{
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.875rem;
+  font-variant-numeric: tabular-nums;
+}}
+th, td {{
+  text-align: left;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border);
+  color: var(--fg);
+}}
+th {{
+  font-size: 0.8125rem;
+  font-weight: 700;
+  color: var(--fg-sec);
+  background-color: var(--surface-alt);
+}}
+code {{
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+}}
+.badge {{
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+  font-weight: 700;
+  border: 1px solid currentColor;
+}}
+.badge-pass {{
+  background-color: var(--pass-bg);
+  color: var(--pass-fg);
+}}
+.badge-fail {{
+  background-color: var(--fail-bg);
+  color: var(--fail-fg);
+}}
+.empty-note {{
+  margin: 0;
+  color: var(--fg-sec);
+}}
+.site-footer {{
+  margin-top: 28px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+  font-size: 0.8125rem;
+  color: var(--fg-sec);
+}}
+@media (max-width: 900px) {{
+  .kpi-strip {{
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }}
+}}
+@media (max-width: 480px) {{
+  .kpi-strip {{
+    grid-template-columns: 1fr;
+  }}
+}}
+</style>
+</head>
+<body>
+<div class="shell">
+  <header class="topbar">
+    <div class="brand-block">
+      <p class="eyebrow">VISUAL REGRESSION GOVERNANCE</p>
+      <h1>{esc_title}</h1>
+      <p class="subtitle">累计纳管 {len(runs)} 轮视觉回归记录 · 色板 {esc_pal} · 生成于 {gen_at}</p>
+    </div>
+    <button type="button" id="btn-theme" class="ctrl-btn" aria-pressed="false">切换为深色</button>
+  </header>
+
+  <main>
+    <section class="kpi-strip" aria-label="最新轮次核心指标">
+      <div class="kpi-card">
+        <span class="kpi-label">历史总轮次</span>
+        <span class="kpi-value">{len(runs)}</span>
+        <span class="kpi-sub">跨版本聚合</span>
+      </div>
+      <div class="kpi-card">
+        <span class="kpi-label">最新通过率</span>
+        <span class="kpi-value">{float(latest["pass_rate_pct"]):.2f}%</span>
+        <span class="kpi-sub">较上轮 {_fmt_delta(delta_pass_rate, "%", 2)}</span>
+      </div>
+      <div class="kpi-card">
+        <span class="kpi-label">最新平均 SSIM</span>
+        <span class="kpi-value">{float(latest["mean_ssim"]):.4f}</span>
+        <span class="kpi-sub">较上轮 {_fmt_delta(delta_ssim, "", 4)}</span>
+      </div>
+      <div class="kpi-card">
+        <span class="kpi-label">最新平均 ΔE76</span>
+        <span class="kpi-value">{float(latest["mean_delta_e"]):.2f}</span>
+        <span class="kpi-sub">CIE Lab 感知色差</span>
+      </div>
+      <div class="kpi-card">
+        <span class="kpi-label">高频抖动资产</span>
+        <span class="kpi-value">{len(top_flaky)}</span>
+        <span class="kpi-sub">跨轮触发变更</span>
+      </div>
+    </section>
+
+    <section class="panel" aria-labelledby="trend-heading">
+      <h2 id="trend-heading">SSIM 与通过率跨版本演进趋势</h2>
+      {trend_svg}
+    </section>
+
+    <section class="panel" aria-labelledby="flaky-heading">
+      <h2 id="flaky-heading">高频抖动与变更资产排行 (Top Flaky / Changed Assets)</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">资产路径 / 页码</th>
+              <th scope="col">变更轮次</th>
+              <th scope="col">抖动率</th>
+              <th scope="col">最低 SSIM</th>
+              <th scope="col">最高 ΔE</th>
+              <th scope="col">最近状态</th>
+            </tr>
+          </thead>
+          <tbody>
+            {flaky_body}
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="panel" aria-labelledby="runs-heading">
+      <h2 id="runs-heading">各轮次视觉回归明细</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">轮次标识</th>
+              <th scope="col">报告类型</th>
+              <th scope="col">资产总数</th>
+              <th scope="col">变更项</th>
+              <th scope="col">通过率</th>
+              <th scope="col">平均 SSIM</th>
+              <th scope="col">平均 ΔE</th>
+              <th scope="col">结论</th>
+            </tr>
+          </thead>
+          <tbody>
+            {runs_body}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    由 yf-design visual_diff 跨版本视觉回归趋势治理引擎离线生成 · 零外链零 CDN
+  </footer>
+</div>
+<script>
+(function () {{
+  const root = document.documentElement;
+  const btn = document.getElementById("btn-theme");
+  function syncTheme() {{
+    const isDark = root.getAttribute("data-theme") === "dark" ||
+      (!root.getAttribute("data-theme") && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+    btn.textContent = isDark ? "切换为浅色" : "切换为深色";
+    btn.setAttribute("aria-pressed", isDark ? "true" : "false");
+  }}
+  btn.addEventListener("click", function () {{
+    const next = root.getAttribute("data-theme") === "dark" ? "light" : "dark";
+    root.setAttribute("data-theme", next);
+    syncTheme();
+  }});
+  if (window.MutationObserver) {{
+    new MutationObserver(syncTheme).observe(root, {{ attributes: true, attributeFilter: ["data-theme"] }});
+  }}
+  syncTheme();
+}})();
+</script>
+</body>
+</html>
+"""
+
+
+def build_regression_history(
+    history_dir: Path | str,
+    out_dir: Path | str,
+    *,
+    suite_reports: list[Path | str] | None = None,
+    title: str = "视觉回归跨版本趋势治理看板",
+    palette_name: str = "warm-editorial",
+) -> dict[str, Any]:
+    """Reg-Suit / BackstopJS 级跨版本视觉回归趋势治理：归档多轮 suite/pdf-diff JSON，输出双折线 SVG 看板与高频抖动排行。"""
+    hist_root = Path(history_dir).resolve()
+    out_root = Path(out_dir).resolve()
+    hist_root.mkdir(parents=True, exist_ok=True)
+    out_root.mkdir(parents=True, exist_ok=True)
+
+    archived_paths: list[str] = []
+    if suite_reports:
+        existing_runs = sorted(hist_root.glob("run_*.json"))
+        next_idx = 1
+        for fp in existing_runs:
+            m = re.match(r"^run_(\d+)", fp.stem)
+            if m:
+                next_idx = max(next_idx, int(m.group(1)) + 1)
+        ts_slug = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        for src in suite_reports:
+            src_p = Path(src).resolve()
+            if not src_p.is_file():
+                raise FileNotFoundError(f"视觉回归报告 JSON 不存在：{src_p}")
+            dst_p = hist_root / f"run_{next_idx:04d}_{ts_slug}.json"
+            shutil.copy2(src_p, dst_p)
+            archived_paths.append(str(dst_p))
+            next_idx += 1
+
+    json_files = sorted(
+        p for p in hist_root.glob("*.json")
+        if p.name not in ("history_manifest.json", "baseline_audit_log.json")
+    )
+
+    runs: list[dict[str, Any]] = []
+    asset_stats: dict[str, dict[str, Any]] = {}
+
+    for idx, jf in enumerate(json_files, start=1):
+        try:
+            data = json.loads(jf.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if not isinstance(data, dict) or "summary" not in data:
+            continue
+        summary = data.get("summary") or {}
+        if "items" in data and isinstance(data["items"], list):
+            kind = "suite"
+            items = data["items"]
+            total_items = int(summary.get("total", len(items)))
+            passed = int(summary.get("passed", sum(1 for x in items if x.get("status") == "PASS")))
+            changed_count = sum(1 for x in items if str(x.get("status", "PASS")) != "PASS")
+            pass_rate_pct = float(
+                summary.get("pass_rate", round((passed / total_items) * 100.0, 2) if total_items else 100.0)
+            )
+            ssims = [float(x["ssim"]) for x in items if x.get("ssim") is not None]
+            mean_ssim = float(
+                summary.get("avg_ssim", round(sum(ssims) / len(ssims), 4) if ssims else 1.0)
+            )
+            des = [float(x["delta_e_mean"]) for x in items if x.get("delta_e_mean") is not None]
+            mean_delta_e = round(sum(des) / len(des), 3) if des else 0.0
+            for x in items:
+                asset_key = str(x.get("rel_path") or "unknown")
+                st = str(x.get("status") or "PASS")
+                rec = asset_stats.setdefault(asset_key, {
+                    "asset": asset_key,
+                    "changed_runs": 0,
+                    "total_seen": 0,
+                    "min_ssim": 1.0,
+                    "max_delta_e": 0.0,
+                    "last_status": st,
+                })
+                rec["total_seen"] += 1
+                rec["last_status"] = st
+                if x.get("ssim") is not None:
+                    rec["min_ssim"] = min(rec["min_ssim"], float(x["ssim"]))
+                if x.get("delta_e_mean") is not None:
+                    rec["max_delta_e"] = max(rec["max_delta_e"], float(x["delta_e_mean"]))
+                if st != "PASS":
+                    rec["changed_runs"] += 1
+        elif "pages" in data and isinstance(data["pages"], list):
+            kind = "pdf-diff"
+            pages = data["pages"]
+            total_items = int(summary.get("total_pages", len(pages)))
+            identical = int(summary.get("identical", sum(1 for x in pages if x.get("status") == "IDENTICAL")))
+            changed_count = sum(1 for x in pages if str(x.get("status", "IDENTICAL")) != "IDENTICAL")
+            pass_rate_pct = round((identical / total_items) * 100.0, 2) if total_items else 100.0
+            ssims = [float(x["ssim"]) for x in pages if x.get("ssim") is not None]
+            mean_ssim = float(
+                summary.get("avg_ssim", round(sum(ssims) / len(ssims), 4) if ssims else 1.0)
+            )
+            des = [float(x["delta_e_mean"]) for x in pages if x.get("delta_e_mean") is not None]
+            mean_delta_e = round(sum(des) / len(des), 3) if des else 0.0
+            pdf_name = Path(str(data.get("current_pdf") or "document.pdf")).name
+            for x in pages:
+                asset_key = f"{pdf_name}#p{int(x.get('page_num', 0))}"
+                st = str(x.get("status") or "IDENTICAL")
+                rec = asset_stats.setdefault(asset_key, {
+                    "asset": asset_key,
+                    "changed_runs": 0,
+                    "total_seen": 0,
+                    "min_ssim": 1.0,
+                    "max_delta_e": 0.0,
+                    "last_status": st,
+                })
+                rec["total_seen"] += 1
+                rec["last_status"] = st
+                if x.get("ssim") is not None:
+                    rec["min_ssim"] = min(rec["min_ssim"], float(x["ssim"]))
+                if x.get("delta_e_mean") is not None:
+                    rec["max_delta_e"] = max(rec["max_delta_e"], float(x["delta_e_mean"]))
+                if st != "IDENTICAL":
+                    rec["changed_runs"] += 1
+        else:
+            continue
+
+        runs.append({
+            "run_index": len(runs) + 1,
+            "label": jf.stem,
+            "source_file": str(jf),
+            "kind": kind,
+            "total_items": total_items,
+            "changed_count": changed_count,
+            "pass_rate_pct": round(pass_rate_pct, 2),
+            "mean_ssim": round(mean_ssim, 4),
+            "mean_delta_e": round(mean_delta_e, 3),
+        })
+
+    top_flaky: list[dict[str, Any]] = []
+    for rec in asset_stats.values():
+        if rec["changed_runs"] > 0:
+            rec["change_rate_pct"] = round((rec["changed_runs"] / max(1, rec["total_seen"])) * 100.0, 2)
+            rec["min_ssim"] = round(float(rec["min_ssim"]), 4)
+            rec["max_delta_e"] = round(float(rec["max_delta_e"]), 3)
+            top_flaky.append(rec)
+    top_flaky.sort(key=lambda r: (-int(r["changed_runs"]), -float(r["max_delta_e"]), str(r["asset"])))
+
+    if len(runs) >= 2:
+        delta_ssim = round(float(runs[-1]["mean_ssim"]) - float(runs[-2]["mean_ssim"]), 4)
+        delta_pass_rate = round(float(runs[-1]["pass_rate_pct"]) - float(runs[-2]["pass_rate_pct"]), 2)
+    else:
+        delta_ssim = 0.0
+        delta_pass_rate = 0.0
+
+    dashboard_path = out_root / "history_dashboard.html"
+    manifest_path = out_root / "history_manifest.json"
+
+    html_doc = _render_regression_history_html(
+        title=title,
+        palette_name=palette_name,
+        runs=runs,
+        top_flaky=top_flaky,
+        delta_ssim=delta_ssim,
+        delta_pass_rate=delta_pass_rate,
+    )
+    dashboard_path.write_text(html_doc, encoding="utf-8")
+
+    payload: dict[str, Any] = {
+        "ok": True,
+        "title": title,
+        "palette": palette_name,
+        "history_dir": str(hist_root),
+        "out_dir": str(out_root),
+        "archived_reports": archived_paths,
+        "run_count": len(runs),
+        "delta_ssim": delta_ssim,
+        "delta_pass_rate": delta_pass_rate,
+        "latest_run": runs[-1] if runs else None,
+        "top_flaky_assets": top_flaky,
+        "runs": runs,
+        "dashboard_html": str(dashboard_path),
+        "manifest_json": str(manifest_path),
+    }
+    manifest_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return payload
+
+
+def approve_visual_baseline(
+    current_dir: Path | str,
+    baseline_dir: Path | str,
+    *,
+    items: list[str] | None = None,
+    reviewer: str = "design-lead",
+    note: str = "",
+) -> dict[str, Any]:
+    """受控晋升视觉基线：拒绝同目录自覆写、原子归档旧基线至 .baseline_archive/<UTC_TIMESTAMP>/ 并追加结构化审批日志。"""
+    curr_root = Path(current_dir).resolve()
+    base_root = Path(baseline_dir).resolve()
+    if curr_root == base_root:
+        raise ValueError("安全拦截：current_dir 与 baseline_dir 不能指向同一目录。")
+    if not curr_root.is_dir():
+        raise FileNotFoundError(f"当前图像目录不存在：{curr_root}")
+
+    base_root.mkdir(parents=True, exist_ok=True)
+    curr_images = _scan_raster_tree(curr_root)
+
+    if items is not None:
+        normalized_items = [str(it).strip().replace("\\", "/") for it in items if str(it).strip()]
+        target_rels: list[str] = []
+        for rel in normalized_items:
+            if rel not in curr_images:
+                raise FileNotFoundError(f"指定的待晋升文件在 current_dir 中不存在：{rel}")
+            if rel not in target_rels:
+                target_rels.append(rel)
+    else:
+        target_rels = sorted(curr_images.keys())
+
+    utc_now = datetime.now(timezone.utc)
+    ts_slug = utc_now.strftime("%Y%m%dT%H%M%SZ")
+    archive_base = base_root / ".baseline_archive"
+    archive_dir = archive_base / ts_slug
+    suffix_idx = 1
+    while archive_dir.exists():
+        archive_dir = archive_base / f"{ts_slug}_{suffix_idx:02d}"
+        suffix_idx += 1
+
+    approved_files: list[str] = []
+    archived_files: list[str] = []
+    for rel in target_rels:
+        src_fp = curr_images[rel]
+        dst_fp = base_root / rel
+        if dst_fp.is_file():
+            arch_fp = archive_dir / rel
+            arch_fp.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(dst_fp, arch_fp)
+            archived_files.append(rel)
+        dst_fp.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src_fp, dst_fp)
+        approved_files.append(rel)
+
+    audit_log_path = base_root / "baseline_audit_log.json"
+    existing_entries: list[dict[str, Any]] = []
+    if audit_log_path.is_file():
+        try:
+            loaded = json.loads(audit_log_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, list):
+                existing_entries = loaded
+        except Exception:
+            existing_entries = []
+
+    entry: dict[str, Any] = {
+        "timestamp_utc": utc_now.isoformat(),
+        "reviewer": str(reviewer or "design-lead").strip() or "design-lead",
+        "note": str(note or "").strip(),
+        "current_dir": str(curr_root),
+        "baseline_dir": str(base_root),
+        "approved_files": approved_files,
+        "archived_files": archived_files,
+        "archive_dir": str(archive_dir) if archived_files else None,
+    }
+    existing_entries.append(entry)
+    audit_log_path.write_text(json.dumps(existing_entries, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+    return {
+        "ok": True,
+        "reviewer": entry["reviewer"],
+        "note": entry["note"],
+        "approved_count": len(approved_files),
+        "archived_count": len(archived_files),
+        "approved_files": approved_files,
+        "archived_files": archived_files,
+        "archive_dir": entry["archive_dir"],
+        "audit_log": str(audit_log_path),
+        "audit_entries": len(existing_entries),
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     """visual_diff 命令行入口。"""
     parser = argparse.ArgumentParser(
@@ -2358,6 +3137,22 @@ def main(argv: list[str] | None = None) -> int:
     p_pdf.add_argument("--title", default="多页 PDF 视觉与文本回归报告", help="HTML 报告主标题")
     p_pdf.add_argument("--fail-on-diff", action="store_true", help="存在任意页面视觉或文本变更（ok=False）时返回退出码 1")
     p_pdf.add_argument("--json", dest="as_json", action="store_true", help="输出 JSON 格式结果")
+
+    p_hist = sub.add_parser("history", help="跨版本视觉回归趋势治理看板（聚合 suite/pdf-diff JSON + 双折线 SVG + 抖动排行）")
+    p_hist.add_argument("--history-dir", type=Path, required=True, help="历史回归 JSON 归档目录")
+    p_hist.add_argument("--out-dir", type=Path, required=True, help="趋势看板与清单输出目录")
+    p_hist.add_argument("--add-report", action="append", default=None, help="可选：归档并纳入统计的 suite/pdf-diff 报告 JSON 路径（可重复指定）")
+    p_hist.add_argument("--title", default="视觉回归跨版本趋势治理看板", help="看板主标题")
+    p_hist.add_argument("--palette", default="warm-editorial", help="OKLCH 预设色板名")
+    p_hist.add_argument("--json", dest="as_json", action="store_true", help="输出 JSON 格式结果")
+
+    p_appr = sub.add_parser("approve", help="受控晋升视觉基线（自动归档旧基线并追加审批日志）")
+    p_appr.add_argument("current_dir", type=Path, help="待晋升的当前图像目录")
+    p_appr.add_argument("baseline_dir", type=Path, help="黄金基线目标目录")
+    p_appr.add_argument("--items", default=None, help="可选：逗号分隔的指定相对路径列表（省略则晋升全部）")
+    p_appr.add_argument("--reviewer", default="design-lead", help="审批人标识")
+    p_appr.add_argument("--note", default="", help="审批备注说明")
+    p_appr.add_argument("--json", dest="as_json", action="store_true", help="输出 JSON 格式结果")
 
     args = parser.parse_args(argv)
 
@@ -2443,6 +3238,46 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  HTML 报告：{res['report_html']}")
         if args.fail_on_diff and not res["ok"]:
             return 1
+        return 0
+
+    if args.command == "history":
+        res = build_regression_history(
+            args.history_dir,
+            args.out_dir,
+            suite_reports=args.add_report,
+            title=args.title,
+            palette_name=args.palette,
+        )
+        if args.as_json:
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+        else:
+            print(
+                f"[visual_diff history] 累计 {res['run_count']} 轮 | "
+                f"ΔSSIM={res['delta_ssim']:+.4f} | Δ通过率={res['delta_pass_rate']:+.2f}% | "
+                f"看板：{res['dashboard_html']}"
+            )
+        return 0
+
+    if args.command == "approve":
+        item_list = (
+            [x.strip() for x in str(args.items).split(",") if x.strip()]
+            if args.items
+            else None
+        )
+        res = approve_visual_baseline(
+            args.current_dir,
+            args.baseline_dir,
+            items=item_list,
+            reviewer=args.reviewer,
+            note=args.note,
+        )
+        if args.as_json:
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+        else:
+            print(
+                f"[visual_diff approve] 已晋升 {res['approved_count']} 个文件（归档旧基线 {res['archived_count']} 个）| "
+                f"审批日志：{res['audit_log']}"
+            )
         return 0
 
     return 0

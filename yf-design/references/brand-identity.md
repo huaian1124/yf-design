@@ -1,4 +1,4 @@
-# 品牌视觉、动态微标与一键发行包、多页 PDF 视觉回归与图钉批注审阅看板 v4（v5.19.0）
+# 品牌视觉、SVG 图标工程、六大触点墙与视觉回归跨版本治理（v5.24.0）
 
 融合原 `design` 的 Logo（55+ 风格）/ CIP（50+ 交付物）/ SVG Icon（15+ 风格）/ Banner 知识库与 `yf-design` 的零 Tailwind OKLCH 色彩引擎。
 
@@ -7,16 +7,17 @@
 1. **品牌检索、12 套结构化徽标与全端图标包（`scripts/brand_kit.py`）**：
    - 先用 `brief`/`search` 匹配行业风格与 OKLCH 十阶品牌色板；`generate-svg` 支持 12 套矢量徽标（含 8 套工作室级结构化徽标 `golden-spiral`/`interlock-knot`/`bauhaus-grid`/`architect-arch`/`prism-fold`/`seal-stamp`/`orbital-ring`/`hexagon` 及 4 套基础几何标），共享 `render_mark_primitives` 原语保证全彩与深/浅单色版一致。
    - `icon-pack` 一键产出 `icon.svg`、真多尺寸 Windows `favicon.ico`（16–256px）、`apple-touch-icon.png`（180×180 不透明）、PWA `icon-192.png` / `icon-512.png` / `icon-512-maskable.png`（≥20% 安全区）与 `manifest.webmanifest`。
+   - `icon-pipeline`（**SVG 图标工程化编译器**，对标 SVGO + Lucide/Tabler）：内置 24 枚标准 `24×24` 矢量图标种子库（也支持传入自定义 SVG 目录），纯 Python XML 剥离 `<script>`/`on*` 危险属性与编辑器冗余元数据、归一化 `viewBox`/`currentColor`，产出 `sprite.svg`、`svg/*.svg`、`icons.d.ts`、`Icon.tsx`、`Icon.vue`、`icons_manifest.json` 及过 `ui_audit` 0E/0W + 320px 零溢出的离线双模式图标速查与视觉重量审计站 `icons-catalog.html`。
 2. **五变体 Logo 套件、出版级 VI 规范书与商务 VI 物料包（`scripts/brand_guide.py` / `yf_design.py brand-guide`）**：
    - `suite` 零外网基于 OKLCH 对比度锁死生成 **6 份可编辑矢量 SVG**（横版主标、竖版堆叠、1:1 纯图标、单色深墨版、纯白反白版、`x` 安全边距网格规范图）、`tokens.css` 与无损透明 RGBA PNG（`@2x` 横/竖标、`512×512` Icon、`64×64` Favicon、`1200×630` OG 卡片）。
    - `guidelines` 产出**离线双模式交互 VI 规范书 HTML**（过 `ui_audit --render` 0E/0W）与 **A4 分页打印 PDF**（含 HEX/RGB/OKLCH/CMYK 四色色卡、WCAG 对比度矩阵、4 误用禁区与 6 大商业样机）。
    - `collateral` 单命令产出全套商用 VI 交付物：**90×54mm 双面印刷名片**（300 DPI 正反 PNG + 3mm 出血/裁切线/套准标/OKLCH 色标条 2 页印刷 PDF）、**A4 企业信纸**（可编辑 `.docx` 与精准单页 `.pdf` 100% 版式同构：页眉表底强调线、无重复右栏品牌名、双端对齐页脚）、**零 CDN 双模式邮件签名**（`email_signature.html`，过 `ui_audit` 0E/0W）、**1280×640 GitHub/社媒头图**及可选全端图标包。
    - `deck`（**品牌 VI 与数据提案专用 `.pptx`**，与通用幻灯片工具正交）：基于 `python-pptx` 一键生成 **8 页原生可编辑 16:9 宽屏品牌提案演示文稿**（封面 / 定位原则 / 标志规范 / OKLCH 色彩与 WCAG+APCA 矩阵 / 排印字阶表与 8px 标尺 / 内置 `viz_editorial` 商业数据叙事 / `collateral` 实景物料展呈 / 深色联络页 + 矢量 QR 码）。
    - `portal`（**离线一站式企业品牌门户站 `build_brand_portal`**，对标 Frontify，严守 AST 解耦不引入 `poster`/`thesis_audit`）：单命令生成独立便携的 `index.html` + `assets/` + `portal_manifest.json`，整合 6 变体 Logo 底色试装器、OKLCH 四色制与实时 CVD 仿真、排印试排、EC-H 嵌标 QR、真实物料/3D 样机灯箱画廊与 8 页 `.pptx` 提案中心，过 `ui_audit --render` 0E/0W + R17–R20。
-   - `motion` & `package`（**动态品牌微标与企业级一键发行打包器**，同守 AST 隔离）：`motion` 基于 12 套徽标生成 `reveal`/`pulse`/`orbit` 3 种动效预设的纯 CSS 动画 SVG（含 `@media (prefers-reduced-motion: reduce)` 无障碍降级）、2x 超采样循环 GIF + 24 位 APNG 与 1×6 关键帧审阅带；`package` 一键串联 8 大品牌交付目录（Logo 套件、全端图标、EC-H 嵌标 QR、动态微标、VI 规范书、商务物料、8 页 PPTX 与品牌门户站），写出 `BRAND_README.md`、`SHA256SUMS.txt` 并打包校验 `.zip`。
+   - `motion`、`touchpoints` & `package`（**动态微标、6 大商业触点展示墙与企业级一键发行打包器**，同守 AST 隔离不引入 `poster`/`thesis_audit`）：`motion` 基于 12 套徽标生成 `reveal`/`pulse`/`orbit` 3 种动效预设的减动效 SVG、2x 循环 GIF + APNG 与 1×6 关键帧带；`touchpoints` 安全联动 `mockup_engine.py`（含 `bottle-cylinder`/`apparel-hoodie`/`laptop-desk`/`phone-stand`）+ 文具与动态 QR 卡片一键输出 6 张商业触点单图、`2400×1500` 总览墙 `touchpoints_wall.png` 与过 `ui_audit` 0E 的客户提案页 `touchpoints.html`；`package` 一键串联 8 大品牌交付目录（传 `--include-touchpoints` 额外并入 `09_Touchpoints/`），写出 `BRAND_README.md`、`SHA256SUMS.txt` 并打包校验 `.zip`。
 3. **零依赖 ISO/IEC 18004 矢量 QR Code SVG（Version 1–10、EC `L`/`M`/`Q`/`H` 与中心品牌嵌标）**：用 `brand_kit.py generate-qr`（底层 `scripts/qr_svg.py`）纯标准库生成 Version 1–10 全部 4 级纠错（`L` 7% / `M` 15% / `Q` 25% / `H` 30%）矢量二维码；传 `--logo-style <12风格>` 自动升档 `EC=H` 与 `min_version=4`、在整数网格干净挖空中心 `<=14%` 安全区并嵌入品牌矢量徽标，经 OpenCV `QRCodeDetector` 真扫码 100% 验证。
 4. **感知像素/目录/多页 PDF 视觉回归（`scripts/visual_diff.py`）、图钉批注审阅看板 v4（`scripts/review_board.py`）与 11 阶段编排+门禁（`scripts/project_bundle.py`）**：
-   - `visual_diff.py`（`yf_design.py visual-diff`）提供单图 `compare`、目录回归套件 `suite` 与**多页 PDF 视觉+文本双层回归 `pdf-diff`（`compare_pdfs`，对标 `pdf-diff` / `DiffPDF`）**：用 PyMuPDF 逐页栅格化并执行文本层 `unified_diff`，按 `CHANGED → ADDED_PAGE → REMOVED_PAGE → IDENTICAL` 置顶排序输出逐页热力图、JSON 与过 `ui_audit` 0E/0W + R17–R20 的双模式 `pdf_diff_report.html`。
+   - `visual_diff.py`（`yf_design.py visual-diff`）提供单图 `compare`、目录回归套件 `suite`、**多页 PDF 视觉+文本双层回归 `pdf-diff`**（按 `CHANGED → ADDED_PAGE → REMOVED_PAGE → IDENTICAL` 置顶排序输出热力图与双模式 HTML）、**跨版本趋势治理面板 `history`**（聚合多轮 `suite`/`pdf-diff` JSON 绘双折线纯 SVG 趋势图、计算环比增量与高频抖动资产榜，过 `ui_audit` 0E/0W + 320px 零溢出）与**原子基线审批 `approve`**（拒绝同目录覆写、自动备份旧基线至 `.baseline_archive/<UTC>/` 并追加 `baseline_audit_log.json`）。
    - `review_board.py` v4 在三视图对比与 6 领域筛选基础上，升级为**交互式图钉批注审阅看板（对标 `reviewjs/annotate`）**：支持 `--annotations` 预加载、灯箱内点击落针记录精确百分比坐标 `(x_pct, y_pct)` 与 `P0/P1/P2` 严重度、勾选已解决、导入/导出标准 `review_annotations.json` 与一键复制 AI 返工摘要，浅/深/320px 严格过 `ui_audit --render` 0E/0W + R17–R20。
    - `project_bundle.py` 串联四大模块 **11 个阶段**并在收尾自动执行企业级 **5 维交付前门禁 `preflight_bundle`**（Brand DNA 与 Tailwind 拦截、`example.org`/`TODO` 占位符泄漏拦截、UI 静态+APCA `Lc` 核验、PyMuPDF 全 PDF 页数完整性、位图分辨率下限），并支持 `preflight --baseline-dir <dir> --strict` 接入第 6 维视觉回归门禁。
 5. **AI Logo 与多平台 Banner**：AI 生图要求纯白底（`#FFFFFF`）、居中留白 20%、无样机透视；多平台 Banner 可用 `poster_factory.py build --template social-cover --platforms wechat,xiaohongshu,github` 或 `brand_guide.py collateral`。
@@ -27,6 +28,7 @@
 # 12 套结构化徽标与全端图标包（.ico + Apple Touch + PWA + webmanifest）
 python -X utf8 "<技能目录>/scripts/brand_kit.py" generate-svg --brand "青瓷工坊" --subtitle "CELADON STUDIO" --style golden-spiral --palette celadon-craft --out brand-logo.svg
 python -X utf8 "<技能目录>/scripts/brand_kit.py" icon-pack --brand "青瓷工坊" --style golden-spiral --palette celadon-craft --out-dir dist/icons --json
+python -X utf8 "<技能目录>/scripts/brand_kit.py" icon-pipeline --brand "青瓷工坊" --palette celadon-craft --out-dir dist/icon-system --json
 
 # 零 API 五变体 Logo 套件、VI 规范书与全套商务 VI 物料包（名片 3mm 出血 PDF / A4 信纸 / 邮件签名 / 头图）
 python -X utf8 "<技能目录>/scripts/brand_guide.py" suite --brand "青瓷工坊" --subtitle "CELADON STUDIO" --style seal-stamp --palette celadon-craft --out-dir dist/brand-suite
@@ -35,7 +37,8 @@ python -X utf8 "<技能目录>/scripts/brand_guide.py" collateral --brand "青�
 python -X utf8 "<技能目录>/scripts/brand_guide.py" deck --brand "青瓷工坊" --subtitle "CELADON STUDIO" --style golden-spiral --palette celadon-craft --collateral-dir dist/collateral --out dist/brand_proposal.pptx --json
 python -X utf8 "<技能目录>/scripts/brand_guide.py" portal --brand "青瓷工坊" --subtitle "CELADON STUDIO" --style golden-spiral --palette celadon-craft --collateral-dir dist/collateral --deck-path dist/brand_proposal.pptx --out-dir dist/brand-portal --json
 python -X utf8 "<技能目录>/scripts/brand_guide.py" motion --brand "青瓷工坊" --style golden-spiral --palette celadon-craft --preset reveal --out-dir dist/brand-motion --json
-python -X utf8 "<技能目录>/scripts/brand_guide.py" package --brand "青瓷工坊" --style golden-spiral --palette celadon-craft --out-dir dist/brand-release-out --json
+python -X utf8 "<技能目录>/scripts/brand_guide.py" touchpoints --brand "青瓷工坊" --style golden-spiral --palette celadon-craft --out-dir dist/brand-touchpoints --json
+python -X utf8 "<技能目录>/scripts/brand_guide.py" package --brand "青瓷工坊" --style golden-spiral --palette celadon-craft --include-touchpoints --out-dir dist/brand-release-out --json
 
 # 11 阶段全栈编排与企业级交付前门禁（含可选 --baseline-dir 视觉回归）
 python -X utf8 "<技能目录>/scripts/project_bundle.py" init ./flagship-proj --mode flagship --brand-name "青瓷工坊"
@@ -45,6 +48,8 @@ python -X utf8 "<技能目录>/scripts/project_bundle.py" preflight ./flagship-p
 # 目录/多页 PDF 视觉回归（suite / pdf-diff）、EC-H 嵌标 QR 与图钉批注审阅看板 v4
 python -X utf8 "<技能目录>/scripts/visual_diff.py" suite ./baseline-shots ./current-shots --out-dir dist/vdiff-report --fail-on-diff --json
 python -X utf8 "<技能目录>/scripts/visual_diff.py" pdf-diff ./baseline.pdf ./current.pdf --out-dir dist/pdf-diff --fail-on-diff --json
+python -X utf8 "<技能目录>/scripts/visual_diff.py" history --history-dir ./vdiff-history --out-dir dist/vdiff-dashboard --add-report dist/vdiff-report/diff_report.json --json
+python -X utf8 "<技能目录>/scripts/visual_diff.py" approve ./current-shots ./baseline-shots --reviewer "lead" --note "批准视觉升级" --json
 python -X utf8 "<技能目录>/scripts/brand_kit.py" generate-qr "https://github.com/huaian1124/yf-design" --palette celadon-craft --ec H --logo-style golden-spiral --logo-brand "青瓷工坊" --out qr_branded.svg
 python -X utf8 "<技能目录>/scripts/review_board.py" ./project-dist --out ./project-dist/review.html --annotations ./review_annotations.json --compare "改版前后对比|./before.png|./after.png|改版前|改版后" --palette warm-editorial --json
 ```
