@@ -40,6 +40,7 @@ TEMPLATES = (
     "neurips",
     "nsfc-proposal",
     "academic-cv",
+    "rebuttal",
 )
 CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 
@@ -975,6 +976,57 @@ def generate_latex_project(
             + "  \\par\\vspace{6pt}{\\large\\bfseries\\color{yfAccentDark}#1}\\par\\vspace{1.5pt}{\\color{yfAccent}\\hrule height 0.75pt}\\vspace{5pt}%\n"
             + "}\n"
         )
+    elif tpl == "rebuttal":
+        reb_ms_id = _esc_tex(spec.get("manuscript_id") or "")
+        reb_journal = _esc_tex(spec.get("journal") or "")
+        reb_hdr_l = " · ".join(x for x in (reb_journal, reb_ms_id) if x) or "Response to Reviewers"
+        reb_hdr_r = _esc_tex(_smart_short_title(str(spec.get("title") or "Point-by-Point Response"), max_len=40))
+        preamble = (
+            "\\documentclass[10.5pt,a4paper]{article}\n"
+            + cjk_pkg
+            + "\\usepackage[top=2.1cm,bottom=2.1cm,left=2.1cm,right=2.1cm,headheight=14pt]{geometry}\n"
+            + "\\usepackage{amsmath,amssymb,booktabs,graphicx,xcolor,hyperref,caption,fancyhdr,setspace}\n"
+            + "\\input{yf-colors.tex}\n"
+            + "\\definecolor{rebCommentBar}{HTML}{4A6B8A}\n"
+            + "\\definecolor{rebCommentBg}{HTML}{F3F6FA}\n"
+            + "\\definecolor{rebRevisionBar}{HTML}{B85D3B}\n"
+            + "\\definecolor{rebRevisionBg}{HTML}{FBF5F2}\n"
+            + "\\setlength{\\parindent}{0pt}\n"
+            + "\\setlength{\\parskip}{4pt}\n"
+            + "\\setstretch{1.22}\n"
+            + "\\pagestyle{fancy}\n"
+            + "\\fancyhf{}\n"
+            + f"\\fancyhead[L]{{\\footnotesize\\color{{yfMuted}}{reb_hdr_l}}}\n"
+            + f"\\fancyhead[R]{{\\footnotesize\\color{{yfMuted}}{reb_hdr_r}}}\n"
+            + "\\fancyfoot[C]{\\footnotesize\\color{yfMuted}Page \\thepage}\n"
+            + "\\renewcommand{\\headrulewidth}{0.4pt}\n"
+            + "\\renewcommand{\\footrulewidth}{0pt}\n"
+            + "\\hypersetup{colorlinks=true,linkcolor=yfAccentDark,citecolor=yfAccentDark,urlcolor=yfAccentDark}\n"
+            + "\\captionsetup{font=small,labelfont=bf}\n"
+            + "\\newcommand{\\rebsection}[1]{%\n"
+            + "  \\par\\vspace{10pt}{\\large\\bfseries\\color{yfAccentDark}#1}\\par\\vspace{2pt}{\\color{yfAccent}\\hrule height 0.8pt}\\vspace{5pt}%\n"
+            + "}\n"
+            + "\\newcommand{\\rebcomment}[2]{%\n"
+            + "  \\par\\vspace{4pt}\\noindent\n"
+            + "  {\\color{rebCommentBar}\\vrule width 2.6pt}%\n"
+            + "  \\colorbox{rebCommentBg}{%\n"
+            + "    \\parbox{\\dimexpr\\linewidth-2.6pt-2\\fboxsep\\relax}{%\n"
+            + "      {\\footnotesize\\bfseries\\color{rebCommentBar}#1}\\par\\vspace{2pt}%\n"
+            + "      {\\small\\color{yfInk}#2}%\n"
+            + "    }%\n"
+            + "  }\\par\\vspace{4pt}%\n"
+            + "}\n"
+            + "\\newcommand{\\rebrevision}[2]{%\n"
+            + "  \\par\\vspace{3pt}\\noindent\n"
+            + "  {\\color{rebRevisionBar}\\vrule width 2.6pt}%\n"
+            + "  \\colorbox{rebRevisionBg}{%\n"
+            + "    \\parbox{\\dimexpr\\linewidth-2.6pt-2\\fboxsep\\relax}{%\n"
+            + "      {\\footnotesize\\bfseries\\color{rebRevisionBar}#1}\\par\\vspace{2pt}%\n"
+            + "      {\\small\\itshape\\color{yfInk}#2}%\n"
+            + "    }%\n"
+            + "  }\\par\\vspace{5pt}%\n"
+            + "}\n"
+        )
     else:  # arxiv
         preamble = (
             "\\documentclass[11pt,a4paper]{article}\n"
@@ -1670,6 +1722,102 @@ def generate_latex_project(
         if summary_raw:
             doc_lines.append(f"\\noindent{{\\small\\color{{yfInk}}{_inline(summary_raw)}}}\\par\\vspace{{4pt}}")
         doc_lines.extend(_render_academic_cv_body_tex(spec, has_cjk=has_cjk, inline_fn=_inline))
+    elif tpl == "rebuttal":
+        blind_mode = str(spec.get("blind_mode") or "single-blind").strip().lower()
+        is_double_blind = blind_mode in ("double-blind", "double", "anonymous", "blind")
+        reb_ms_id = _esc_tex(spec.get("manuscript_id") or "")
+        reb_journal = _esc_tex(spec.get("journal") or "")
+        reb_author_clean = re.sub(r"\s*\\and\s*", ", ", authors_tex)
+        reb_author_line = "Anonymous Authors" if is_double_blind else reb_author_clean
+        reb_affil_line = "" if is_double_blind else affil
+        meta_bits: list[str] = []
+        if reb_journal:
+            meta_bits.append(f"\\textbf{{Journal / Venue:}} {reb_journal}")
+        if reb_ms_id:
+            meta_bits.append(f"\\textbf{{Manuscript ID:}} {reb_ms_id}")
+        if date_str:
+            meta_bits.append(f"\\textbf{{Date:}} {date_str}")
+        doc_lines.extend([
+            "\\begin{document}",
+            "{\\centering\\small\\bfseries\\color{yfAccentDark} POINT-BY-POINT RESPONSE TO REVIEWERS\\par}",
+            f"\\vspace{{4pt}}{{\\centering\\Large\\bfseries\\color{{yfInk}} {title}\\par}}",
+            (
+                "\\vspace{4pt}{\\centering\\footnotesize\\color{yfMuted} "
+                + " \\;\\textbar\\; ".join(meta_bits)
+                + "\\par}"
+            ) if meta_bits else "",
+            f"\\vspace{{3pt}}{{\\centering\\small\\color{{yfInk}} {reb_author_line}\\par}}" if reb_author_line else "",
+            f"\\vspace{{1pt}}{{\\centering\\footnotesize\\color{{yfMuted}} {reb_affil_line}\\par}}" if reb_affil_line else "",
+            "\\vspace{6pt}{\\color{yfAccent}\\hrule height 1.0pt}\\vspace{8pt}",
+        ])
+
+        cover_raw = spec.get("cover_letter")
+        if cover_raw:
+            doc_lines.append("\\rebsection{Cover Letter to the Editor}")
+            cover_paras = cover_raw if isinstance(cover_raw, list) else [p.strip() for p in str(cover_raw).split("\n\n") if p.strip()]
+            for cp in cover_paras:
+                doc_lines.append(_inline(cp) + "\\par")
+
+        reviewers = spec.get("reviewers") if isinstance(spec.get("reviewers"), list) else []
+        index_rows: list[tuple[str, str, str, str]] = []
+        for r_i, rev in enumerate(reviewers, start=1):
+            if not isinstance(rev, dict):
+                continue
+            r_name = str(rev.get("name") or f"Reviewer {r_i}")
+            for p_i, pt in enumerate(rev.get("points") or [], start=1):
+                if not isinstance(pt, dict):
+                    continue
+                pid = str(pt.get("id") or f"R{r_i}.C{p_i}")
+                loc = str(pt.get("location") or "—")
+                st = str(pt.get("status") or "Revised")
+                index_rows.append((pid, r_name, loc, st))
+
+        if index_rows:
+            doc_lines.extend([
+                "\\rebsection{Summary of Revisions}",
+                "\\begin{center}",
+                "\\small",
+                "\\begin{tabular}{p{0.14\\linewidth}p{0.20\\linewidth}p{0.42\\linewidth}p{0.15\\linewidth}}",
+                "\\toprule",
+                "\\textbf{Point ID} & \\textbf{Reviewer} & \\textbf{Location in Manuscript} & \\textbf{Status} \\\\",
+                "\\midrule",
+            ])
+            for pid, r_name, loc, st in index_rows:
+                doc_lines.append(
+                    f"{_esc_tex(pid)} & {_esc_tex(r_name)} & {_esc_tex(loc)} & \\textbf{{{_esc_tex(st)}}} \\\\"
+                )
+            doc_lines.extend([
+                "\\bottomrule",
+                "\\end{tabular}",
+                "\\end{center}\\vspace{4pt}",
+            ])
+
+        for r_i, rev in enumerate(reviewers, start=1):
+            if not isinstance(rev, dict):
+                continue
+            r_name = str(rev.get("name") or f"Reviewer {r_i}")
+            doc_lines.append(f"\\rebsection{{Response to {_esc_tex(r_name)}}}")
+            if rev.get("summary"):
+                doc_lines.append(_inline(rev["summary"]) + "\\par\\vspace{3pt}")
+            for p_i, pt in enumerate(rev.get("points") or [], start=1):
+                if not isinstance(pt, dict):
+                    continue
+                pid = str(pt.get("id") or f"R{r_i}.C{p_i}")
+                loc = str(pt.get("location") or "").strip()
+                st = str(pt.get("status") or "Revised").strip()
+                hdr_parts = [f"Comment {pid}"]
+                if st:
+                    hdr_parts.append(f"[{st}]")
+                if loc:
+                    hdr_parts.append(f"({loc})")
+                doc_lines.append(f"\\rebcomment{{{_esc_tex(' '.join(hdr_parts))}}}{{{_inline(pt.get('comment') or '')}}}")
+                resp_txt = pt.get("response") or ""
+                if resp_txt:
+                    doc_lines.append(f"\\noindent\\textbf{{\\color{{yfAccentDark}}Author Response:}} {_inline(resp_txt)}\\par")
+                rev_txt = pt.get("revision") or ""
+                if rev_txt:
+                    rev_hdr = f"Revised Manuscript Excerpt ({loc})" if loc else "Revised Manuscript Excerpt"
+                    doc_lines.append(f"\\rebrevision{{{_esc_tex(rev_hdr)}}}{{{_inline(rev_txt)}}}")
     else:
         doc_lines.extend([
             f"\\title{{{title}}}",

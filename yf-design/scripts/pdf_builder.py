@@ -1137,6 +1137,329 @@ def build_academic_cv_html(
 </html>"""
 
 
+def build_rebuttal_html(
+    spec: dict[str, Any],
+    *,
+    palette_name: str | None = None,
+) -> str:
+    """将审稿意见逐条回复信 JSON 渲染为零 CDN、双模式/A4 打印友好的出版级 HTML（与 LaTeX rebuttal 同源）。"""
+    pal_name = palette_name or spec.get("palette") or "academic-paper"
+    theme = resolve_theme(palette_name=pal_name)
+    assert theme is not None
+
+    blind_mode = str(spec.get("blind_mode") or "single-blind").strip().lower()
+    is_double_blind = blind_mode in ("double-blind", "double", "anonymous", "blind")
+
+    title = html.escape(str(spec.get("title") or "Point-by-Point Response to Reviewers"))
+    ms_id = html.escape(str(spec.get("manuscript_id") or ""))
+    journal = html.escape(str(spec.get("journal") or ""))
+    date_str = html.escape(str(spec.get("date") or ""))
+    authors_raw = spec.get("authors") or spec.get("author") or []
+    if is_double_blind:
+        authors_str = "Anonymous Authors"
+        affil_str = ""
+    else:
+        authors_str = (
+            ", ".join(str(a).strip() for a in authors_raw if str(a).strip())
+            if isinstance(authors_raw, list)
+            else str(authors_raw or "").strip()
+        )
+        affil_str = str(spec.get("affiliation") or "").strip()
+
+    meta_items: list[str] = []
+    if journal:
+        meta_items.append(f"<span><strong>Journal / Venue:</strong> {journal}</span>")
+    if ms_id:
+        meta_items.append(f"<span><strong>Manuscript ID:</strong> {ms_id}</span>")
+    if date_str:
+        meta_items.append(f"<span><strong>Date:</strong> {date_str}</span>")
+    meta_items.append(
+        f'<span class="blind-badge">{"Double-Blind (Anonymized)" if is_double_blind else "Single-Blind"}</span>'
+    )
+
+    body_blocks: list[str] = [
+        '<header class="reb-header">',
+        '<div class="reb-eyebrow">POINT-BY-POINT RESPONSE TO REVIEWERS</div>',
+        f"<h1>{title}</h1>",
+        f'<div class="reb-meta">{" &middot; ".join(meta_items)}</div>',
+    ]
+    if authors_str:
+        body_blocks.append(f'<div class="reb-authors">{html.escape(authors_str)}</div>')
+    if affil_str:
+        body_blocks.append(f'<div class="reb-affil">{html.escape(affil_str)}</div>')
+    body_blocks.append("</header>")
+
+    cover_raw = spec.get("cover_letter")
+    if cover_raw:
+        cover_paras = cover_raw if isinstance(cover_raw, list) else [p.strip() for p in str(cover_raw).split("\n\n") if p.strip()]
+        cover_html = "".join(f"<p>{html.escape(str(p))}</p>" for p in cover_paras)
+        body_blocks.append(f'<section class="reb-sec"><h2>Cover Letter to the Editor</h2>{cover_html}</section>')
+
+    reviewers = spec.get("reviewers") if isinstance(spec.get("reviewers"), list) else []
+    index_rows: list[str] = []
+    for r_i, rev in enumerate(reviewers, start=1):
+        if not isinstance(rev, dict):
+            continue
+        r_name = str(rev.get("name") or f"Reviewer {r_i}")
+        for p_i, pt in enumerate(rev.get("points") or [], start=1):
+            if not isinstance(pt, dict):
+                continue
+            pid = html.escape(str(pt.get("id") or f"R{r_i}.C{p_i}"))
+            loc = html.escape(str(pt.get("location") or "—"))
+            st = html.escape(str(pt.get("status") or "Revised"))
+            index_rows.append(
+                f"<tr><td><strong>{pid}</strong></td><td>{html.escape(r_name)}</td><td>{loc}</td>"
+                f'<td><span class="status-pill">{st}</span></td></tr>'
+            )
+
+    if index_rows:
+        body_blocks.append(
+            '<section class="reb-sec"><h2>Summary of Revisions</h2>'
+            '<table class="reb-table"><thead><tr>'
+            "<th>Point ID</th><th>Reviewer</th><th>Location in Manuscript</th><th>Status</th>"
+            f"</tr></thead><tbody>{''.join(index_rows)}</tbody></table></section>"
+        )
+
+    for r_i, rev in enumerate(reviewers, start=1):
+        if not isinstance(rev, dict):
+            continue
+        r_name = html.escape(str(rev.get("name") or f"Reviewer {r_i}"))
+        sec_parts = [f'<section class="reb-sec"><h2>Response to {r_name}</h2>']
+        if rev.get("summary"):
+            sec_parts.append(f'<p class="reb-summary">{html.escape(str(rev["summary"]))}</p>')
+        for p_i, pt in enumerate(rev.get("points") or [], start=1):
+            if not isinstance(pt, dict):
+                continue
+            pid = html.escape(str(pt.get("id") or f"R{r_i}.C{p_i}"))
+            loc = html.escape(str(pt.get("location") or "").strip())
+            st = html.escape(str(pt.get("status") or "Revised").strip())
+            comment = html.escape(str(pt.get("comment") or ""))
+            response = html.escape(str(pt.get("response") or ""))
+            revision = html.escape(str(pt.get("revision") or ""))
+
+            loc_html = f'<span class="reb-loc">{loc}</span>' if loc else ""
+            sec_parts.append('<article class="reb-point">')
+            sec_parts.append(
+                '<div class="reb-comment-box">'
+                f'<div class="reb-box-head"><span>Comment {pid}</span>'
+                f'<div>{loc_html}<span class="status-pill">{st}</span></div></div>'
+                f"<p>{comment}</p></div>"
+            )
+            if response:
+                sec_parts.append(
+                    f'<div class="reb-response"><strong>Author Response:</strong> {response}</div>'
+                )
+            if revision:
+                rev_lbl = f"Revised Manuscript Excerpt ({loc})" if loc else "Revised Manuscript Excerpt"
+                sec_parts.append(
+                    '<div class="reb-revision-box">'
+                    f'<div class="reb-rev-head">{rev_lbl}</div>'
+                    f"<p>{revision}</p></div>"
+                )
+            sec_parts.append("</article>")
+        sec_parts.append("</section>")
+        body_blocks.append("\n".join(sec_parts))
+
+    accent = theme["accent"]
+    accent_dark = theme["semantic"].get("accent_dark", accent)
+    ink = theme.get("ink") or theme["semantic"].get("text_primary", "#1E293B")
+    muted = theme["semantic"].get("text_secondary", "#475569")
+    border = theme["semantic"].get("border_subtle", "#CBD5E1")
+    running_hdr = _esc_css_string(str(spec.get("title") or "Response to Reviewers")[:44])
+
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{title}</title>
+<style>
+:root {{
+  --reb-bg: #ffffff;
+  --reb-ink: {ink};
+  --reb-muted: {muted};
+  --reb-accent: {accent};
+  --reb-accent-dark: {accent_dark};
+  --reb-border: {border};
+  --reb-comment-bar: #4A6B8A;
+  --reb-comment-bg: #F3F6FA;
+  --reb-revision-bar: #B85D3B;
+  --reb-revision-bg: #FBF5F2;
+}}
+@media (prefers-color-scheme: dark) {{
+  :root {{
+    --reb-bg: #12151B;
+    --reb-ink: #E8ECF2;
+    --reb-muted: #A4B0C0;
+    --reb-border: #2C3442;
+    --reb-comment-bar: #7FA5C8;
+    --reb-comment-bg: #1A222E;
+    --reb-revision-bar: #D98566;
+    --reb-revision-bg: #271D1A;
+  }}
+}}
+@page {{
+  size: A4;
+  margin: 20mm 20mm 21mm 20mm;
+  @top-right {{ content: "{running_hdr}"; font-size: 8pt; color: #64748b; }}
+  @bottom-center {{ content: "Page " counter(page); font-size: 8.5pt; color: #64748b; }}
+}}
+* {{ box-sizing: border-box; }}
+body {{
+  margin: 0;
+  background: var(--reb-bg);
+  color: var(--reb-ink);
+  font-family: 'Noto Serif SC', 'Source Han Serif SC', Georgia, 'Times New Roman', serif;
+  font-size: 10.2pt;
+  line-height: 1.58;
+}}
+.reb-page {{
+  max-width: 820px;
+  margin: 0 auto;
+  padding: 26px 28px 42px;
+}}
+.reb-header {{
+  text-align: center;
+  padding-bottom: 12pt;
+  border-bottom: 1.4pt solid var(--reb-accent);
+  margin-bottom: 16pt;
+}}
+.reb-eyebrow {{
+  font-family: 'Noto Sans SC', 'Segoe UI', sans-serif;
+  font-size: 8.4pt;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--reb-accent-dark);
+  margin-bottom: 5pt;
+}}
+.reb-header h1 {{
+  margin: 0 0 6pt;
+  font-size: 15.5pt;
+  line-height: 1.3;
+  color: var(--reb-ink);
+}}
+.reb-meta {{
+  font-family: 'Noto Sans SC', 'Segoe UI', sans-serif;
+  font-size: 8.6pt;
+  color: var(--reb-muted);
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8pt;
+  align-items: center;
+}}
+.reb-authors {{
+  margin-top: 6pt;
+  font-size: 9.8pt;
+  font-weight: 600;
+}}
+.reb-affil {{
+  margin-top: 2pt;
+  font-size: 8.8pt;
+  color: var(--reb-muted);
+}}
+.blind-badge, .status-pill {{
+  display: inline-block;
+  padding: 1.5pt 6pt;
+  border-radius: 3pt;
+  font-family: 'Noto Sans SC', 'Segoe UI', sans-serif;
+  font-size: 7.8pt;
+  font-weight: 600;
+  background: var(--reb-comment-bg);
+  color: var(--reb-accent-dark);
+  border: 0.6pt solid var(--reb-border);
+}}
+.reb-sec {{
+  margin-top: 14pt;
+}}
+.reb-sec h2 {{
+  font-family: 'Noto Sans SC', 'Segoe UI', sans-serif;
+  font-size: 11.4pt;
+  color: var(--reb-accent-dark);
+  margin: 0 0 7pt;
+  padding-bottom: 3pt;
+  border-bottom: 0.8pt solid var(--reb-accent);
+  break-after: avoid;
+}}
+.reb-table {{
+  width: 100%;
+  border-collapse: collapse;
+  font-family: 'Noto Sans SC', 'Segoe UI', sans-serif;
+  font-size: 8.8pt;
+  margin-bottom: 10pt;
+  border-top: 1.2pt solid var(--reb-ink);
+  border-bottom: 1.2pt solid var(--reb-ink);
+}}
+.reb-table th {{
+  text-align: left;
+  padding: 5pt 6pt;
+  border-bottom: 0.7pt solid var(--reb-ink);
+  font-weight: 700;
+}}
+.reb-table td {{
+  padding: 4.5pt 6pt;
+  vertical-align: top;
+}}
+.reb-point {{
+  margin: 10pt 0 13pt;
+  break-inside: avoid;
+}}
+.reb-comment-box {{
+  border-left: 3pt solid var(--reb-comment-bar);
+  background: var(--reb-comment-bg);
+  padding: 7pt 10pt;
+  margin-bottom: 6pt;
+}}
+.reb-box-head {{
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8pt;
+  font-family: 'Noto Sans SC', 'Segoe UI', sans-serif;
+  font-size: 8.6pt;
+  font-weight: 700;
+  color: var(--reb-comment-bar);
+  margin-bottom: 4pt;
+}}
+.reb-loc {{
+  font-weight: 500;
+  color: var(--reb-muted);
+  margin-right: 6pt;
+}}
+.reb-comment-box p, .reb-revision-box p {{
+  margin: 0;
+}}
+.reb-response {{
+  margin: 5pt 0 6pt;
+}}
+.reb-revision-box {{
+  border-left: 3pt solid var(--reb-revision-bar);
+  background: var(--reb-revision-bg);
+  padding: 7pt 10pt;
+  font-style: italic;
+}}
+.reb-rev-head {{
+  font-family: 'Noto Sans SC', 'Segoe UI', sans-serif;
+  font-style: normal;
+  font-size: 8.3pt;
+  font-weight: 700;
+  color: var(--reb-revision-bar);
+  margin-bottom: 3pt;
+}}
+@media print {{
+  body {{ background: #ffffff; color: #111827; }}
+  .reb-page {{ max-width: none; padding: 0; }}
+}}
+</style>
+</head>
+<body>
+<main class="reb-page">
+{"".join(body_blocks)}
+</main>
+</body>
+</html>"""
+
+
 def render_paper_html(
     spec: dict[str, Any],
     *,
@@ -1152,6 +1475,8 @@ def render_paper_html(
     tpl_name = str(spec.get("template") or spec.get("latex_template") or "").strip().lower()
     if tpl_name == "academic-cv":
         return build_academic_cv_html(spec, palette_name=pal_name)
+    if tpl_name == "rebuttal":
+        return build_rebuttal_html(spec, palette_name=pal_name)
     is_thesis = is_thesis_template(tpl_name)
     thesis_meta = resolve_thesis_meta(spec, template_name=tpl_name) if is_thesis else None
     formal_thesis = bool(thesis_meta["formal_thesis_mode"]) if thesis_meta else False

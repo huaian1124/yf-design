@@ -25,6 +25,9 @@ CLINICAL_OMICS_PANEL_TYPES: frozenset[str] = frozenset({
     "chord_circos",
     "manhattan_qq",
     "dca_calibration",
+    "dotplot_sc",
+    "rcs_spline",
+    "nomogram",
 })
 
 
@@ -4570,13 +4573,1025 @@ def _draw_dca_calibration(
     }
 
 
+def _build_sequential_academic_cmap(low_hex: str, mid_hex: str, high_hex: str):
+    """构建学术低饱和顺序色图（浅暖纸白 — 柔和过渡 — 深青/暖赤陶），杜绝 rainbow/jet。"""
+    from matplotlib.colors import LinearSegmentedColormap
+
+    def _to_unit(hx: str, fb: str) -> tuple[float, float, float]:
+        r, g, b = palette._parse_hex(hx, fallback=fb)
+        return (r / 255.0, g / 255.0, b / 255.0)
+
+    c0 = _to_unit(low_hex, "F5F3EE")
+    c1 = _to_unit(mid_hex, "C97B5A")
+    c2 = _to_unit(high_hex, "7D241C")
+    return LinearSegmentedColormap.from_list("yf_academic_seq", [c0, c1, c2], N=256)
+
+
+def _draw_dotplot_sc(
+    ax,
+    panel: dict[str, Any],
+    colors: list[str],
+    theme: dict[str, Any],
+) -> dict[str, Any]:
+    """Scanpy/Seurat 级单细胞标志基因气泡点图（单 ax 内置双图例 + 基因通路分组色带与括号）。"""
+    from matplotlib.colors import Normalize
+    from matplotlib.patches import Rectangle
+
+    cell_types_in = panel.get("cell_types") or panel.get("groups")
+    genes_in = panel.get("genes") or panel.get("markers")
+    raw_pct = panel.get("pct_expressed")
+    raw_expr = panel.get("mean_expression")
+    if not cell_types_in or not genes_in or raw_pct is None or raw_expr is None:
+        raise ValueError("dotplot_sc 需要提供 cell_types、genes、pct_expressed 与 mean_expression")
+
+    cell_types = [str(c) for c in cell_types_in]
+    genes = [str(g) for g in genes_in]
+    transpose = bool(panel.get("transpose", False))
+
+    pct_mat = np.asarray(raw_pct, dtype=float)
+    expr_mat = np.asarray(raw_expr, dtype=float)
+    if pct_mat.ndim != 2 or expr_mat.ndim != 2:
+        raise ValueError("dotplot_sc 的 pct_expressed 与 mean_expression 必须为二维矩阵")
+    if pct_mat.shape != expr_mat.shape:
+        raise ValueError(f"dotplot_sc 矩阵维度不一致：pct={pct_mat.shape}, expr={expr_mat.shape}")
+
+    expected_shape = (len(cell_types), len(genes))
+    if pct_mat.shape == (len(genes), len(cell_types)) and len(cell_types) != len(genes) and transpose:
+        pct_mat = pct_mat.T
+        expr_mat = expr_mat.T
+    if pct_mat.shape != expected_shape:
+        raise ValueError(
+            f"dotplot_sc 矩阵维度 {pct_mat.shape} 与 (cell_types={len(cell_types)}, genes={len(genes)}) 不匹配"
+        )
+    if np.any(~np.isfinite(pct_mat)) or np.any(~np.isfinite(expr_mat)):
+        raise ValueError("dotplot_sc 矩阵元素必须为有限数值")
+
+    # 自动识别 0-1 或 0-100 表达比例并归一化至 [0, 100]
+    pct_max_raw = float(np.max(pct_mat))
+    if 0.0 <= float(np.min(pct_mat)) and pct_max_raw <= 1.0 + 1e-9:
+        pct_mat = pct_mat * 100.0
+    pct_mat = np.clip(pct_mat, 0.0, 100.0)
+
+    # 可选按基因 Z-score 标准化
+    is_zscore = bool(panel.get("z_score", False))
+    if is_zscore:
+        mu = np.mean(expr_mat, axis=0, keepdims=True)
+        sd = np.std(expr_mat, axis=0, keepdims=True)
+        sd = np.where(sd < 1e-9, 1.0, sd)
+        expr_mat = (expr_mat - mu) / sd
+
+    # 解析 gene_groups 并按分组重排基因列（保持分组连续）
+    raw_gene_groups = panel.get("gene_groups")
+    group_spans: list[tuple[str, int, int]] = []
+    if raw_gene_groups:
+        items: list[tuple[str, list[str]]] = []
+        if isinstance(raw_gene_groups, dict):
+            items = [(str(k), [str(g) for g in v]) for k, v in raw_gene_groups.items()]
+        elif isinstance(raw_gene_groups, list):
+            for entry in raw_gene_groups:
+                if isinstance(entry, dict) and entry.get("name") and entry.get("genes"):
+                    items.append((str(entry["name"]), [str(g) for g in entry["genes"]]))
+                elif isinstance(entry, (list, tuple)) and len(entry) == 2:
+                    items.append((str(entry[0]), [str(g) for g in entry[1]]))
+        gene_to_idx = {g: i for i, g in enumerate(genes)}
+        ordered_indices: list[int] = []
+        seen: set[int] = set()
+        for gname, glist in items:
+            span_start = len(ordered_indices)
+            for g in glist:
+                if g in gene_to_idx and gene_to_idx[g] not in seen:
+                    ordered_indices.append(gene_to_idx[g])
+                    seen.add(gene_to_idx[g])
+            if len(ordered_indices) > span_start:
+                group_spans.append((gname, span_start, len(ordered_indices) - 1))
+        for i in range(len(genes)):
+            if i not in seen:
+                ordered_indices.append(i)
+        if ordered_indices:
+            genes = [genes[i] for i in ordered_indices]
+            pct_mat = pct_mat[:, ordered_indices]
+            expr_mat = expr_mat[:, ordered_indices]
+
+    if transpose:
+        row_labels = genes
+        col_labels = cell_types
+        disp_pct = pct_mat.T
+        disp_expr = expr_mat.T
+        active_group_spans: list[tuple[str, int, int]] = []
+    else:
+        row_labels = cell_types
+        col_labels = genes
+        disp_pct = pct_mat
+        disp_expr = expr_mat
+        active_group_spans = group_spans
+
+    n_rows, n_cols = disp_pct.shape
+    ink = theme.get("ink") or theme["semantic"].get("text_primary", "#1E293B")
+    muted = theme["semantic"].get("text_secondary", "#475569")
+    grid_col = theme["semantic"].get("border_subtle", "#CBD5E1")
+    accent_dark = theme["semantic"].get("accent_dark", colors[0] if colors else "#1F4E79")
+
+    expr_min = float(np.min(disp_expr))
+    expr_max = float(np.max(disp_expr))
+    if abs(expr_max - expr_min) < 1e-9:
+        expr_min -= 0.5
+        expr_max += 0.5
+
+    if is_zscore or (expr_min < 0.0 < expr_max):
+        vabs = max(abs(expr_min), abs(expr_max))
+        vmin = float(panel.get("vmin", -vabs))
+        vmax = float(panel.get("vmax", vabs))
+        cmap = _build_diverging_cmap("#1F4E79", "#F7F6F2", "#B83B2A")
+        cbar_title = _sanitize(panel.get("cbar_label") or ("Z-score" if is_zscore else "Mean Expr"))
+    else:
+        vmin = float(panel.get("vmin", expr_min))
+        vmax = float(panel.get("vmax", expr_max))
+        cmap = _build_sequential_academic_cmap("#F5F3EE", "#C97B5A", "#7D241C")
+        cbar_title = _sanitize(panel.get("cbar_label") or "Mean Expr")
+    norm = Normalize(vmin=vmin, vmax=vmax)
+
+    # 在单 ax 右侧预留独立图例栏，避免 fig.colorbar 破坏 figure_composer 布局
+    legend_w = max(2.4, n_cols * 0.36)
+    x_right = (n_cols - 0.5) + legend_w
+    top_extra = 1.25 if active_group_spans else 0.15
+
+    # 主矩阵轻柔网格与外框
+    for r in range(n_rows):
+        ax.plot([-0.5, n_cols - 0.5], [r, r], color=grid_col, lw=0.45, alpha=0.55, zorder=1)
+    for c in range(n_cols):
+        ax.plot([c, c], [-0.5, n_rows - 0.5], color=grid_col, lw=0.45, alpha=0.55, zorder=1)
+    ax.add_patch(
+        Rectangle(
+            (-0.5, -0.5),
+            n_cols,
+            n_rows,
+            fill=False,
+            edgecolor=muted,
+            linewidth=0.85,
+            zorder=2,
+        )
+    )
+
+    # 按行自上而下绘制气泡（row 0 在最上方）
+    max_area = float(panel.get("max_dot_size", max(140.0, min(320.0, 2200.0 / max(n_rows, n_cols)))))
+    xs, ys, sizes, fcolors = [], [], [], []
+    for r in range(n_rows):
+        y_pos = (n_rows - 1) - r
+        for c in range(n_cols):
+            p_val = float(disp_pct[r, c])
+            if p_val <= 0.0:
+                continue
+            xs.append(float(c))
+            ys.append(float(y_pos))
+            sizes.append(max(6.0, max_area * (p_val / 100.0)))
+            fcolors.append(cmap(norm(float(disp_expr[r, c]))))
+
+    if xs:
+        ax.scatter(
+            xs,
+            ys,
+            s=sizes,
+            c=fcolors,
+            edgecolors="#2B303A",
+            linewidths=0.6,
+            zorder=4,
+        )
+
+    # 顶部基因通路分组色带与括弧标签（按物理子图宽度自适应字号与折行，彻底杜绝复合图缩窄时粘连）
+    if active_group_spans:
+        fig_w_in = float(ax.figure.get_figwidth()) if getattr(ax, "figure", None) is not None else 8.0
+        ax_w_in = float(ax.get_position().width) * fig_w_in
+        is_compact = ax_w_in < 5.0
+        band_y = n_rows - 0.32
+        band_h = 0.20
+        bracket_y = band_y + band_h + 0.12
+        for gi, (gname, c0, c1) in enumerate(active_group_spans):
+            gcol = colors[gi % len(colors)] if colors else accent_dark
+            ax.add_patch(
+                Rectangle(
+                    (c0 - 0.42, band_y),
+                    (c1 - c0) + 0.84,
+                    band_h,
+                    facecolor=gcol,
+                    edgecolor="none",
+                    alpha=0.85,
+                    zorder=3,
+                )
+            )
+            ax.plot(
+                [c0 - 0.35, c0 - 0.35, c1 + 0.35, c1 + 0.35],
+                [bracket_y - 0.06, bracket_y, bracket_y, bracket_y - 0.06],
+                color=ink,
+                lw=0.8,
+                zorder=4,
+            )
+            col_span = (c1 - c0) + 1
+            raw_lbl = _sanitize(gname)
+            disp_lbl = raw_lbl
+            if (is_compact or col_span <= 2) and len(raw_lbl) > 7:
+                if " / " in raw_lbl:
+                    disp_lbl = raw_lbl.replace(" / ", "/\n", 1)
+                elif " " in raw_lbl:
+                    disp_lbl = raw_lbl.replace(" ", "\n", 1)
+            g_fs = 6.2 if is_compact else (7.0 if col_span == 1 and len(raw_lbl) > 4 else 7.6)
+            ax.text(
+                (c0 + c1) / 2.0,
+                bracket_y + 0.09,
+                disp_lbl,
+                ha="center",
+                va="bottom",
+                fontsize=g_fs,
+                fontweight="bold",
+                linespacing=0.95,
+                color=ink,
+                zorder=5,
+            )
+
+    # 右侧独立图例栏：上半部尺寸图例（高区 62%–96%）与下半部色彩条（低区 4%–38%）间留 ≥24% 安全隔离走廊
+    fig_w_in = float(ax.figure.get_figwidth()) if getattr(ax, "figure", None) is not None else 8.0
+    ax_w_in = float(ax.get_position().width) * fig_w_in
+    is_compact_leg = ax_w_in < 5.0
+    leg_x0 = (n_cols - 0.5) + max(0.45, legend_w * 0.18)
+    y_top_leg = n_rows - 0.52
+    y_bot_leg = -0.40
+    y_span_leg = max(2.6, y_top_leg - y_bot_leg)
+
+    # 尺寸图例（严格收束在上半 36% 区间，绝不向下侵占 Colorbar 标题）
+    sz_title_y = y_top_leg + 0.12
+    sz_hi = y_top_leg - 0.14 * y_span_leg * 0.5
+    sz_lo = y_bot_leg + y_span_leg * 0.62
+    ax.text(
+        leg_x0,
+        sz_title_y,
+        _sanitize(panel.get("size_label") or "% Expressed"),
+        ha="left",
+        va="bottom",
+        fontsize=6.8 if is_compact_leg else 7.5,
+        fontweight="bold",
+        color=ink,
+    )
+    pct_levels = [25, 50, 75, 100]
+    size_ys = np.linspace(sz_hi, sz_lo, len(pct_levels))
+    dot_x = leg_x0 + max(0.32, legend_w * 0.16)
+    lbl_x = dot_x + max(0.44, legend_w * 0.25)
+    leg_scale = 0.72 if is_compact_leg else 1.0
+    for pv, sy in zip(pct_levels, size_ys):
+        ax.scatter(
+            [dot_x],
+            [float(sy)],
+            s=[max(5.0, max_area * leg_scale * (pv / 100.0))],
+            c=["#8E9AAF"],
+            edgecolors="#2B303A",
+            linewidths=0.6,
+            zorder=5,
+        )
+        ax.text(lbl_x, float(sy), f"{pv}%", ha="left", va="center", fontsize=6.6 if is_compact_leg else 7.3, color=muted)
+
+    # 独立色彩条（严格位于下半 34% 区间，标题与上方 100% 气泡间保持充裕空白）
+    cb_top = y_bot_leg + y_span_leg * 0.36
+    cb_bot = y_bot_leg + 0.04
+    cb_h = max(0.70, cb_top - cb_bot)
+    cb_w = max(0.28, legend_w * 0.14)
+    ax.text(
+        leg_x0,
+        cb_top + 0.12,
+        cbar_title,
+        ha="left",
+        va="bottom",
+        fontsize=6.8 if is_compact_leg else 7.5,
+        fontweight="bold",
+        color=ink,
+    )
+    n_steps = 48
+    step_h = cb_h / n_steps
+    for s_i in range(n_steps):
+        frac = (s_i + 0.5) / n_steps
+        val = vmin + frac * (vmax - vmin)
+        ax.add_patch(
+            Rectangle(
+                (leg_x0, cb_bot + s_i * step_h),
+                cb_w,
+                step_h * 1.05,
+                facecolor=cmap(norm(val)),
+                edgecolor="none",
+                zorder=4,
+            )
+        )
+    ax.add_patch(
+        Rectangle(
+            (leg_x0, cb_bot),
+            cb_w,
+            cb_h,
+            fill=False,
+            edgecolor=muted,
+            linewidth=0.7,
+            zorder=5,
+        )
+    )
+    cb_lbl_x = leg_x0 + cb_w + max(0.16, legend_w * 0.09)
+    for frac, val in ((0.0, vmin), (0.5, (vmin + vmax) / 2.0), (1.0, vmax)):
+        ty = cb_bot + frac * cb_h
+        ax.plot([leg_x0 + cb_w, leg_x0 + cb_w + 0.06], [ty, ty], color=muted, lw=0.65, zorder=5)
+        ax.text(
+            cb_lbl_x,
+            ty,
+            f"{val:.1f}".replace("-", "\u2212"),
+            ha="left",
+            va="center",
+            fontsize=7.2,
+            color=muted,
+        )
+
+    ax.set_xlim(-0.62, x_right)
+    ax.set_ylim(-0.62, n_rows - 0.5 + top_extra)
+    ax.set_xticks(range(n_cols))
+    ax.set_xticklabels(
+        [_sanitize(c) for c in col_labels],
+        rotation=38 if n_cols >= 5 else 0,
+        ha="right" if n_cols >= 5 else "center",
+        fontsize=8.2,
+        color=ink,
+        fontstyle="italic" if not transpose else "normal",
+    )
+    ax.set_yticks(range(n_rows))
+    ax.set_yticklabels([_sanitize(r) for r in reversed(row_labels)], fontsize=8.3, color=ink)
+    ax.tick_params(axis="both", which="both", length=0, pad=5)
+    for sp in ("top", "right", "bottom", "left"):
+        ax.spines[sp].set_visible(False)
+
+    if panel.get("xlabel"):
+        ax.set_xlabel(_sanitize(panel["xlabel"]), fontsize=8.8, color=ink, labelpad=5)
+    if panel.get("ylabel"):
+        ax.set_ylabel(_sanitize(panel["ylabel"]), fontsize=8.8, color=ink, labelpad=5)
+    if panel.get("title"):
+        ax.set_title(_sanitize(panel["title"]), fontsize=10.5, fontweight="bold", color=ink, pad=10)
+
+    return {
+        "stats": {
+            "kind": "dotplot_sc",
+            "n_cell_types": len(cell_types),
+            "n_genes": len(genes),
+            "max_pct": round(float(np.max(pct_mat)), 4),
+            "expr_range": [round(float(np.min(expr_mat)), 4), round(float(np.max(expr_mat)), 4)],
+            "transposed": transpose,
+            "n_groups": len(active_group_spans),
+        },
+        "brackets": [],
+        "diagram_nodes": None,
+    }
+
+
+def _rcs_harrell_basis(x: np.ndarray, knots: np.ndarray) -> np.ndarray:
+    """Harrell 限制性立方样条截断三次幂基函数（norm=2），返回形状 (n, k-1)。"""
+    x = np.asarray(x, dtype=float)
+    t = np.asarray(knots, dtype=float)
+    k = len(t)
+    if k < 3:
+        raise ValueError("RCS 样条至少需要 3 个节点")
+    denom = max((t[-1] - t[0]) ** 2, 1e-12)
+    tk_diff = max(t[-1] - t[-2], 1e-12)
+    cols = [x.copy()]
+    u_km1 = np.maximum(x - t[-2], 0.0) ** 3
+    u_k = np.maximum(x - t[-1], 0.0) ** 3
+    for j in range(k - 2):
+        u_j = np.maximum(x - t[j], 0.0) ** 3
+        b_j = (
+            u_j
+            - u_km1 * ((t[-1] - t[j]) / tk_diff)
+            + u_k * ((t[-2] - t[j]) / tk_diff)
+        ) / denom
+        cols.append(b_j)
+    return np.column_stack(cols)
+
+
+def _fit_logistic_irls(X: np.ndarray, y: np.ndarray, max_iter: int = 50, tol: float = 1e-8) -> tuple[np.ndarray, np.ndarray, float]:
+    """纯 NumPy Logistic 回归 IRLS（牛顿-拉夫逊），返回 (beta, cov, log_likelihood)。"""
+    n, p = X.shape
+    beta = np.zeros(p, dtype=float)
+    p_bar = float(np.clip(np.mean(y), 1e-4, 1.0 - 1e-4))
+    beta[0] = math.log(p_bar / (1.0 - p_bar))
+    ridge = np.eye(p, dtype=float) * 1e-8
+    ridge[0, 0] = 0.0
+
+    for _ in range(max_iter):
+        eta = np.clip(X @ beta, -30.0, 30.0)
+        mu = 1.0 / (1.0 + np.exp(-eta))
+        w = np.clip(mu * (1.0 - mu), 1e-9, None)
+        grad = X.T @ (y - mu)
+        hess = (X.T * w) @ X + ridge
+        try:
+            step = np.linalg.solve(hess, grad)
+        except np.linalg.LinAlgError:
+            step = np.linalg.lstsq(hess, grad, rcond=None)[0]
+        beta = beta + step
+        if float(np.max(np.abs(step))) < tol:
+            break
+
+    eta = np.clip(X @ beta, -30.0, 30.0)
+    mu = 1.0 / (1.0 + np.exp(-eta))
+    w = np.clip(mu * (1.0 - mu), 1e-9, None)
+    hess = (X.T * w) @ X + ridge
+    cov = np.linalg.pinv(hess)
+    ll = float(np.sum(y * np.log(np.clip(mu, 1e-12, 1.0)) + (1.0 - y) * np.log(np.clip(1.0 - mu, 1e-12, 1.0))))
+    return beta, cov, ll
+
+
+def _draw_rcs_spline(
+    ax,
+    panel: dict[str, Any],
+    colors: list[str],
+    theme: dict[str, Any],
+) -> dict[str, Any]:
+    """R rms 级限制性立方样条（Restricted Cubic Spline）非线性剂量-反应曲线。"""
+    ink = theme.get("ink") or theme["semantic"].get("text_primary", "#1E293B")
+    muted = theme["semantic"].get("text_secondary", "#475569")
+    grid_col = theme["semantic"].get("border_subtle", "#CBD5E1")
+    curve_col = colors[0] if colors else theme["semantic"].get("accent_dark", "#1F4E79")
+    hist_col = colors[1] if len(colors) > 1 else "#8A9BAE"
+
+    has_prefit = all(panel.get(k) is not None for k in ("x_grid", "estimate", "ci_low", "ci_high"))
+    has_raw = panel.get("x") is not None and panel.get("y") is not None
+    if not has_prefit and not has_raw:
+        raise ValueError("rcs_spline 需要提供原始数据 (x, y) 或预拟合曲线 (x_grid, estimate, ci_low, ci_high)")
+
+    p_overall: float | None = None
+    p_nonlinear: float | None = None
+    knots_arr: np.ndarray
+    x_samples: np.ndarray | None = None
+
+    if has_raw:
+        x_arr = np.asarray(panel["x"], dtype=float)
+        y_arr = np.asarray(panel["y"], dtype=float)
+        mask = np.isfinite(x_arr) & np.isfinite(y_arr)
+        x_arr = x_arr[mask]
+        y_arr = y_arr[mask]
+        if len(x_arr) < 12:
+            raise ValueError("rcs_spline 原始拟合至少需要 12 个有效观测样本")
+        x_samples = x_arr
+        n_samples = int(len(x_arr))
+
+        if panel.get("knots") is not None:
+            knots_arr = np.sort(np.asarray(panel["knots"], dtype=float))
+        else:
+            n_knots = int(panel.get("n_knots", 4))
+            n_knots = max(3, min(7, n_knots))
+            q_map = {
+                3: [0.10, 0.50, 0.90],
+                4: [0.05, 0.35, 0.65, 0.95],
+                5: [0.05, 0.275, 0.50, 0.725, 0.95],
+            }
+            qs = q_map.get(n_knots, list(np.linspace(0.05, 0.95, n_knots)))
+            knots_arr = np.quantile(x_arr, qs)
+            # 防止重尾/离散值导致节点重复
+            if len(np.unique(np.round(knots_arr, 9))) < 3:
+                knots_arr = np.linspace(float(np.min(x_arr)), float(np.max(x_arr)), n_knots)
+        n_knots = int(len(knots_arr))
+
+        ref_x = float(panel.get("ref_x", float(np.median(x_arr))))
+        outcome_type = str(panel.get("outcome_type", "auto")).lower().strip()
+        uniq_y = np.unique(y_arr)
+        is_binary = outcome_type in ("binary", "logistic", "or", "hr") or (
+            outcome_type == "auto" and len(uniq_y) == 2 and set(uniq_y.tolist()).issubset({0.0, 1.0})
+        )
+
+        B_obs = _rcs_harrell_basis(x_arr, knots_arr)
+        X_full = np.column_stack([np.ones(n_samples), B_obs])
+        X_lin = np.column_stack([np.ones(n_samples), B_obs[:, 0]])
+        X_null = np.ones((n_samples, 1))
+
+        lo_q = float(np.quantile(x_arr, 0.01))
+        hi_q = float(np.quantile(x_arr, 0.99))
+        if hi_q <= lo_q:
+            lo_q, hi_q = float(np.min(x_arr)), float(np.max(x_arr))
+        x_grid = np.linspace(lo_q, hi_q, 200)
+        B_grid = _rcs_harrell_basis(x_grid, knots_arr)
+        B_ref = _rcs_harrell_basis(np.array([ref_x]), knots_arr)[0]
+        Delta = B_grid - B_ref[None, :]
+
+        if is_binary:
+            beta_full, cov_full, ll_full = _fit_logistic_irls(X_full, y_arr)
+            _, _, ll_lin = _fit_logistic_irls(X_lin, y_arr)
+            _, _, ll_null = _fit_logistic_irls(X_null, y_arr)
+
+            df_overall = max(1, n_knots - 1)
+            df_nonlin = max(1, n_knots - 2)
+            lrt_overall = max(0.0, 2.0 * (ll_full - ll_null))
+            lrt_nonlin = max(0.0, 2.0 * (ll_full - ll_lin))
+            p_overall = float(sp_stats.chi2.sf(lrt_overall, df=df_overall))
+            p_nonlinear = float(sp_stats.chi2.sf(lrt_nonlin, df=df_nonlin))
+
+            log_or = Delta @ beta_full[1:]
+            cov_b = cov_full[1:, 1:]
+            se_log_or = np.sqrt(np.maximum(np.einsum("ij,jk,ik->i", Delta, cov_b, Delta), 0.0))
+            # 放宽数值防溢出护栏至 ±20，绝不在可视区内部人为硬截断成平顶折线
+            estimate = np.exp(np.clip(log_or, -20.0, 20.0))
+            ci_low = np.exp(np.clip(log_or - 1.96 * se_log_or, -20.0, 20.0))
+            ci_high = np.exp(np.clip(log_or + 1.96 * se_log_or, -20.0, 20.0))
+            ref_value = float(panel.get("ref_value", 1.0))
+            default_ylabel = "Odds Ratio (95% CI)"
+            mode_str = "raw_logistic"
+        else:
+            beta_full, _, _, _ = np.linalg.lstsq(X_full, y_arr, rcond=None)
+            rss_full = float(np.sum((y_arr - X_full @ beta_full) ** 2))
+            beta_lin, _, _, _ = np.linalg.lstsq(X_lin, y_arr, rcond=None)
+            rss_lin = float(np.sum((y_arr - X_lin @ beta_lin) ** 2))
+            rss_null = float(np.sum((y_arr - np.mean(y_arr)) ** 2))
+
+            df_resid = max(1, n_samples - X_full.shape[1])
+            sigma2 = rss_full / df_resid
+            cov_full = sigma2 * np.linalg.pinv(X_full.T @ X_full)
+
+            df_overall = max(1, n_knots - 1)
+            df_nonlin = max(1, n_knots - 2)
+            f_overall = max(0.0, ((rss_null - rss_full) / df_overall) / max(sigma2, 1e-12))
+            f_nonlin = max(0.0, ((rss_lin - rss_full) / df_nonlin) / max(sigma2, 1e-12))
+            p_overall = float(sp_stats.f.sf(f_overall, df_overall, df_resid))
+            p_nonlinear = float(sp_stats.f.sf(f_nonlin, df_nonlin, df_resid))
+
+            estimate = Delta @ beta_full[1:]
+            cov_b = cov_full[1:, 1:]
+            se_est = np.sqrt(np.maximum(np.einsum("ij,jk,ik->i", Delta, cov_b, Delta), 0.0))
+            t_crit = float(sp_stats.t.ppf(0.975, df=df_resid))
+            ci_low = estimate - t_crit * se_est
+            ci_high = estimate + t_crit * se_est
+            ref_value = float(panel.get("ref_value", 0.0))
+            default_ylabel = "Outcome Difference (95% CI)"
+            mode_str = "raw_linear"
+    else:
+        x_grid = np.asarray(panel["x_grid"], dtype=float)
+        estimate = np.asarray(panel["estimate"], dtype=float)
+        ci_low = np.asarray(panel["ci_low"], dtype=float)
+        ci_high = np.asarray(panel["ci_high"], dtype=float)
+        if not (len(x_grid) == len(estimate) == len(ci_low) == len(ci_high) and len(x_grid) >= 3):
+            raise ValueError("rcs_spline 预拟合输入长度必须一致且至少包含 3 个点")
+        order = np.argsort(x_grid)
+        x_grid = x_grid[order]
+        estimate = estimate[order]
+        ci_low = ci_low[order]
+        ci_high = ci_high[order]
+        if panel.get("x_samples") is not None:
+            x_samples = np.asarray(panel["x_samples"], dtype=float)
+            x_samples = x_samples[np.isfinite(x_samples)]
+        n_samples = int(len(x_samples)) if x_samples is not None else int(panel.get("n_samples", len(x_grid)))
+        if panel.get("knots") is not None:
+            knots_arr = np.sort(np.asarray(panel["knots"], dtype=float))
+        else:
+            n_k = max(3, int(panel.get("n_knots", 4)))
+            knots_arr = np.quantile(x_samples if (x_samples is not None and len(x_samples) >= n_k) else x_grid, np.linspace(0.05, 0.95, n_k))
+        n_knots = int(len(knots_arr))
+        ref_x = float(panel["ref_x"]) if panel.get("ref_x") is not None else float(np.median(x_samples if (x_samples is not None and len(x_samples) > 0) else x_grid))
+        ref_value = float(panel.get("ref_value", 1.0 if float(np.min(ci_low)) >= 0.0 else 0.0))
+        p_overall = float(panel["p_overall"]) if panel.get("p_overall") is not None else None
+        p_nonlinear = float(panel["p_nonlinear"]) if panel.get("p_nonlinear") is not None else None
+        default_ylabel = "Hazard Ratio (95% CI)" if abs(ref_value - 1.0) < 1e-6 else "Estimate (95% CI)"
+        mode_str = "prefit"
+
+    # 判定是否启用顶刊标准对数纵轴（OR/HR 动态跨度较大时避免 OR=1.0 被压扁在 0 轴上，且由坐标轴边界自然裁剪而非值域平顶截断）
+    explicit_yscale = str(panel.get("yscale") or "").strip().lower()
+    is_ratio_scale = abs(ref_value - 1.0) < 1e-6 and bool(np.all(estimate > 0.0)) and bool(np.all(ci_low > 0.0))
+    est_ratio_span = (float(np.max(estimate)) / max(1e-6, float(np.min(estimate)))) if is_ratio_scale else 1.0
+    use_log_y = (
+        explicit_yscale == "log"
+        or (explicit_yscale != "linear" and is_ratio_scale and est_ratio_span >= 5.0)
+    )
+
+    if use_log_y:
+        ax.set_yscale("log")
+        # 基于主曲线 2%–98% 区间及主体 CI 自动定界，极端尾部置信带经坐标轴边界平滑裁剪，绝不产生画布内平顶折角
+        est_lo = max(1e-3, float(min(np.min(estimate), ref_value)))
+        est_hi = float(max(np.max(estimate), ref_value))
+        ci_hi_p90 = float(np.quantile(ci_high, 0.90))
+        y_top = max(est_hi * 2.2, min(ci_hi_p90 * 1.35, est_hi * 6.0))
+        y_curve_bot = max(0.05, min(est_lo * 0.55, float(np.quantile(ci_low, 0.08)) * 0.85))
+        # 在曲线下方按对数几何比例留出 32% 空间给柔和直方图，确保 OR=1.0 舒展居中
+        log_span = max(0.6, math.log10(y_top) - math.log10(y_curve_bot))
+        y_bottom = 10.0 ** (math.log10(y_curve_bot) - log_span * 0.36)
+        hist_cap_y = 10.0 ** (math.log10(y_bottom) + (math.log10(y_top) - math.log10(y_bottom)) * 0.24)
+    else:
+        y_data_min = float(min(np.min(ci_low), np.min(estimate), ref_value))
+        y_data_max = float(max(np.max(ci_high), np.max(estimate), ref_value))
+        y_span = max(y_data_max - y_data_min, 0.4)
+        y_bottom = y_data_min - y_span * 0.22
+        y_top = y_data_max + y_span * 0.16
+        hist_cap_y = y_bottom + (y_top - y_bottom) * 0.24
+
+    # 底层柔和样本分布直方图（直接绘于主 ax 底部 24% 区间，绝不破坏单 ax 结构）
+    if x_samples is not None and len(x_samples) >= 5:
+        n_bins = min(28, max(10, int(round(math.sqrt(len(x_samples))))))
+        counts, edges = np.histogram(
+            x_samples,
+            bins=n_bins,
+            range=(float(x_grid[0]), float(x_grid[-1])),
+        )
+        max_cnt = float(np.max(counts)) if len(counts) else 0.0
+        if max_cnt > 0:
+            if use_log_y:
+                log_bot = math.log10(y_bottom)
+                log_cap = math.log10(hist_cap_y)
+                bar_tops = np.power(10.0, log_bot + (counts / max_cnt) * (log_cap - log_bot))
+                bar_h = np.maximum(0.0, bar_tops - y_bottom)
+            else:
+                bar_h = (counts / max_cnt) * (hist_cap_y - y_bottom)
+            ax.bar(
+                edges[:-1],
+                bar_h,
+                width=np.diff(edges) * 0.92,
+                bottom=y_bottom,
+                align="edge",
+                color=hist_col,
+                alpha=0.22,
+                edgecolor="none",
+                zorder=1,
+            )
+
+    # 参考水平线与参考点竖线
+    ax.axhline(ref_value, color=muted, linestyle="--", linewidth=0.95, alpha=0.85, zorder=2)
+    ax.axvline(ref_x, color=muted, linestyle=":", linewidth=0.9, alpha=0.75, zorder=2)
+
+    # 95% 置信带与主样条曲线（clip_on=True 由轴边界平滑裁剪）
+    ax.fill_between(x_grid, ci_low, ci_high, color=curve_col, alpha=0.22, linewidth=0.0, clip_on=True, zorder=3)
+    ax.plot(x_grid, estimate, color=curve_col, linewidth=2.2, clip_on=True, zorder=5)
+    ax.scatter([ref_x], [ref_value], s=36, color="#FFFFFF", edgecolors=curve_col, linewidths=1.5, zorder=6)
+
+    # 节点微标（贴底轴上方）
+    for kv in knots_arr:
+        if x_grid[0] <= kv <= x_grid[-1]:
+            tick_top = (
+                10.0 ** (math.log10(y_bottom) + (math.log10(y_top) - math.log10(y_bottom)) * 0.032)
+                if use_log_y
+                else y_bottom + (y_top - y_bottom) * 0.03
+            )
+            ax.plot([kv, kv], [y_bottom, tick_top], color=ink, lw=0.85, alpha=0.55, zorder=4)
+
+    # 自动选择顶部最空旷象限（左/中/右比较，避免压到左右两翼高耸的 U 型 CI 带）
+    def _fmt_rcs_p(label_tex: str, pv: float | None) -> str:
+        if pv is None or not math.isfinite(pv):
+            return f"${label_tex} = \\mathrm{{N/A}}$"
+        if pv < 0.001:
+            return f"${label_tex} < 0.001$"
+        if pv < 0.01:
+            return f"${label_tex} = {pv:.4f}$"
+        return f"${label_tex} = {pv:.3f}$"
+
+    stat_lines = [
+        _fmt_rcs_p(r"P_{\mathrm{overall}}", p_overall),
+        _fmt_rcs_p(r"P_{\mathrm{nonlinear}}", p_nonlinear),
+        f"$k = {n_knots}$ knots (ref = {ref_x:.2f})",
+    ]
+    n_g = len(x_grid)
+    q1, q2 = max(1, n_g // 3), max(2, (2 * n_g) // 3)
+    left_peak = float(np.max(ci_high[:q1]))
+    mid_peak = float(np.max(ci_high[q1:q2]))
+    right_peak = float(np.max(ci_high[q2:]))
+    if mid_peak <= left_peak and mid_peak <= right_peak:
+        tx_pos, tx_ha = 0.50, "center"
+    elif left_peak <= right_peak:
+        tx_pos, tx_ha = 0.04, "left"
+    else:
+        tx_pos, tx_ha = 0.96, "right"
+    ax.text(
+        tx_pos,
+        0.95,
+        "\n".join(stat_lines),
+        transform=ax.transAxes,
+        ha=tx_ha,
+        va="top",
+        fontsize=7.9,
+        color=ink,
+        bbox={
+            "boxstyle": "round,pad=0.36",
+            "facecolor": "#FFFFFF",
+            "edgecolor": grid_col,
+            "alpha": 0.92,
+            "linewidth": 0.8,
+        },
+        zorder=7,
+    )
+
+    ax.set_xlim(float(x_grid[0]), float(x_grid[-1]))
+    ax.set_ylim(y_bottom, y_top)
+    if use_log_y:
+        from matplotlib.ticker import FixedFormatter, FixedLocator, NullLocator
+
+        cand_ticks = [0.1, 0.25, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000]
+        vis_ticks = [t for t in cand_ticks if y_bottom * 1.02 <= t <= y_top * 0.99]
+        if len(vis_ticks) >= 3:
+            ax.yaxis.set_major_locator(FixedLocator(vis_ticks))
+            ax.yaxis.set_major_formatter(FixedFormatter([f"{t:g}" for t in vis_ticks]))
+            ax.yaxis.set_minor_locator(NullLocator())
+    ax.spines["top"].set_visible(False)
+    ax.spines["right"].set_visible(False)
+    ax.spines["left"].set_color(muted)
+    ax.spines["bottom"].set_color(muted)
+    ax.grid(axis="y", color=grid_col, linestyle=":", linewidth=0.55, alpha=0.65)
+    ax.tick_params(colors=ink, labelsize=8.3)
+    ax.set_xlabel(_sanitize(panel.get("xlabel") or "Exposure"), fontsize=9.0, color=ink)
+    ax.set_ylabel(_sanitize(panel.get("ylabel") or default_ylabel), fontsize=9.0, color=ink)
+    if panel.get("title"):
+        ax.set_title(_sanitize(panel["title"]), fontsize=10.5, fontweight="bold", color=ink, pad=8)
+
+    return {
+        "stats": {
+            "kind": "rcs_spline",
+            "n_samples": n_samples,
+            "n_knots": n_knots,
+            "knots": [round(float(k), 4) for k in knots_arr],
+            "ref_x": round(float(ref_x), 4),
+            "ref_value": round(float(ref_value), 4),
+            "p_overall": round(float(p_overall), 6) if (p_overall is not None and math.isfinite(p_overall)) else None,
+            "p_nonlinear": round(float(p_nonlinear), 6) if (p_nonlinear is not None and math.isfinite(p_nonlinear)) else None,
+            "mode": mode_str,
+        },
+        "brackets": [],
+        "diagram_nodes": None,
+    }
+
+
+def _draw_nomogram(
+    ax,
+    panel: dict[str, Any],
+    colors: list[str],
+    theme: dict[str, Any],
+) -> dict[str, Any]:
+    """R rms::nomogram 级临床预测模型列线图（严格 0–100 Points 等比例对齐 + Total Points + 风险/生存概率映射轴）。"""
+    predictors_in = panel.get("predictors")
+    if not isinstance(predictors_in, list) or len(predictors_in) == 0:
+        raise ValueError("nomogram 需要提供非空的 predictors 列表")
+
+    ink = theme.get("ink") or theme["semantic"].get("text_primary", "#1E293B")
+    muted = theme["semantic"].get("text_secondary", "#475569")
+    accent_dark = colors[0] if colors else theme["semantic"].get("accent_dark", "#1F4E79")
+    accent_warm = colors[1] if len(colors) > 1 else "#B85D3B"
+
+    parsed: list[dict[str, Any]] = []
+    for idx, p in enumerate(predictors_in):
+        if not isinstance(p, dict):
+            raise ValueError(f"nomogram predictors[{idx}] 必须为字典")
+        name = str(p.get("name") or f"Var {idx + 1}")
+        coef = float(p.get("coef", 0.0))
+        if p.get("levels") is not None:
+            raw_lvls = p["levels"]
+            lvls: list[tuple[str, float]] = []
+            if isinstance(raw_lvls, dict):
+                lvls = [(str(k), float(v)) for k, v in raw_lvls.items()]
+            elif isinstance(raw_lvls, list):
+                for item in raw_lvls:
+                    if isinstance(item, dict):
+                        lvls.append((str(item.get("label", item.get("name", ""))), float(item.get("value", 0.0))))
+                    elif isinstance(item, (list, tuple)) and len(item) >= 2:
+                        lvls.append((str(item[0]), float(item[1])))
+            if len(lvls) < 2:
+                raise ValueError(f"nomogram 分类变量 {name!r} 至少需要 2 个 levels")
+            lps = [coef * v for _, v in lvls]
+            lp_min, lp_max = min(lps), max(lps)
+            parsed.append({
+                "name": name,
+                "kind": "categorical",
+                "coef": coef,
+                "levels": lvls,
+                "lp_min": lp_min,
+                "lp_max": lp_max,
+                "span": lp_max - lp_min,
+            })
+        elif p.get("range") is not None:
+            rng = p["range"]
+            if not isinstance(rng, (list, tuple)) or len(rng) != 2:
+                raise ValueError(f"nomogram 连续变量 {name!r} 的 range 必须为 [min, max]")
+            vmin, vmax = float(rng[0]), float(rng[1])
+            if vmin == vmax:
+                raise ValueError(f"nomogram 连续变量 {name!r} 的 range 不可相等")
+            if p.get("ticks") is not None:
+                ticks = [float(t) for t in p["ticks"]]
+            elif p.get("step") is not None and float(p["step"]) > 0:
+                step = float(p["step"])
+                n_t = int(math.floor((vmax - vmin) / step + 1e-9)) + 1
+                ticks = [vmin + i * step for i in range(min(n_t, 25))]
+            else:
+                ticks = list(np.linspace(vmin, vmax, 6))
+            lp_a, lp_b = coef * vmin, coef * vmax
+            lp_min, lp_max = min(lp_a, lp_b), max(lp_a, lp_b)
+            parsed.append({
+                "name": name,
+                "kind": "continuous",
+                "coef": coef,
+                "vmin": vmin,
+                "vmax": vmax,
+                "ticks": ticks,
+                "lp_min": lp_min,
+                "lp_max": lp_max,
+                "span": lp_max - lp_min,
+            })
+        else:
+            raise ValueError(f"nomogram 变量 {name!r} 需要提供 range 或 levels")
+
+    max_span = max(item["span"] for item in parsed)
+    if max_span <= 1e-12:
+        raise ValueError("nomogram 所有预测变量的线性贡献跨度均为 0，无法映射 Points")
+
+    points_per_unit = 100.0 / max_span
+    intercept = float(panel.get("intercept", 0.0))
+    lp_base = intercept + sum(item["lp_min"] for item in parsed)
+    max_total_points = sum(item["span"] * points_per_unit for item in parsed)
+    # 向上取整至 10 或 20 的整数倍作为 Total Points 满刻度
+    step_tot = 20.0 if max_total_points > 160.0 else 10.0
+    total_axis_max = max(100.0, math.ceil(max_total_points / step_tot) * step_tot)
+
+    # 解析 outcome_scales
+    raw_scales = panel.get("outcome_scales")
+    model_kind = str(panel.get("kind", "logistic")).lower().strip()
+    scales: list[dict[str, Any]] = []
+    if isinstance(raw_scales, list) and raw_scales:
+        for sc in raw_scales:
+            if isinstance(sc, dict):
+                scales.append(dict(sc))
+    else:
+        b_surv = panel.get("baseline_surv")
+        if model_kind == "cox":
+            if isinstance(b_surv, dict) and b_surv:
+                for lbl, s0 in b_surv.items():
+                    scales.append({"label": str(lbl), "kind": "cox", "baseline_surv": float(s0)})
+            elif isinstance(b_surv, (int, float)):
+                scales.append({"label": "Predicted Survival", "kind": "cox", "baseline_surv": float(b_surv)})
+            else:
+                scales.extend([
+                    {"label": "1-Year Survival", "kind": "cox", "baseline_surv": 0.90},
+                    {"label": "3-Year Survival", "kind": "cox", "baseline_surv": 0.78},
+                    {"label": "5-Year Survival", "kind": "cox", "baseline_surv": 0.65},
+                ])
+        else:
+            scales.append({"label": "Predicted Risk", "kind": "logistic"})
+
+    # 组装自上而下的行顺序：Points -> predictors -> Total Points -> outcome_scales
+    all_row_labels = ["Points"] + [p["name"] for p in parsed] + ["Total Points"] + [str(s.get("label", "Risk")) for s in scales]
+    n_rows = len(all_row_labels)
+    y_coords = [float(n_rows - 1 - i) for i in range(n_rows)]
+
+    # 左侧留足边距，绝不裁切变量名
+    max_lbl_len = max(len(lbl) for lbl in all_row_labels)
+    left_margin = max(26.0, min(52.0, max_lbl_len * 2.0 + 7.0))
+
+    def _draw_axis_ticks(
+        y: float,
+        ticks_xy: list[tuple[float, str]],
+        line_col: str,
+        x_start: float,
+        x_end: float,
+        *,
+        stagger_min_dx: float = 5.2,
+        tick_up: bool = True,
+    ) -> None:
+        ax.plot([x_start, x_end], [y, y], color=line_col, lw=1.15, zorder=3)
+        ordered = sorted(ticks_xy, key=lambda kv: kv[0])
+        last_x_above = -1e9
+        last_x_below = -1e9
+        for tx, tlbl in ordered:
+            # 决定标签放上方还是错位到下方，防止相邻刻度文字重叠
+            if tx - last_x_above >= stagger_min_dx:
+                direction = 1.0 if tick_up else -1.0
+                last_x_above = tx
+                va = "bottom" if direction > 0 else "top"
+            elif tx - last_x_below >= stagger_min_dx:
+                direction = -1.0 if tick_up else 1.0
+                last_x_below = tx
+                va = "bottom" if direction > 0 else "top"
+            else:
+                continue
+            ax.plot([tx, tx], [y, y + direction * 0.13], color=line_col, lw=0.85, zorder=3)
+            ax.text(
+                tx,
+                y + direction * 0.17,
+                _sanitize(tlbl),
+                ha="center",
+                va=va,
+                fontsize=7.3,
+                color=ink,
+                zorder=4,
+            )
+
+    # 1. 顶栏 0–100 Points 标尺
+    y_pts = y_coords[0]
+    ax.text(-3.2, y_pts, "Points", ha="right", va="center", fontsize=8.8, fontweight="bold", color=accent_dark)
+    pts_ticks = [(float(v), str(v)) for v in range(0, 101, 10)]
+    _draw_axis_ticks(y_pts, pts_ticks, accent_dark, 0.0, 100.0, stagger_min_dx=4.0, tick_up=True)
+    for minor_v in range(5, 100, 10):
+        ax.plot([minor_v, minor_v], [y_pts, y_pts + 0.07], color=accent_dark, lw=0.6, alpha=0.7, zorder=3)
+
+    # 2. 各预测变量轴（等比例对齐到 0–100）
+    for idx, item in enumerate(parsed):
+        y_row = y_coords[1 + idx]
+        ax.text(-3.2, y_row, _sanitize(item["name"]), ha="right", va="center", fontsize=8.4, color=ink)
+        span_pts = item["span"] * points_per_unit
+        if item["kind"] == "continuous":
+            t_pairs: list[tuple[float, str]] = []
+            for tv in item["ticks"]:
+                pt = (item["coef"] * tv - item["lp_min"]) * points_per_unit
+                if -0.1 <= pt <= span_pts + 0.1:
+                    lbl = f"{tv:g}".replace("-", "\u2212")
+                    t_pairs.append((float(np.clip(pt, 0.0, 100.0)), lbl))
+            _draw_axis_ticks(y_row, t_pairs, ink, 0.0, span_pts, stagger_min_dx=5.5, tick_up=True)
+        else:
+            t_pairs = []
+            for lv_name, lv_val in item["levels"]:
+                pt = (item["coef"] * lv_val - item["lp_min"]) * points_per_unit
+                t_pairs.append((float(np.clip(pt, 0.0, 100.0)), lv_name))
+            _draw_axis_ticks(y_row, t_pairs, ink, 0.0, span_pts, stagger_min_dx=7.5, tick_up=True)
+
+    # 3. Total Points 标尺（映射至 [0, 100] 水平坐标）
+    y_tot = y_coords[1 + len(parsed)]
+    ax.text(-3.2, y_tot, "Total Points", ha="right", va="center", fontsize=8.8, fontweight="bold", color=accent_dark)
+    n_tot_ticks = min(11, max(5, int(round(total_axis_max / step_tot)) + 1))
+    tot_vals = np.linspace(0.0, total_axis_max, n_tot_ticks)
+    tot_pairs = [(float(tv / total_axis_max * 100.0), f"{tv:.0f}") for tv in tot_vals]
+    _draw_axis_ticks(y_tot, tot_pairs, accent_dark, 0.0, 100.0, stagger_min_dx=5.0, tick_up=True)
+
+    # 4. 结局概率/生存率映射轴
+    outcome_scale_summaries: list[dict[str, Any]] = []
+    default_probs = [0.05, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 0.95]
+    for s_idx, sc in enumerate(scales):
+        y_sc = y_coords[2 + len(parsed) + s_idx]
+        sc_lbl = str(sc.get("label") or f"Outcome {s_idx + 1}")
+        sc_kind = str(sc.get("kind") or model_kind or "logistic").lower().strip()
+        ax.text(-3.2, y_sc, _sanitize(sc_lbl), ha="right", va="center", fontsize=8.5, fontweight="bold", color=accent_warm)
+
+        sc_ticks: list[tuple[float, str]] = []
+        if sc_kind == "cox":
+            s0 = float(np.clip(float(sc.get("baseline_surv", 0.80)), 1e-4, 1.0 - 1e-4))
+            probs = [float(p) for p in (sc.get("probs") or default_probs)]
+            for pr in probs:
+                if not (0.0 < pr < 1.0):
+                    continue
+                ratio = math.log(pr) / math.log(s0)
+                if ratio <= 0.0:
+                    continue
+                lp_val = math.log(ratio)
+                tot_pt = (lp_val - lp_base) * points_per_unit
+                if 0.0 <= tot_pt <= total_axis_max:
+                    x_pos = (tot_pt / total_axis_max) * 100.0
+                    sc_ticks.append((x_pos, f"{pr:g}"))
+        elif sc_kind == "linear":
+            for tv in np.linspace(0.0, total_axis_max, 6):
+                lp_val = lp_base + tv / points_per_unit
+                x_pos = (tv / total_axis_max) * 100.0
+                sc_ticks.append((x_pos, f"{lp_val:.2f}".replace("-", "\u2212")))
+        else:  # logistic
+            probs = [float(p) for p in (sc.get("probs") or default_probs)]
+            for pr in probs:
+                if not (0.0 < pr < 1.0):
+                    continue
+                lp_val = math.log(pr / (1.0 - pr))
+                tot_pt = (lp_val - lp_base) * points_per_unit
+                if 0.0 <= tot_pt <= total_axis_max:
+                    x_pos = (tot_pt / total_axis_max) * 100.0
+                    sc_ticks.append((x_pos, f"{pr:g}"))
+
+        # 若理论概率刻度全落在区间外，则按等分点直接标出预测概率值
+        if len(sc_ticks) < 2:
+            for frac in np.linspace(0.05, 0.95, 5):
+                tot_pt = frac * total_axis_max
+                lp_val = lp_base + tot_pt / points_per_unit
+                if sc_kind == "cox":
+                    s0 = float(np.clip(float(sc.get("baseline_surv", 0.80)), 1e-4, 1.0 - 1e-4))
+                    pr_est = s0 ** math.exp(float(np.clip(lp_val, -10.0, 10.0)))
+                    sc_ticks.append((frac * 100.0, f"{pr_est:.2f}"))
+                else:
+                    pr_est = 1.0 / (1.0 + math.exp(-float(np.clip(lp_val, -20.0, 20.0))))
+                    sc_ticks.append((frac * 100.0, f"{pr_est:.2f}"))
+
+        xs_sc = [t[0] for t in sc_ticks]
+        _draw_axis_ticks(y_sc, sc_ticks, accent_warm, min(xs_sc), max(xs_sc), stagger_min_dx=5.8, tick_up=False)
+        outcome_scale_summaries.append({
+            "label": sc_lbl,
+            "kind": sc_kind,
+            "n_ticks": len(sc_ticks),
+        })
+
+    ax.set_xlim(-left_margin, 106.0)
+    ax.set_ylim(-0.85, n_rows - 0.15)
+    ax.axis("off")
+    if panel.get("title"):
+        ax.set_title(_sanitize(panel["title"]), fontsize=10.5, fontweight="bold", color=ink, pad=8)
+
+    return {
+        "stats": {
+            "kind": "nomogram",
+            "n_predictors": len(parsed),
+            "max_total_points": round(float(max_total_points), 2),
+            "total_axis_max": round(float(total_axis_max), 2),
+            "points_per_unit": round(float(points_per_unit), 4),
+            "outcome_scales": outcome_scale_summaries,
+        },
+        "brackets": [],
+        "diagram_nodes": None,
+    }
+
+
 def draw_clinical_omics_panel(
     ax,
     panel: dict[str, Any],
     colors: list[str],
     theme: dict[str, Any],
 ) -> dict[str, Any]:
-    """顶刊 11 类临床、生信与系统综述科研图统一路由入口（kaplan_meier / clustermap / pca_ellipse / bland_altman / sankey / upset / prisma_flow / forest_meta / chord_circos / manhattan_qq / dca_calibration）。"""
+    """顶刊 14 类临床、生信与系统综述科研图统一路由入口（kaplan_meier / clustermap / pca_ellipse / bland_altman / sankey / upset / prisma_flow / forest_meta / chord_circos / manhattan_qq / dca_calibration / dotplot_sc / rcs_spline / nomogram）。"""
     kind = str(panel.get("type", "")).lower().strip()
     if kind == "kaplan_meier":
         return _draw_kaplan_meier(ax, panel, colors, theme)
@@ -4600,4 +5615,10 @@ def draw_clinical_omics_panel(
         return _draw_manhattan_qq(ax, panel, colors, theme)
     if kind == "dca_calibration":
         return _draw_dca_calibration(ax, panel, colors, theme)
+    if kind == "dotplot_sc":
+        return _draw_dotplot_sc(ax, panel, colors, theme)
+    if kind == "rcs_spline":
+        return _draw_rcs_spline(ax, panel, colors, theme)
+    if kind == "nomogram":
+        return _draw_nomogram(ax, panel, colors, theme)
     raise ValueError(f"不支持的临床/生信科研图类型：{kind}")

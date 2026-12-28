@@ -1938,7 +1938,646 @@ def _format_cli_summary(report: dict[str, Any], *, html_out: Path | None = None)
     return "\n".join(lines)
 
 
+_BLIND_EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b")
+_BLIND_REPO_RE = re.compile(
+    r"(?:https?://)?(?:www\.)?(?:github\.com|gitee\.com|orcid\.org|scholar\.google\.com)/[^\s,;)\]}>\"']+",
+    re.IGNORECASE,
+)
+_BLIND_GRANT_RE = re.compile(
+    r"(?:\bNSFC\b|\bGrant\s*(?:No\.?|#)\s*[A-Za-z0-9\-]+|\bNIH\s+[A-Z0-9\-]+|国家自然科学基金|国家社会科学基金|基金项目\s*[:：]?|项目编号\s*[:：]?\s*[A-Za-z0-9\-]+)",
+    re.IGNORECASE,
+)
+_BLIND_ACK_RE = re.compile(
+    r"(?:^\s*(?:\d+(?:\.\d+)*\s*)?(?:acknowledgements?|acknowledgments?)\b|^\s*(?:致\s*谢|鸣\s*谢)\s*$|\\section\*?\{(?:Acknowledgements?|Acknowledgments?|致\\quad\s*谢|致谢)\})",
+    re.IGNORECASE,
+)
+_BLIND_BENIGN_META = frozenset({"", "anonymous", "anonymous authors", "[anonymized]", "anonymized", "none", "n/a"})
+_TEX_IDENTITY_CMD_RE = re.compile(r"\\(author|affiliation|institute|thanks|email)\{([^{}]*)\}")
+
+
+def _parse_terms_arg(raw_terms: list[str] | str | None) -> list[str]:
+    if not raw_terms:
+        return []
+    items = [raw_terms] if isinstance(raw_terms, str) else list(raw_terms)
+    out: list[str] = []
+    for item in items:
+        for part in re.split(r"[,，;；\n]+", str(item)):
+            s = part.strip()
+            if s and s not in out:
+                out.append(s)
+    return out
+
+
+def _scan_text_for_blind_leaks(
+    text: str,
+    location: str,
+    sensitive_terms: list[str],
+) -> list[dict[str, Any]]:
+    leaks: list[dict[str, Any]] = []
+    if not text or not text.strip():
+        return leaks
+
+    for m in _BLIND_EMAIL_RE.finditer(text):
+        leaks.append({
+            "category": "content",
+            "code": "BLIND_EMAIL",
+            "severity": "error",
+            "location": location,
+            "evidence": f"检测到电子邮箱：{m.group(0)}",
+            "match": m.group(0),
+            "fix": "移除或替换为匿名占位符 [ANONYMIZED]。",
+        })
+
+    for m in _BLIND_REPO_RE.finditer(text):
+        url_hit = m.group(0).rstrip(".,;:!?)】）")
+        leaks.append({
+            "category": "content",
+            "code": "BLIND_REPO_OR_PROFILE",
+            "severity": "error",
+            "location": location,
+            "evidence": f"检测到个人代码仓库/学术主页链接：{url_hit}",
+            "match": url_hit,
+            "fix": "改用匿名托管链接（如 Anonymous GitHub）或替换为 [ANONYMIZED]。",
+        })
+
+    for m in _BLIND_GRANT_RE.finditer(text):
+        leaks.append({
+            "category": "content",
+            "code": "BLIND_FUNDING",
+            "severity": "error",
+            "location": location,
+            "evidence": f"检测到基金资助线索：{m.group(0)}",
+            "match": m.group(0),
+            "fix": "双盲评审版本请隐去基金名称与项目编号，录用后再补充。",
+        })
+
+    if _BLIND_ACK_RE.search(text.strip()):
+        cleaned_ack = text.strip()
+        excerpt = (cleaned_ack[:77] + "...") if len(cleaned_ack) > 80 else cleaned_ack
+        leaks.append({
+            "category": "content",
+            "code": "BLIND_ACKNOWLEDGEMENTS",
+            "severity": "error",
+            "location": location,
+            "evidence": f"检测到致谢段落标识：{excerpt}",
+            "match": excerpt,
+            "fix": "双盲稿件须整段移除致谢（Acknowledgements / 致谢），待录用终稿恢复。",
+        })
+
+    low_text = text.lower()
+    for term in sensitive_terms:
+        if term.lower() in low_text:
+            leaks.append({
+                "category": "content",
+                "code": "BLIND_SENSITIVE_TERM",
+                "severity": "error",
+                "location": location,
+                "evidence": f"命中自定义敏感词「{term}」",
+                "match": term,
+                "fix": f"将稿件中的「{term}」替换为匿名表述或 [ANONYMIZED]。",
+            })
+
+    return leaks
+
+
+def render_blind_audit_html(
+    report: dict[str, Any],
+    out_html: Path | str,
+    *,
+    palette_name: str = "warm-editorial",
+) -> dict[str, Any]:
+    """生成零外部 CDN、深浅双模式 WCAG 对照校色的双盲防泄密审计离线 HTML 报告。"""
+    out_path = Path(out_html).resolve()
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+
+    theme = resolve_theme(palette_name=palette_name) or build_poster_palette()
+    tokens = build_semantic_tokens(theme["accent"])
+    light_vars = _build_mode_vars(tokens["light"], is_dark=False)
+    dark_vars = _build_mode_vars(tokens["dark"], is_dark=True)
+
+    target_name = Path(str(report.get("target") or "manuscript")).name
+    esc_title = html.escape(f"双盲投稿防泄密审计报告 · {target_name}", quote=True)
+    esc_target = html.escape(str(report.get("target") or ""), quote=True)
+    esc_ftype = html.escape(str(report.get("file_type") or "").upper(), quote=True)
+    esc_note = html.escape(str(report.get("note") or ""), quote=True)
+    generated_at = datetime.now().strftime("%Y-%m-%d %H:%M")
+
+    risk_cnt = int(report.get("risk_count", 0))
+    high_cnt = int(report.get("high_risk_count", 0))
+    meta_cnt = len(report.get("metadata_leaks") or [])
+    content_cnt = len(report.get("content_leaks") or [])
+    status_cls = "status-pass" if report.get("ok") else "status-fail"
+    status_word = "匿名合规 PASS" if report.get("ok") else "存在泄密风险 FAIL"
+
+    cards: list[str] = []
+    for f in report.get("findings") or []:
+        sev = str(f.get("severity") or "warn").lower()
+        sev_cls = "fail" if sev == "error" else "warn"
+        sev_lbl = "高危 HIGH" if sev == "error" else "预警 WARN"
+        cat_lbl = "文档元数据" if f.get("category") == "metadata" else "正文/批注"
+        cards.append(
+            '<article class="finding-card">'
+            '<div class="finding-head">'
+            f'<span class="status-badge status-{sev_cls}">{sev_lbl}</span>'
+            f'<span class="rule-pill">{html.escape(cat_lbl, quote=True)} · {html.escape(str(f.get("code") or ""), quote=True)}</span>'
+            f'<span class="loc-text">{html.escape(str(f.get("location") or ""), quote=True)}</span>'
+            "</div>"
+            f'<p class="finding-evidence">{html.escape(str(f.get("evidence") or ""), quote=True)}</p>'
+            f'<p class="finding-fix"><strong>脱敏建议：</strong>{html.escape(str(f.get("fix") or ""), quote=True)}</p>'
+            "</article>"
+        )
+    if not cards:
+        cards.append('<div class="empty-box"><p>未在文本与文档属性元数据中检测到身份泄密线索。</p></div>')
+
+    html_doc = f"""<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{esc_title}</title>
+<style>
+:root {{
+  color-scheme: light dark;
+{_css_var_lines(light_vars)}
+  --font-sans: 'Noto Sans SC', 'Source Han Sans SC', 'Segoe UI', 'Microsoft YaHei', sans-serif;
+  --font-mono: 'Consolas', 'Cascadia Mono', ui-monospace, monospace;
+}}
+@media (prefers-color-scheme: dark) {{
+  :root:not([data-theme="light"]) {{
+{_css_var_lines(dark_vars, "    ")}
+  }}
+}}
+*, *::before, *::after {{ box-sizing: border-box; }}
+html {{ background-color: var(--bg); color: var(--fg); font-family: var(--font-sans); font-size: 16px; line-height: 1.55; }}
+body {{ margin: 0; background-color: var(--bg); color: var(--fg); overflow-x: clip; }}
+.shell {{ width: 100%; max-width: 1080px; margin: 0 auto; padding: 24px clamp(14px, 3vw, 28px) 52px; }}
+.topbar {{ display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 16px; padding-bottom: 18px; border-bottom: 1px solid var(--border); }}
+.eyebrow {{ margin: 0 0 6px; font-size: 0.875rem; font-weight: 600; color: var(--accent); }}
+h1 {{ margin: 0; font-size: clamp(1.35rem, 3vw, 1.85rem); line-height: 1.25; color: var(--fg); overflow-wrap: anywhere; }}
+.subtitle {{ margin: 8px 0 0; font-size: 0.9375rem; color: var(--fg-sec); overflow-wrap: anywhere; }}
+.kpi-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin: 20px 0 24px; }}
+.kpi-card {{ background-color: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; }}
+.kpi-label {{ font-size: 0.8125rem; color: var(--fg-sec); margin: 0 0 4px; }}
+.kpi-val {{ font-size: 1.5rem; font-weight: 700; color: var(--fg); margin: 0; }}
+.status-badge {{ display: inline-flex; align-items: center; padding: 3px 10px; border-radius: 999px; font-size: 0.8125rem; font-weight: 600; }}
+.status-pass {{ background-color: var(--ok-bg); color: var(--ok-fg); }}
+.status-warn {{ background-color: var(--warn-bg); color: var(--warn-fg); }}
+.status-fail {{ background-color: var(--err-bg); color: var(--err-fg); }}
+.section-title {{ font-size: 1.125rem; font-weight: 700; margin: 24px 0 12px; color: var(--fg); }}
+.finding-card {{ background-color: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; margin-bottom: 12px; }}
+.finding-head {{ display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px; }}
+.rule-pill {{ font-size: 0.8125rem; font-weight: 600; color: var(--accent); background-color: var(--surface-alt); padding: 2px 8px; border-radius: 6px; }}
+.loc-text {{ font-family: var(--font-mono); font-size: 0.8125rem; color: var(--fg-sec); }}
+.finding-evidence {{ margin: 4px 0; color: var(--fg); overflow-wrap: anywhere; }}
+.finding-fix {{ margin: 4px 0 0; font-size: 0.9rem; color: var(--fg-sec); }}
+.empty-box {{ background-color: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 18px; color: var(--fg-sec); }}
+.note-box {{ margin-top: 22px; background-color: var(--surface-alt); border-left: 3px solid var(--accent); padding: 12px 16px; border-radius: 6px; font-size: 0.9rem; color: var(--fg-sec); }}
+</style>
+</head>
+<body>
+<main class="shell">
+  <header class="topbar">
+    <div>
+      <p class="eyebrow">YF-DESIGN DOUBLE-BLIND INTEGRITY AUDIT · {esc_ftype}</p>
+      <h1>双盲投稿防泄密审计报告</h1>
+      <p class="subtitle">{esc_target} · 生成于 {generated_at}</p>
+    </div>
+    <div><span class="status-badge {status_cls}">{status_word}</span></div>
+  </header>
+  <section class="kpi-grid" aria-label="审计摘要">
+    <div class="kpi-card"><p class="kpi-label">总风险线索</p><p class="kpi-val">{risk_cnt}</p></div>
+    <div class="kpi-card"><p class="kpi-label">高危身份泄密</p><p class="kpi-val">{high_cnt}</p></div>
+    <div class="kpi-card"><p class="kpi-label">文档元数据泄密</p><p class="kpi-val">{meta_cnt}</p></div>
+    <div class="kpi-card"><p class="kpi-label">正文/页眉/批注泄密</p><p class="kpi-val">{content_cnt}</p></div>
+  </section>
+  <section aria-label="检出明细">
+    <h2 class="section-title">泄密风险检出明细</h2>
+    {"".join(cards)}
+  </section>
+  <aside class="note-box"><strong>审计范围声明：</strong>{esc_note}</aside>
+</main>
+</body>
+</html>
+"""
+    out_path.write_text(html_doc, encoding="utf-8")
+    return {"ok": True, "output": str(out_path)}
+
+
+def audit_double_blind(
+    paper_path: Path | str,
+    *,
+    sensitive_terms: list[str] | None = None,
+    report_html: Path | str | None = None,
+    palette_name: str = "warm-editorial",
+) -> dict[str, Any]:
+    """双盲投稿防泄密审计（支持 .docx / .pdf / .tex 文档属性元数据与正文/页眉页脚/批注扫描）。"""
+    path = Path(paper_path)
+    if not path.is_file():
+        raise FileNotFoundError(f"待审计文件不存在：{path}")
+    ext = path.suffix.lower().lstrip(".")
+    if ext not in ("docx", "pdf", "tex"):
+        raise ValueError(f"audit_double_blind 仅支持 .docx / .pdf / .tex，收到：.{ext}")
+
+    terms = _parse_terms_arg(sensitive_terms)
+    metadata_leaks: list[dict[str, Any]] = []
+    content_leaks: list[dict[str, Any]] = []
+
+    if ext == "docx":
+        from docx import Document as DocxDocument
+
+        doc = DocxDocument(str(path))
+        cp = doc.core_properties
+        for prop_name, sev in (
+            ("author", "error"),
+            ("last_modified_by", "error"),
+            ("comments", "warn"),
+            ("keywords", "warn"),
+            ("subject", "warn"),
+        ):
+            val = str(getattr(cp, prop_name, "") or "").strip()
+            if val and val.lower() not in _BLIND_BENIGN_META:
+                metadata_leaks.append({
+                    "category": "metadata",
+                    "code": f"META_{prop_name.upper()}",
+                    "severity": sev,
+                    "location": f"DOCX core_properties.{prop_name}",
+                    "evidence": f"文档属性 {prop_name} 含非匿名信息：{val}",
+                    "field": prop_name,
+                    "value": val,
+                    "fix": "使用 anonymize 子命令清空 DOCX 文档属性元数据。",
+                })
+
+        for p_idx, para in enumerate(doc.paragraphs, start=1):
+            content_leaks.extend(_scan_text_for_blind_leaks(para.text, f"Paragraph {p_idx}", terms))
+
+        for t_idx, tbl in enumerate(doc.tables, start=1):
+            for r_idx, row in enumerate(tbl.rows, start=1):
+                for c_idx, cell in enumerate(row.cells, start=1):
+                    content_leaks.extend(
+                        _scan_text_for_blind_leaks(cell.text, f"Table {t_idx} R{r_idx}C{c_idx}", terms)
+                    )
+
+        for s_idx, sec in enumerate(doc.sections, start=1):
+            for label, hf in (("Header", sec.header), ("Footer", sec.footer)):
+                if hf is None:
+                    continue
+                for p_idx, para in enumerate(hf.paragraphs, start=1):
+                    content_leaks.extend(
+                        _scan_text_for_blind_leaks(para.text, f"Section {s_idx} {label} P{p_idx}", terms)
+                    )
+
+        # 扫描 word/comments.xml 批注作者与文本
+        try:
+            with zipfile.ZipFile(path, "r") as zf:
+                if "word/comments.xml" in zf.namelist():
+                    root = ET.fromstring(zf.read("word/comments.xml"))
+                    w_ns = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+                    for c_i, c_el in enumerate(root.findall(f".//{w_ns}comment"), start=1):
+                        c_author = str(c_el.attrib.get(f"{w_ns}author") or "").strip()
+                        if c_author and c_author.lower() not in _BLIND_BENIGN_META:
+                            metadata_leaks.append({
+                                "category": "metadata",
+                                "code": "META_COMMENT_AUTHOR",
+                                "severity": "error",
+                                "location": f"DOCX Comment {c_i}",
+                                "evidence": f"批注作者属性暴露身份：{c_author}",
+                                "field": "comment_author",
+                                "value": c_author,
+                                "fix": "移除审阅批注或清空批注作者信息。",
+                            })
+                        c_text = "".join(c_el.itertext())
+                        content_leaks.extend(_scan_text_for_blind_leaks(c_text, f"Comment {c_i}", terms))
+        except Exception:
+            pass
+
+    elif ext == "pdf":
+        with pymupdf.open(str(path)) as pdf_doc:
+            meta = pdf_doc.metadata or {}
+            for field, sev in (
+                ("author", "error"),
+                ("creator", "warn"),
+                ("producer", "warn"),
+                ("keywords", "warn"),
+                ("subject", "warn"),
+            ):
+                val = str(meta.get(field) or "").strip()
+                if val and val.lower() not in _BLIND_BENIGN_META:
+                    metadata_leaks.append({
+                        "category": "metadata",
+                        "code": f"META_{field.upper()}",
+                        "severity": sev,
+                        "location": f"PDF metadata.{field}",
+                        "evidence": f"PDF 元数据 {field} 含非空信息：{val}",
+                        "field": field,
+                        "value": val,
+                        "fix": "使用 anonymize 子命令清空 PDF 文档属性元数据。",
+                    })
+            for p_idx in range(pdf_doc.page_count):
+                txt = pdf_doc[p_idx].get_text("text") or ""
+                for line in txt.splitlines():
+                    content_leaks.extend(_scan_text_for_blind_leaks(line, f"Page {p_idx + 1}", terms))
+
+    else:  # tex
+        raw_lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        for l_idx, raw_line in enumerate(raw_lines, start=1):
+            stripped = raw_line.strip()
+            if not stripped or stripped.startswith("%"):
+                continue
+            code_part = re.sub(r"(?<!\\)%.*$", "", raw_line)
+            for m in _TEX_IDENTITY_CMD_RE.finditer(code_part):
+                cmd, val = m.group(1), m.group(2).strip()
+                if val and val.lower() not in _BLIND_BENIGN_META and "anonymous" not in val.lower():
+                    metadata_leaks.append({
+                        "category": "metadata",
+                        "code": f"TEX_{cmd.upper()}",
+                        "severity": "error",
+                        "location": f"Line {l_idx}",
+                        "evidence": f"LaTeX \\{cmd}{{...}} 暴露作者/机构线索：{val[:80]}",
+                        "field": cmd,
+                        "value": val,
+                        "fix": f"将 \\{cmd}{{...}} 改为 Anonymous Authors 或注释移除。",
+                    })
+            content_leaks.extend(_scan_text_for_blind_leaks(code_part, f"Line {l_idx}", terms))
+
+    findings = metadata_leaks + content_leaks
+    high_risk_count = sum(1 for f in findings if f.get("severity") == "error")
+    warning_count = sum(1 for f in findings if f.get("severity") != "error")
+    result: dict[str, Any] = {
+        "ok": high_risk_count == 0,
+        "target": str(path.resolve()),
+        "file_type": ext,
+        "risk_count": len(findings),
+        "high_risk_count": high_risk_count,
+        "warning_count": warning_count,
+        "metadata_leaks": metadata_leaks,
+        "content_leaks": content_leaks,
+        "findings": findings,
+        "note": "本审计仅覆盖文档正文文本、页眉页脚、批注与文件属性元数据；内嵌截图、图表水印及扫描图片中的身份信息须人工复核。",
+    }
+    if report_html is not None:
+        html_res = render_blind_audit_html(result, report_html, palette_name=palette_name)
+        result["report_html"] = html_res["output"]
+    return result
+
+
+def _redact_text(text: str, sensitive_terms: list[str], placeholder: str) -> tuple[str, int]:
+    """对单段文本执行邮箱、代码仓库、基金号与敏感词的无损占位替换，返回 (新文本, 替换次数)。"""
+    count = 0
+    out = text
+    for pat in (_BLIND_EMAIL_RE, _BLIND_REPO_RE, _BLIND_GRANT_RE):
+        out, n = pat.subn(placeholder, out)
+        count += n
+    for term in sensitive_terms:
+        if not term:
+            continue
+        pat_t = re.compile(re.escape(term), re.IGNORECASE)
+        out, n = pat_t.subn(placeholder, out)
+        count += n
+    return out, count
+
+
+def _redact_docx_paragraph(para, sensitive_terms: list[str], placeholder: str) -> int:
+    """尽量在 run 级别完成替换以保留格式；若匹配跨 run 则回退至合并首 run 替换。"""
+    total = 0
+    for run in para.runs:
+        if run.text:
+            new_t, n = _redact_text(run.text, sensitive_terms, placeholder)
+            if n > 0:
+                run.text = new_t
+                total += n
+    # 检查是否仍有跨 run 拼接产生的敏感片段
+    full_txt = para.text
+    if full_txt:
+        new_full, n_cross = _redact_text(full_txt, sensitive_terms, placeholder)
+        if n_cross > 0 and new_full != full_txt:
+            if para.runs:
+                para.runs[0].text = new_full
+                for r in para.runs[1:]:
+                    r.text = ""
+            else:
+                para.text = new_full
+            total += n_cross
+    return total
+
+
+def anonymize_paper(
+    paper_path: Path | str,
+    out_path: Path | str,
+    *,
+    sensitive_terms: list[str] | None = None,
+    placeholder: str = "[ANONYMIZED]",
+    report_json: Path | str | None = None,
+) -> dict[str, Any]:
+    """双盲投稿无损脱敏（严禁覆盖原稿；支持 .docx / .tex / .pdf 并在产物上复跑 audit_double_blind）。"""
+    src = Path(paper_path)
+    dst = Path(out_path)
+    if not src.is_file():
+        raise FileNotFoundError(f"原稿文件不存在：{src}")
+    if dst.resolve() == src.resolve():
+        raise ValueError("out_path 不能与原稿 paper_path 相同，严禁覆盖原稿")
+    ext = src.suffix.lower().lstrip(".")
+    if ext not in ("docx", "pdf", "tex"):
+        raise ValueError(f"anonymize_paper 仅支持 .docx / .pdf / .tex，收到：.{ext}")
+
+    terms = _parse_terms_arg(sensitive_terms)
+    before_report = audit_double_blind(src, sensitive_terms=terms)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+
+    metadata_cleared: list[str] = []
+    replacements_made = 0
+    flagged_acknowledgements: list[str] = []
+    manual_source_pages: list[int] = []
+    note = "已生成独立匿名副本并复核文本与元数据；内嵌截图、图表水印仍须人工目视确认。"
+
+    if ext == "docx":
+        from docx import Document as DocxDocument
+
+        doc = DocxDocument(str(src))
+        cp = doc.core_properties
+        for prop_name in ("author", "last_modified_by", "comments", "keywords", "subject"):
+            if str(getattr(cp, prop_name, "") or "").strip():
+                setattr(cp, prop_name, "")
+                metadata_cleared.append(prop_name)
+
+        for p_idx, para in enumerate(doc.paragraphs, start=1):
+            if _BLIND_ACK_RE.search(para.text.strip()):
+                flagged_acknowledgements.append(f"Paragraph {p_idx}: {para.text.strip()[:60]}")
+                if para.runs:
+                    para.runs[0].text = f"{placeholder} (Acknowledgements removed for double-blind review)"
+                    for r in para.runs[1:]:
+                        r.text = ""
+                else:
+                    para.text = f"{placeholder} (Acknowledgements removed for double-blind review)"
+                replacements_made += 1
+                continue
+            replacements_made += _redact_docx_paragraph(para, terms, placeholder)
+
+        for tbl in doc.tables:
+            for row in tbl.rows:
+                for cell in row.cells:
+                    for para in cell.paragraphs:
+                        replacements_made += _redact_docx_paragraph(para, terms, placeholder)
+
+        for sec in doc.sections:
+            for hf in (sec.header, sec.footer):
+                if hf is None:
+                    continue
+                for para in hf.paragraphs:
+                    replacements_made += _redact_docx_paragraph(para, terms, placeholder)
+
+        doc.save(str(dst))
+
+    elif ext == "tex":
+        raw_lines = src.read_text(encoding="utf-8", errors="replace").splitlines()
+        new_lines: list[str] = []
+        for l_idx, line in enumerate(raw_lines, start=1):
+            stripped = line.strip()
+            if stripped.startswith("%"):
+                new_lines.append(line)
+                continue
+            if _BLIND_ACK_RE.search(stripped):
+                flagged_acknowledgements.append(f"Line {l_idx}: {stripped[:60]}")
+                new_lines.append(f"% {placeholder} Acknowledgements removed for double-blind review")
+                replacements_made += 1
+                continue
+
+            def _repl_cmd(m: re.Match[str]) -> str:
+                nonlocal replacements_made
+                cmd = m.group(1)
+                metadata_cleared.append(cmd)
+                replacements_made += 1
+                if cmd == "author":
+                    return r"\author{Anonymous Authors}"
+                return f"% {placeholder} \\{cmd} removed"
+
+            updated = _TEX_IDENTITY_CMD_RE.sub(_repl_cmd, line)
+            updated, n_sub = _redact_text(updated, terms, placeholder)
+            replacements_made += n_sub
+            new_lines.append(updated)
+
+        dst.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
+
+    else:  # pdf
+        with pymupdf.open(str(src)) as pdf_doc:
+            old_meta = pdf_doc.metadata or {}
+            for field in ("author", "creator", "producer", "keywords", "subject"):
+                if str(old_meta.get(field) or "").strip():
+                    metadata_cleared.append(field)
+            pdf_doc.set_metadata({
+                "title": str(old_meta.get("title") or ""),
+                "author": "",
+                "subject": "",
+                "keywords": "",
+                "creator": "",
+                "producer": "",
+            })
+            if hasattr(pdf_doc, "del_xml_metadata"):
+                try:
+                    pdf_doc.del_xml_metadata()
+                except Exception:
+                    pass
+            pdf_doc.save(str(dst))
+
+        pages_set: set[int] = set()
+        for leak in before_report["content_leaks"]:
+            m_pg = re.match(r"Page\s+(\d+)", str(leak.get("location") or ""))
+            if m_pg:
+                pages_set.add(int(m_pg.group(1)))
+        manual_source_pages = sorted(pages_set)
+        note = (
+            "已清空 PDF 文档属性元数据并输出独立副本；为避免破坏性涂黑矢量排版，正文泄密线索请按 "
+            "manual_source_pages 清单回到 DOCX/LaTeX 源稿脱敏后重新导出 PDF。"
+        )
+
+    after_report = audit_double_blind(dst, sensitive_terms=terms)
+    result: dict[str, Any] = {
+        "ok": True,
+        "file_type": ext,
+        "source": str(src.resolve()),
+        "output": str(dst.resolve()),
+        "before_risks": before_report["risk_count"],
+        "after_risks": after_report["risk_count"],
+        "before_high_risks": before_report["high_risk_count"],
+        "after_high_risks": after_report["high_risk_count"],
+        "metadata_cleared": sorted(set(metadata_cleared)),
+        "replacements_made": replacements_made,
+        "flagged_acknowledgements": flagged_acknowledgements,
+        "manual_source_pages": manual_source_pages,
+        "before_report": before_report,
+        "after_report": after_report,
+        "note": note,
+    }
+    if report_json is not None:
+        rj = Path(report_json).resolve()
+        rj.parent.mkdir(parents=True, exist_ok=True)
+        rj.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+        result["report_json"] = str(rj)
+    return result
+
+
 def main(argv: list[str] | None = None) -> int:
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    if raw_argv and raw_argv[0] == "blind-audit":
+        p_ba = argparse.ArgumentParser(
+            prog="thesis_audit.py blind-audit",
+            description="双盲投稿防泄密审计（DOCX / PDF / TEX）",
+        )
+        p_ba.add_argument("paper", type=Path, help="待审计的 .docx / .pdf / .tex 文件路径")
+        p_ba.add_argument("--terms", action="append", default=[], help="自定义敏感词（逗号分隔，可重复）")
+        p_ba.add_argument("--report-html", dest="report_html", type=Path, default=None, help="输出离线 HTML 审计报告")
+        p_ba.add_argument("--palette", default="warm-editorial", help="HTML 报告 OKLCH 色板名")
+        p_ba.add_argument("--json", dest="as_json", action="store_true", help="输出 JSON 格式结果")
+        p_ba.add_argument("--strict", action="store_true", help="存在任意风险时返回退出码 1")
+        args = p_ba.parse_args(raw_argv[1:])
+
+        terms = _parse_terms_arg(args.terms)
+        res = audit_double_blind(
+            args.paper,
+            sensitive_terms=terms,
+            report_html=args.report_html,
+            palette_name=args.palette,
+        )
+        if args.as_json:
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+        else:
+            print(
+                f"[blind-audit] {res['target']} | 类型: {res['file_type'].upper()} | "
+                f"总风险: {res['risk_count']} (高危 {res['high_risk_count']}) | 结论: {'PASS' if res['ok'] else 'FAIL'}"
+            )
+        if args.strict:
+            return 1 if res["risk_count"] > 0 else 0
+        return 0 if res["ok"] else 1
+
+    if raw_argv and raw_argv[0] == "anonymize":
+        p_an = argparse.ArgumentParser(
+            prog="thesis_audit.py anonymize",
+            description="双盲投稿无损脱敏（生成独立副本，严禁覆盖原稿）",
+        )
+        p_an.add_argument("paper", type=Path, help="原稿 .docx / .pdf / .tex 文件路径")
+        p_an.add_argument("--out", type=Path, required=True, help="脱敏副本输出路径（不可与原稿相同）")
+        p_an.add_argument("--terms", action="append", default=[], help="自定义敏感词（逗号分隔，可重复）")
+        p_an.add_argument("--placeholder", default="[ANONYMIZED]", help="匿名占位文本")
+        p_an.add_argument("--report-json", dest="report_json", type=Path, default=None, help="输出脱敏前后对比 JSON")
+        p_an.add_argument("--json", dest="as_json", action="store_true", help="输出 JSON 格式结果")
+        args = p_an.parse_args(raw_argv[1:])
+
+        terms = _parse_terms_arg(args.terms)
+        res = anonymize_paper(
+            args.paper,
+            args.out,
+            sensitive_terms=terms,
+            placeholder=args.placeholder,
+            report_json=args.report_json,
+        )
+        if args.as_json:
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+        else:
+            print(
+                f"[anonymize] {res['source']} -> {res['output']} | "
+                f"风险变化: {res['before_risks']} -> {res['after_risks']} | 替换: {res['replacements_made']}"
+            )
+        return 0
+
     parser = argparse.ArgumentParser(description="yf-design 学位论文与学术稿件形式审查器（DOCX + PDF）")
     parser.add_argument("paper", type=Path, help="待审查的 .docx 或 .pdf 文件路径")
     parser.add_argument("--preset", default=None, help="可选：高校学位论文预设（如 cn-thesis-tsinghua）")
@@ -1946,7 +2585,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--palette", default="warm-editorial", help="HTML 报告使用的 OKLCH 色板名")
     parser.add_argument("--json", dest="as_json", action="store_true", help="以 JSON 格式输出完整审查结果")
     parser.add_argument("--strict", action="store_true", help="严格模式：存在任意 error 或 warn 时返回退出码 1")
-    args = parser.parse_args(argv)
+    args = parser.parse_args(raw_argv)
 
     report = audit_paper(args.paper, preset=args.preset)
     if args.report_html is not None:

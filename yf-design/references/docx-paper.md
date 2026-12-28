@@ -1,4 +1,4 @@
-# 学术论文、高校学位论文排版、形式审查与自动修复规范（v4.4.0）
+# 学术论文、高校学位论文排版、形式审查、双盲脱敏审计与自动修复规范（v5.23.0）
 
 ## 核心排版与出版纪律
 
@@ -9,7 +9,7 @@
 - **GB/T 7714-2015 精细参考文献引擎（`scripts/gbt7714.py`）**：三端（DOCX/PDF/LaTeX）共享，支持 `gbt7714-numerical`（顺序编码制，行内自动压缩 `[1-3, 5]` + 可选上标）与 `gbt7714-author-year`（著者-出版年制，中英排序 + 同年 `2024a/2024b` 消歧）；覆盖 12+ 文献类型标识（`[J]`/`[M]`/`[C]`/`[D]`/`[R]`/`[S]`/`[P]`/`[N]`/`[EB/OL]`/`[J/OL]`/`[DB/OL]`/`[CP/OL]`）、超 3 位作者截断 `等`/`et al.` 与缺失字段审计。
 - **中英双字体显式绑定**：所有正文、标题、表格、页眉页脚与参考文献均写入 `w:eastAsia`（宋体/黑体/微软雅黑）与 `w:ascii`（Times New Roman / Segoe UI），杜绝 Word/WPS 中文回退乱码。
 - **长表跨页加固与孤寡行防护**：DOCX 单/两级分组表头统一写入 `<w:tblHeader/>` 跨页自动重复、全部数据行加 `<w:cantSplit/>` 防单行劈裂、标题 `keep_with_next` + 正文 `widow_control`；PDF 表格区使用 `figure.tbl-block` + `thead { display: table-header-group; }` 允许长表流式跨页续表头。
-- **论文形式审查与存量 Word 一键无损修复闭环（`scripts/thesis_audit.py` / `scripts/thesis_fixer.py`）**：`paper-audit` 扫描 `.docx`/`.pdf` 执行 12 条学术与高校门禁（页边距、空白页、东亚字体绑定、占位/源码/双写前缀、断号/孤立引用、插图有效印刷 DPI 与 GB/T 7714 双向核对）；`paper-fix` 对存量 `.docx` 在新副本上自动校准 A4/高校页边距、绑定 `w:eastAsia` 双字体、补齐两级表头 `<w:tblHeader/>`/`<w:cantSplit/>` 与标题 `keep_with_next`、清理双写前缀与尾空段、对低 DPI/占位/断号精准写入 Word 原生 `w:comment` 批注，并复审生成过 `ui_audit --render` 零缺陷的双模式前后对比报告 HTML。
+- **论文形式审查、双盲投稿脱敏审计与存量 Word 一键无损修复闭环（`scripts/thesis_audit.py` / `scripts/thesis_fixer.py`）**：`paper-audit` 扫描 `.docx`/`.pdf` 执行 12 条学术与高校门禁；新增 **`blind-audit`**（扫描 `.docx`/`.pdf`/`.tex` 元数据作者/机构、致谢、基金号、邮箱、GitHub/ORCID 与自定义敏感词，导出过 `ui_audit` 0E 的离线 HTML 审计报告）与 **`anonymize`**（严禁覆盖原稿：自动清空 DOCX/PDF 元数据并无损替换 DOCX/TEX 文本与页眉敏感线索，复检前后风险降幅；内嵌截图水印仍须人工复核）；`paper-fix` 对存量 `.docx` 在新副本上自动校准版式并写入原生 `w:comment` 批注。
 - **母版智能探测、跨 Run 原生批注/修订与视觉闭环**：`inspect-template` 自动探测高校/期刊 `.docx` 母版的页面尺寸、页边距与中英文样式映射，传 `--template-docx` 复用母版样式；`comment` 与 `revise` 支持跨多个格式化 Run 精准定位锚点，在副本写入原生 `w:comment` 批注与 `w:del`/`w:ins` 修订（严禁覆盖原稿）；`extract` 反向抽取大纲、段落与表格 JSON；`--visual-audit` 经 LibreOffice → PDF → PyMuPDF → 灰度对照图闭环实测。
 
 ## 常用命令
@@ -33,5 +33,7 @@ python -X utf8 "<技能目录>/scripts/docx_builder.py" extract dist/paper.docx 
 python -X utf8 "<技能目录>/scripts/gbt7714.py" format --bib refs.bib --style numeric --format text
 python -X utf8 "<技能目录>/scripts/gbt7714.py" lint --bib refs.bib --strict
 python -X utf8 "<技能目录>/scripts/thesis_audit.py" dist/paper.docx --preset cn-thesis-tsinghua --report-html dist/paper_audit.html --strict
+python -X utf8 "<技能目录>/scripts/thesis_audit.py" blind-audit dist/paper.docx --terms "作者名,高校名" --report-html dist/blind_report.html --json
+python -X utf8 "<技能目录>/scripts/thesis_audit.py" anonymize dist/paper.docx --out dist/paper_blind.docx --terms "作者名,高校名" --json
 python -X utf8 "<技能目录>/scripts/thesis_fixer.py" legacy.docx --out dist/legacy_fixed.docx --preset cn-thesis-fudan --html dist/fix_compare.html
 ```

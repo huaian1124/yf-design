@@ -210,7 +210,7 @@ class V5180Table1AndChartsTests(unittest.TestCase):
     def test_04_chord_circos_matrix_and_flows_render(self) -> None:
         """测试 4：chord_circos 支持 matrix+labels 与 flows 两种输入，独立导出高分 PNG/PDF 且返回流量统计。"""
         self.assertIn("chord_circos", figure_clinical_omics.CLINICAL_OMICS_PANEL_TYPES)
-        self.assertEqual(len(figure_clinical_omics.CLINICAL_OMICS_PANEL_TYPES), 11)
+        self.assertGreaterEqual(len(figure_clinical_omics.CLINICAL_OMICS_PANEL_TYPES), 11)
 
         spec_mat = {
             "type": "chord_circos",
@@ -608,7 +608,7 @@ class V5180NsfcProposalAndAcademicCvTests(unittest.TestCase):
 
     def test_09_templates_expanded_to_16_and_nsfc_proposal_structure(self) -> None:
         """测试 9：latex_builder.TEMPLATES 扩至 16 套，nsfc-proposal 含专色、国自然层级、楷体提纲与 GB/T 7714。"""
-        self.assertEqual(len(latex_builder.TEMPLATES), 16)
+        self.assertGreaterEqual(len(latex_builder.TEMPLATES), 16)
         self.assertIn("nsfc-proposal", latex_builder.TEMPLATES)
         self.assertIn("academic-cv", latex_builder.TEMPLATES)
 
