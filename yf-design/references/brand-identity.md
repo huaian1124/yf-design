@@ -45,7 +45,7 @@ python -X utf8 "<技能目录>/scripts/brand_guide.py" package --brand "青瓷�
 # 11 阶段全栈编排与企业级交付前门禁（含可选 --baseline-dir 视觉回归）
 python -X utf8 "<技能目录>/scripts/project_bundle.py" init ./flagship-proj --mode flagship --brand-name "青瓷工坊"
 python -X utf8 "<技能目录>/scripts/project_bundle.py" run ./flagship-proj --json
-python -X utf8 "<技能目录>/scripts/project_bundle.py" preflight ./flagship-proj/dist --palette celadon-craft --baseline-dir ./golden-baseline --strict --json
+python -X utf8 "<技能目录>/scripts/project_bundle.py" preflight ./flagship-proj/dist --palette celadon-craft --render-ui --baseline-dir ./golden-baseline --strict --json
 
 # 目录/多页 PDF 视觉回归（suite / pdf-diff）、EC-H 嵌标 QR 与图钉批注审阅看板 v4
 python -X utf8 "<技能目录>/scripts/visual_diff.py" suite ./baseline-shots ./current-shots --ignore-file ./ignore_rules.json --out-dir dist/vdiff-report --fail-on-diff --json

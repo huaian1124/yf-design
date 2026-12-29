@@ -8119,6 +8119,12 @@ _COMPLIANCE_SKIP_DIRS: frozenset[str] = frozenset({
     ".venv",
     ".yf-design-runtime",
     "_tmp",
+    "audits",
+    "_visual_diffs",
+})
+_COMPLIANCE_SKIP_FILES: frozenset[str] = frozenset({
+    "delivery_signoff.html",
+    "brand_compliance_report.html",
 })
 _COMPLIANCE_BANNED_FONTS: tuple[str, ...] = ("comic sans ms", "comic sans", "papyrus")
 _COMPLIANCE_GENERIC_FONTS: frozenset[str] = frozenset({
@@ -8872,7 +8878,10 @@ def audit_brand_compliance(
         if not p.is_file():
             continue
         rel_parts = p.relative_to(root).parts
-        if any(part in _COMPLIANCE_SKIP_DIRS for part in rel_parts[:-1]):
+        if (
+            any(part in _COMPLIANCE_SKIP_DIRS or part.lower().endswith("_ui_audit") for part in rel_parts[:-1])
+            or p.name.lower() in _COMPLIANCE_SKIP_FILES
+        ):
             skipped_file_paths.append(p.relative_to(root).as_posix())
             continue
         all_files.append(p)

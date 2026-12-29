@@ -53,8 +53,9 @@ python -X utf8 "<技能目录>/scripts/ui_kit.py" playground --out-dir dist/play
 python -X utf8 "<技能目录>/scripts/ui_kit.py" docs --out-dir dist/ds-docs --palette celadon-craft --brand "清禾设计系统" --json
 python -X utf8 "<技能目录>/scripts/ui_kit.py" email --brand "清禾工坊" --seed "#2B5B4E" --out dist/newsletter.html --json
 
-# 5. 生成反 AI 味离线双模式页面骨架（landing / dashboard / docs / pricing；--production 隐藏无来源样稿指标）与改版前后对比看板
+# 5. 生成反 AI 味离线双模式页面骨架（landing / dashboard / docs / pricing；--production 隐藏无来源样稿指标）、品牌简报三页联动站（brief-site）与改版前后对比看板
 python -X utf8 "<技能目录>/scripts/ui_kit.py" scaffold dashboard --out dist/dashboard.html --palette academic-paper --production --json
+python -X utf8 "<技能目录>/scripts/ui_kit.py" brief-site brief.json --out-dir dist/brand-site --json
 python -X utf8 "<技能目录>/scripts/ui_kit.py" compare legacy.html dist/landing.html --out-dir dist/compare --json
 
 # 6. 存量 AI 味单页或整个多文件项目目录一键无损自动改版（APCA 护栏 + 动效降级 + 320px 修复 + 汇总对比报告）

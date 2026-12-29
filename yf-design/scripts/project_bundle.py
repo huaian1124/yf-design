@@ -8,6 +8,9 @@ cards → ui_kit → brand → brand_collateral → review，
 from __future__ import annotations
 
 import argparse
+from datetime import datetime, timezone
+import hashlib
+import html as html_lib
 import json
 from pathlib import Path
 import re
@@ -1422,12 +1425,744 @@ _PREFLIGHT_SKIP_DIRS: frozenset[str] = frozenset({
     ".yf-design-runtime",
     "audits",
     "_visual_diffs",
+    "_tmp",
     "ui_audit",
 })
 _HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
 _CSS_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
 _PLACEHOLDER_DOMAIN_RE = re.compile(r"\b(?:example\.org|example\.com|lorem\s+ipsum)\b", re.IGNORECASE)
 _PLACEHOLDER_MARKER_RE = re.compile(r"\b(?:TODO|FIXME|TBD|PLACEHOLDER)\b")
+_SIGNOFF_FILENAMES: frozenset[str] = frozenset({
+    "delivery_signoff.html",
+    "delivery_signoff.json",
+})
+_BRAND_COMPLIANCE_EXTS: frozenset[str] = frozenset({
+    ".html",
+    ".htm",
+    ".css",
+    ".svg",
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".pdf",
+    ".docx",
+})
+_SIGNOFF_VERSION = "v5.31.0"
+
+
+def _compute_artifact_manifest(dist_dir: Path | str) -> list[dict[str, Any]]:
+    """计算交付目录所有正式产物的相对路径、字节数与 SHA-256 摘要（排除签发证明与临时文件）。"""
+    import os
+
+    root = Path(dist_dir).resolve()
+    if not root.is_dir():
+        return []
+
+    manifest: list[dict[str, Any]] = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted(
+            d for d in dirnames
+            if d not in _PREFLIGHT_SKIP_DIRS
+            and not d.lower().endswith("_ui_audit")
+            and not d.startswith("_tmp")
+        )
+        cur = Path(dirpath)
+        for fname in sorted(filenames):
+            low = fname.lower()
+            if low in _SIGNOFF_FILENAMES or low.startswith("delivery_signoff.") or low.startswith("_tmp"):
+                continue
+            fpath = cur / fname
+            if not fpath.is_file():
+                continue
+            try:
+                digest = hashlib.sha256()
+                size = 0
+                with fpath.open("rb") as fh:
+                    while True:
+                        chunk = fh.read(65536)
+                        if not chunk:
+                            break
+                        size += len(chunk)
+                        digest.update(chunk)
+            except OSError:
+                continue
+            rel = fpath.relative_to(root).as_posix()
+            manifest.append({
+                "path": rel,
+                "bytes": size,
+                "sha256": digest.hexdigest(),
+            })
+    manifest.sort(key=lambda item: item["path"])
+    return manifest
+
+
+def _format_byte_size(num_bytes: int) -> str:
+    n = max(0, int(num_bytes))
+    if n < 1024:
+        return f"{n} B"
+    if n < 1024 * 1024:
+        return f"{n / 1024:.1f} KB"
+    return f"{n / (1024 * 1024):.2f} MB"
+
+
+def _render_delivery_signoff_html(
+    signoff_data: dict[str, Any],
+    *,
+    palette_name: str = "warm-editorial",
+) -> str:
+    """生成零 CDN、浅/深双模式离线交付签发证明 delivery_signoff.html。"""
+    import palette as palette_mod
+
+    theme = palette_mod.resolve_theme(palette_name=palette_name) or palette_mod.build_poster_palette()
+    acc_hex = str(theme.get("accent") or "#B84A27")
+    sem_tokens = palette_mod.build_semantic_tokens(acc_hex)
+    light_vars = palette_mod.build_mode_vars(sem_tokens["light"], is_dark=False)
+    dark_vars = palette_mod.build_mode_vars(sem_tokens["dark"], is_dark=True)
+
+    status = str(signoff_data.get("signoff_status") or "REJECTED").upper()
+    stamp_map = {
+        "APPROVED": ("APPROVED · 准予交付", "status-pass"),
+        "INCOMPLETE": ("INCOMPLETE · 检查不完整", "status-warn"),
+        "REJECTED": ("REJECTED · 阻断拦截", "status-fail"),
+    }
+    stamp_label, stamp_cls = stamp_map.get(status, ("REJECTED · 阻断拦截", "status-fail"))
+
+    issued_at = html_lib.escape(str(signoff_data.get("issued_at_utc") or ""))
+    version = html_lib.escape(str(signoff_data.get("version") or _SIGNOFF_VERSION))
+    pal_esc = html_lib.escape(str(signoff_data.get("palette") or palette_name))
+    score = int(signoff_data.get("score") or 0)
+    passed_dims = int(signoff_data.get("passed_dimensions") or 0)
+    total_dims = int(signoff_data.get("total_dimensions") or 6)
+    target_dir = html_lib.escape(str(signoff_data.get("out_dir") or ""))
+
+    checks = signoff_data.get("checks") or {}
+    brand_dna = checks.get("brand_dna") or {}
+    placeholder_ck = checks.get("placeholder_leaks") or {}
+    ui_apca = checks.get("ui_apca") or {}
+    ui_render = checks.get("ui_render") or {}
+    brand_comp = checks.get("brand_compliance") or {}
+    pdf_ck = checks.get("pdf_integrity") or {}
+    img_ck = checks.get("image_resolution") or {}
+    vr_ck = checks.get("visual_regression") or {}
+
+    def _card_status(flag: str) -> tuple[str, str]:
+        if flag == "PASS":
+            return ("PASS · 通过", "badge-pass")
+        if flag == "WARN":
+            return ("WARN · 提示", "badge-warn")
+        if flag == "INCOMPLETE":
+            return ("INCOMPLETE · 待补全", "badge-warn")
+        if flag == "SKIP":
+            return ("SKIP · 未启用", "badge-skip")
+        return ("FAIL · 阻断", "badge-fail")
+
+    dna_flag = "PASS" if brand_dna.get("ok") else "FAIL"
+    dna_summary = (
+        f"扫描 {int(brand_dna.get('scanned_files', 0))} 个文件，"
+        f"一致性 {int(brand_dna.get('consistency_score', 0))}%，"
+        f"泄漏 {int(brand_dna.get('error_count', 0))} 处"
+    )
+
+    ph_flag = "PASS" if placeholder_ck.get("ok") else "FAIL"
+    ph_summary = (
+        f"扫描 {int(placeholder_ck.get('scanned_files', 0))} 个文本文件，"
+        f"占位符泄漏 {int(placeholder_ck.get('leak_count', 0))} 处"
+    )
+
+    if ui_render.get("enabled"):
+        if int(ui_render.get("rendered_pages", 0)) == 0 or ui_render.get("incomplete"):
+            ui_flag = "INCOMPLETE"
+        elif ui_apca.get("ok") and ui_render.get("ok"):
+            ui_flag = "PASS"
+        else:
+            ui_flag = "FAIL"
+        ui_summary = (
+            f"静态 HTML {int(ui_apca.get('html_scanned', 0))} 份，"
+            f"真渲染 {int(ui_render.get('rendered_pages', 0))} 页，"
+            f"渲染错误 {int(ui_render.get('error_count', 0))}"
+        )
+    else:
+        ui_flag = "PASS" if ui_apca.get("ok") else "FAIL"
+        ui_summary = (
+            f"静态 HTML {int(ui_apca.get('html_scanned', 0))} 份，"
+            f"错误 {int(ui_apca.get('ui_error_count', 0))}，未启用真渲染"
+        )
+
+    if not brand_comp or not brand_comp.get("enabled", False):
+        bc_flag = "SKIP"
+        bc_summary = "已通过参数跳过多媒介品牌合规巡检"
+    elif brand_comp.get("skipped"):
+        bc_flag = "WARN"
+        bc_summary = str(brand_comp.get("reason") or "无可检多媒介文件")
+    elif brand_comp.get("incomplete"):
+        bc_flag = "INCOMPLETE"
+        bc_summary = (
+            f"成功 {int(brand_comp.get('succeeded_files', 0))} / "
+            f"失败 {int(brand_comp.get('failed_files', 0))}，"
+            f"评分 {int(brand_comp.get('score', 0))} ({brand_comp.get('grade', 'N/A')})"
+        )
+    elif int(brand_comp.get("p0_count", 0)) > 0:
+        bc_flag = "FAIL"
+        bc_summary = (
+            f"P0 阻断 {int(brand_comp.get('p0_count', 0))} 项，"
+            f"评分 {int(brand_comp.get('score', 0))} ({brand_comp.get('grade', 'N/A')})"
+        )
+    else:
+        bc_flag = "PASS" if brand_comp.get("deliverable", True) else "WARN"
+        bc_summary = (
+            f"成功 {int(brand_comp.get('succeeded_files', 0))} 份，"
+            f"P0 0 项，评分 {int(brand_comp.get('score', 0))} ({brand_comp.get('grade', 'N/A')})"
+        )
+
+    media_ok = bool(pdf_ck.get("ok", True)) and bool(img_ck.get("ok", True))
+    media_flag = "PASS" if media_ok else "FAIL"
+    media_summary = (
+        f"PDF {int(pdf_ck.get('valid_pdfs', 0))}/{int(pdf_ck.get('scanned_pdfs', 0))} 正常，"
+        f"位图 {int(img_ck.get('valid_images', 0))}/{int(img_ck.get('scanned_images', 0))} 正常"
+    )
+
+    if not vr_ck:
+        vr_flag = "SKIP"
+        vr_summary = "未提供黄金基线目录（--baseline-dir）"
+    else:
+        vr_sum = vr_ck.get("summary") or {}
+        vr_fail = int(vr_sum.get("failed", 0))
+        vr_miss = int(vr_sum.get("missing", 0))
+        vr_no_eff = int(vr_ck.get("no_effective_region_count", 0))
+        if vr_fail > 0 or vr_miss > 0 or vr_no_eff > 0:
+            vr_flag = "FAIL"
+        else:
+            vr_flag = "PASS"
+        vr_summary = f"FAIL {vr_fail}，MISSING {vr_miss}，全遮罩无效区 {vr_no_eff}"
+
+    dim_cards = [
+        ("色彩与品牌 DNA", dna_flag, dna_summary),
+        ("占位符清零", ph_flag, ph_summary),
+        ("UI 审美与渲染", ui_flag, ui_summary),
+        ("品牌多媒介合规", bc_flag, bc_summary),
+        ("PDF / 位图完整度", media_flag, media_summary),
+        ("视觉回归基线", vr_flag, vr_summary),
+    ]
+    cards_html_parts: list[str] = []
+    for label, flag, desc in dim_cards:
+        badge_text, badge_cls = _card_status(flag)
+        cards_html_parts.append(
+            f'<article class="dim-card">'
+            f'<div class="dim-card-head">'
+            f'<h3 class="dim-title">{html_lib.escape(label)}</h3>'
+            f'<span class="badge {badge_cls}">{html_lib.escape(badge_text)}</span>'
+            f'</div>'
+            f'<p class="dim-desc">{html_lib.escape(desc)}</p>'
+            f'</article>'
+        )
+    cards_html = "\n".join(cards_html_parts)
+
+    manifest = signoff_data.get("artifact_manifest") or []
+    rows_html_parts: list[str] = []
+    for item in manifest:
+        p_esc = html_lib.escape(str(item.get("path") or ""))
+        sz_esc = html_lib.escape(_format_byte_size(int(item.get("bytes") or 0)))
+        h_esc = html_lib.escape(str(item.get("sha256") or ""))
+        rows_html_parts.append(
+            f"<tr>"
+            f'<td data-label="产物路径" class="col-path"><code>{p_esc}</code></td>'
+            f'<td data-label="文件大小" class="col-size">{sz_esc}</td>'
+            f'<td data-label="SHA-256 存证摘要" class="col-hash"><code>{h_esc}</code></td>'
+            f"</tr>"
+        )
+    if not rows_html_parts:
+        rows_html_parts.append(
+            '<tr><td data-label="存证状态" colspan="3" class="empty-row">当前交付目录无正式产物文件可存证。</td></tr>'
+        )
+    rows_html = "\n".join(rows_html_parts)
+
+    blocking_list = signoff_data.get("blocking_errors") or []
+    warnings_list = signoff_data.get("warnings") or []
+    issues_section = ""
+    if blocking_list or warnings_list:
+        b_items = "".join(f'<li class="issue-block">{html_lib.escape(str(x))}</li>' for x in blocking_list)
+        w_items = "".join(f'<li class="issue-warn">{html_lib.escape(str(x))}</li>' for x in warnings_list)
+        issues_section = (
+            '<section class="section-block" aria-labelledby="issues-heading">'
+            '<h2 id="issues-heading">阻断与提示明细</h2>'
+            f'<ul class="issue-list">{b_items}{w_items}</ul>'
+            '</section>'
+        )
+
+    return f"""<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>交付签发证明 · {stamp_label}</title>
+<style>
+  :root {{
+    color-scheme: light dark;
+    --bg: {light_vars["--bg"]};
+    --surface: {light_vars["--surface"]};
+    --fg: {light_vars["--fg"]};
+    --muted: {light_vars["--fg-sec"]};
+    --border: {light_vars["--border"]};
+    --accent: {light_vars["--accent"]};
+    --pass-bg: {light_vars["--pass-bg"]};
+    --pass-fg: {light_vars["--pass-fg"]};
+    --pass-bd: {light_vars["--pass-fg"]};
+    --warn-bg: {light_vars["--warn-bg"]};
+    --warn-fg: {light_vars["--warn-fg"]};
+    --warn-bd: {light_vars["--warn-fg"]};
+    --fail-bg: {light_vars["--fail-bg"]};
+    --fail-fg: {light_vars["--fail-fg"]};
+    --fail-bd: {light_vars["--fail-fg"]};
+    --skip-bg: {light_vars["--surface-alt"]};
+    --skip-fg: {light_vars["--fg-sec"]};
+    --skip-bd: {light_vars["--border-strong"]};
+    --shadow: 0 2px 10px rgba(0, 0, 0, 0.05);
+  }}
+  @media (prefers-color-scheme: dark) {{
+    :root:not([data-theme="light"]) {{
+      --bg: {dark_vars["--bg"]};
+      --surface: {dark_vars["--surface"]};
+      --fg: {dark_vars["--fg"]};
+      --muted: {dark_vars["--fg-sec"]};
+      --border: {dark_vars["--border"]};
+      --accent: {dark_vars["--accent"]};
+      --pass-bg: {dark_vars["--pass-bg"]};
+      --pass-fg: {dark_vars["--pass-fg"]};
+      --pass-bd: {dark_vars["--pass-fg"]};
+      --warn-bg: {dark_vars["--warn-bg"]};
+      --warn-fg: {dark_vars["--warn-fg"]};
+      --warn-bd: {dark_vars["--warn-fg"]};
+      --fail-bg: {dark_vars["--fail-bg"]};
+      --fail-fg: {dark_vars["--fail-fg"]};
+      --fail-bd: {dark_vars["--fail-fg"]};
+      --skip-bg: {dark_vars["--surface-alt"]};
+      --skip-fg: {dark_vars["--fg-sec"]};
+      --skip-bd: {dark_vars["--border-strong"]};
+      --shadow: 0 4px 16px rgba(0, 0, 0, 0.28);
+    }}
+  }}
+  :root[data-theme="dark"] {{
+    color-scheme: dark;
+    --bg: {dark_vars["--bg"]};
+    --surface: {dark_vars["--surface"]};
+    --fg: {dark_vars["--fg"]};
+    --muted: {dark_vars["--fg-sec"]};
+    --border: {dark_vars["--border"]};
+    --accent: {dark_vars["--accent"]};
+    --pass-bg: {dark_vars["--pass-bg"]};
+    --pass-fg: {dark_vars["--pass-fg"]};
+    --pass-bd: {dark_vars["--pass-fg"]};
+    --warn-bg: {dark_vars["--warn-bg"]};
+    --warn-fg: {dark_vars["--warn-fg"]};
+    --warn-bd: {dark_vars["--warn-fg"]};
+    --fail-bg: {dark_vars["--fail-bg"]};
+    --fail-fg: {dark_vars["--fail-fg"]};
+    --fail-bd: {dark_vars["--fail-fg"]};
+    --skip-bg: {dark_vars["--surface-alt"]};
+    --skip-fg: {dark_vars["--fg-sec"]};
+    --skip-bd: {dark_vars["--border-strong"]};
+    --shadow: 0 4px 16px rgba(0, 0, 0, 0.28);
+  }}
+  * {{
+    box-sizing: border-box;
+  }}
+  body {{
+    margin: 0;
+    padding: 0;
+    background: var(--bg);
+    color: var(--fg);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    line-height: 1.55;
+    -webkit-font-smoothing: antialiased;
+    overflow-x: clip;
+  }}
+  code {{
+    overflow-wrap: anywhere;
+    word-break: break-all;
+  }}
+  .page {{
+    max-width: 1080px;
+    margin: 0 auto;
+    padding: 24px 16px 48px;
+  }}
+  .hero {{
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 24px 20px;
+    box-shadow: var(--shadow);
+  }}
+  .hero-top {{
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 16px;
+  }}
+  .eyebrow {{
+    font-size: 0.875rem;
+    font-weight: 600;
+    color: var(--muted);
+    letter-spacing: 0.04em;
+    margin: 0;
+  }}
+  .theme-btn {{
+    appearance: none;
+    background: var(--bg);
+    color: var(--fg);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 8px 14px;
+    min-height: 36px;
+    min-width: 88px;
+    font-size: 0.875rem;
+    font-weight: 600;
+    cursor: pointer;
+  }}
+  .theme-btn:focus-visible {{
+    outline: 3px solid var(--accent);
+    outline-offset: 2px;
+  }}
+  .stamp {{
+    display: inline-block;
+    max-width: 100%;
+    padding: 10px 18px;
+    border-radius: 10px;
+    border: 2px solid currentColor;
+    font-size: 1.05rem;
+    font-weight: 700;
+    letter-spacing: 0.03em;
+    margin-bottom: 14px;
+    overflow-wrap: anywhere;
+  }}
+  .status-pass {{
+    background: var(--pass-bg);
+    color: var(--pass-fg);
+    border-color: var(--pass-bd);
+  }}
+  .status-warn {{
+    background: var(--warn-bg);
+    color: var(--warn-fg);
+    border-color: var(--warn-bd);
+  }}
+  .status-fail {{
+    background: var(--fail-bg);
+    color: var(--fail-fg);
+    border-color: var(--fail-bd);
+  }}
+  h1 {{
+    font-size: 1.75rem;
+    line-height: 1.25;
+    margin: 0 0 12px;
+    letter-spacing: -0.01em;
+  }}
+  .meta-grid {{
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 12px;
+    margin-top: 16px;
+    padding-top: 16px;
+    border-top: 1px solid var(--border);
+  }}
+  @media (max-width: 640px) {{
+    .meta-grid {{
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }}
+  }}
+  .meta-item {{
+    min-width: 0;
+  }}
+  .meta-label {{
+    display: block;
+    font-size: 0.8rem;
+    color: var(--muted);
+    margin-bottom: 2px;
+  }}
+  .meta-value {{
+    font-size: 0.95rem;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+    word-break: break-all;
+  }}
+  .section-block {{
+    margin-top: 28px;
+  }}
+  h2 {{
+    font-size: 1.25rem;
+    margin: 0 0 14px;
+    line-height: 1.3;
+  }}
+  .dim-grid {{
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+    gap: 14px;
+  }}
+  .dim-card {{
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 16px;
+    box-shadow: var(--shadow);
+  }}
+  .dim-card-head {{
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 8px;
+  }}
+  .dim-title {{
+    font-size: 1rem;
+    margin: 0;
+    line-height: 1.35;
+  }}
+  .dim-desc {{
+    margin: 0;
+    font-size: 0.9rem;
+    color: var(--muted);
+  }}
+  .badge {{
+    display: inline-block;
+    padding: 3px 9px;
+    border-radius: 999px;
+    font-size: 0.78rem;
+    font-weight: 700;
+    border: 1px solid transparent;
+    white-space: nowrap;
+  }}
+  .badge-pass {{
+    background: var(--pass-bg);
+    color: var(--pass-fg);
+    border-color: var(--pass-bd);
+  }}
+  .badge-warn {{
+    background: var(--warn-bg);
+    color: var(--warn-fg);
+    border-color: var(--warn-bd);
+  }}
+  .badge-fail {{
+    background: var(--fail-bg);
+    color: var(--fail-fg);
+    border-color: var(--fail-bd);
+  }}
+  .badge-skip {{
+    background: var(--skip-bg);
+    color: var(--skip-fg);
+    border-color: var(--skip-bd);
+  }}
+  .issue-list {{
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }}
+  .issue-list li {{
+    padding: 10px 14px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    font-size: 0.9rem;
+    word-break: break-word;
+  }}
+  .issue-block {{
+    background: var(--fail-bg);
+    color: var(--fail-fg);
+    border-color: var(--fail-bd);
+  }}
+  .issue-warn {{
+    background: var(--warn-bg);
+    color: var(--warn-fg);
+    border-color: var(--warn-bd);
+  }}
+  .table-wrap {{
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    overflow: hidden;
+    box-shadow: var(--shadow);
+  }}
+  table {{
+    width: 100%;
+    border-collapse: collapse;
+    table-layout: fixed;
+  }}
+  th, td {{
+    padding: 12px 14px;
+    text-align: left;
+    border-bottom: 1px solid var(--border);
+    vertical-align: top;
+    font-size: 0.88rem;
+  }}
+  thead th {{
+    background: var(--bg);
+    font-weight: 700;
+    color: var(--fg);
+  }}
+  .col-path {{
+    width: 34%;
+    word-break: break-word;
+  }}
+  .col-size {{
+    width: 14%;
+    white-space: nowrap;
+  }}
+  .col-hash {{
+    width: 52%;
+    word-break: break-all;
+  }}
+  code {{
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 0.83rem;
+  }}
+  tbody tr:last-child td {{
+    border-bottom: none;
+  }}
+  .empty-row {{
+    color: var(--muted);
+    text-align: center;
+  }}
+  .signoff-footer {{
+    margin-top: 28px;
+    font-size: 0.85rem;
+    color: var(--muted);
+  }}
+  @media (max-width: 640px) {{
+    .page {{
+      padding: 16px 12px 36px;
+    }}
+    .hero {{
+      padding: 18px 14px;
+    }}
+    h1 {{
+      font-size: 1.45rem;
+    }}
+    table, thead, tbody, tr, td {{
+      display: block;
+      width: 100%;
+    }}
+    thead {{
+      display: none;
+    }}
+    tbody tr {{
+      padding: 12px 14px;
+      border-bottom: 1px solid var(--border);
+    }}
+    tbody tr:last-child {{
+      border-bottom: none;
+    }}
+    td {{
+      border-bottom: none;
+      padding: 4px 0;
+      width: 100%;
+    }}
+    .col-path, .col-size, .col-hash {{
+      width: 100%;
+      white-space: normal;
+      word-break: break-all;
+    }}
+    td::before {{
+      content: attr(data-label);
+      display: block;
+      font-size: 0.78rem;
+      font-weight: 700;
+      color: var(--muted);
+      margin-bottom: 2px;
+    }}
+  }}
+</style>
+</head>
+<body>
+<main class="page">
+  <header class="hero">
+    <div class="hero-top">
+      <p class="eyebrow">YF-DESIGN 企业级交付签发证明</p>
+      <button type="button" class="theme-btn" id="themeToggle" aria-label="切换浅色或深色主题">切换主题</button>
+    </div>
+    <div class="stamp {stamp_cls}">{html_lib.escape(stamp_label)}</div>
+    <h1>交付签发核验报告</h1>
+    <div class="meta-grid">
+      <div class="meta-item">
+        <span class="meta-label">UTC 签发时间</span>
+        <span class="meta-value">{issued_at}</span>
+      </div>
+      <div class="meta-item">
+        <span class="meta-label">签发版本</span>
+        <span class="meta-value">{version}</span>
+      </div>
+      <div class="meta-item">
+        <span class="meta-label">通过维度</span>
+        <span class="meta-value">{passed_dims} / {total_dims}</span>
+      </div>
+      <div class="meta-item">
+        <span class="meta-label">综合评分</span>
+        <span class="meta-value">{score} / 100</span>
+      </div>
+      <div class="meta-item">
+        <span class="meta-label">品牌色板</span>
+        <span class="meta-value">{pal_esc}</span>
+      </div>
+      <div class="meta-item">
+        <span class="meta-label">产物存证数</span>
+        <span class="meta-value">{len(manifest)}</span>
+      </div>
+    </div>
+  </header>
+
+  <section class="section-block" aria-labelledby="dims-heading">
+    <h2 id="dims-heading">六维核查卡片矩阵</h2>
+    <div class="dim-grid">
+      {cards_html}
+    </div>
+  </section>
+
+  {issues_section}
+
+  <section class="section-block" aria-labelledby="manifest-heading">
+    <h2 id="manifest-heading">交付产物 SHA-256 存证清单</h2>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th class="col-path">产物路径</th>
+            <th class="col-size">文件大小</th>
+            <th class="col-hash">SHA-256 存证摘要</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows_html}
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <footer class="signoff-footer">
+    目标目录：<code>{target_dir}</code> · 本报告完全离线渲染，零外部 CDN 依赖。
+  </footer>
+</main>
+<script>
+(function () {{
+  var root = document.documentElement;
+  var btn = document.getElementById("themeToggle");
+  if (!btn) return;
+  btn.addEventListener("click", function () {{
+    var cur = root.getAttribute("data-theme");
+    if (cur === "dark") {{
+      root.setAttribute("data-theme", "light");
+    }} else if (cur === "light") {{
+      root.setAttribute("data-theme", "dark");
+    }} else {{
+      var prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+      root.setAttribute("data-theme", prefersDark ? "light" : "dark");
+    }}
+  }});
+}})();
+</script>
+</body>
+</html>
+"""
 
 
 def preflight_bundle(
@@ -1438,6 +2173,10 @@ def preflight_bundle(
     min_image_dim: int = 120,
     write_report: bool = True,
     baseline_dir: Path | str | None = None,
+    render_ui: bool = False,
+    focus_audit: bool = False,
+    brand_compliance: bool = True,
+    signoff_out_dir: str | Path | None = None,
 ) -> dict[str, Any]:
     """企业级 5 维交付前门禁：Brand DNA、占位符泄漏、UI 静态+APCA Lc、PDF 完整性与位图分辨率。"""
     import os
@@ -1483,6 +2222,9 @@ def preflight_bundle(
                 ext = Path(fname).suffix.lower()
                 fpath = cur / fname
                 rel = fpath.relative_to(root).as_posix()
+
+                if low in _SIGNOFF_FILENAMES or low.startswith("delivery_signoff.") or low.startswith("_tmp"):
+                    continue
 
                 if ext == ".pdf":
                     pdf_targets.append(fpath)
@@ -1631,6 +2373,146 @@ def preflight_bundle(
         "image_resolution": image_check,
     }
 
+    # 3b. 可选：目录级隔离真渲染 UI 门禁（跳过 delivery_signoff.html 自身）
+    ui_render_check: dict[str, Any] | None = None
+    render_incomplete = False
+    incomplete_blocking_msgs: set[str] = set()
+    if render_ui or focus_audit:
+        render_targets = [p for p in html_targets if p.name.lower() != "delivery_signoff.html"]
+        render_pages: list[dict[str, Any]] = []
+        render_screenshots: list[str] = []
+        render_error_count = 0
+        render_warning_count = 0
+        render_base = root / "audits" / "ui_render"
+        if not render_targets:
+            render_incomplete = True
+            inc_msg = "[ui_render] 启用了真渲染门禁，但交付目录中无可供渲染的 HTML 页面"
+            blocking_errors.append(inc_msg)
+            incomplete_blocking_msgs.add(inc_msg)
+        else:
+            multi_page = len(render_targets) > 1
+            for hp in render_targets:
+                rel_hp = hp.relative_to(root).as_posix()
+                page_out = ui_audit._resolve_render_out_dir(hp, render_base, [root], multi_page=multi_page)
+                try:
+                    rr = ui_audit.audit_rendered_html(
+                        hp,
+                        out_dir=page_out,
+                        check_dark=True,
+                        check_focus=bool(focus_audit),
+                    )
+                    p_err = int(rr.get("error_count", 0))
+                    p_warn = int(rr.get("warning_count", 0))
+                    p_shots = [str(s) for s in (rr.get("screenshots") or [])]
+                    render_error_count += p_err
+                    render_warning_count += p_warn
+                    render_screenshots.extend(p_shots)
+                    render_pages.append({
+                        "file": rel_hp,
+                        "ok": bool(rr.get("ok")),
+                        "error_count": p_err,
+                        "warning_count": p_warn,
+                        "out_dir": str(rr.get("out_dir") or page_out),
+                        "screenshots": p_shots,
+                    })
+                    for rf in rr.get("findings") or []:
+                        r_sev = rf.get("severity")
+                        r_code = str(rf.get("code") or "").strip()
+                        r_body = str(rf.get("evidence") or rf.get("message") or "").strip()
+                        r_desc = f"[{r_code}] {r_body}" if r_code else r_body
+                        if r_sev == "error":
+                            blocking_errors.append(f"[ui_render] {rel_hp}: {r_desc}")
+                        elif r_sev == "warn":
+                            warnings.append(f"[ui_render] {rel_hp}: {r_desc}")
+                except Exception as exc:
+                    err_msg = f"{type(exc).__name__}: {exc}"
+                    render_incomplete = True
+                    render_pages.append({
+                        "file": rel_hp,
+                        "ok": False,
+                        "error_count": 1,
+                        "warning_count": 0,
+                        "error": err_msg,
+                        "screenshots": [],
+                    })
+                    inc_msg = f"[ui_render] {rel_hp}: 真渲染执行失败（{err_msg}）"
+                    blocking_errors.append(inc_msg)
+                    incomplete_blocking_msgs.add(inc_msg)
+
+        ui_render_check = {
+            "enabled": True,
+            "focus_audit": bool(focus_audit),
+            "ok": (not render_incomplete) and (render_error_count == 0) and (len(render_targets) > 0),
+            "incomplete": render_incomplete,
+            "rendered_pages": len([p for p in render_pages if "error" not in p]),
+            "error_count": render_error_count,
+            "warning_count": render_warning_count,
+            "screenshots": render_screenshots,
+            "pages": render_pages,
+        }
+        checks["ui_render"] = ui_render_check
+
+    # 5b. 可选：多媒介品牌合规巡检（必须在生成 delivery_signoff.html 前执行，避免自扫干扰）
+    brand_comp_incomplete = False
+    if brand_compliance:
+        has_brand_checkable_files = any(
+            (p.is_file() and p.suffix.lower() in _BRAND_COMPLIANCE_EXTS
+             and p.name.lower() not in _SIGNOFF_FILENAMES
+             and not p.name.lower().startswith("delivery_signoff.")
+             and not p.name.lower().startswith("_tmp")
+             and not any(part in _PREFLIGHT_SKIP_DIRS or part.lower().endswith("_ui_audit") or part.startswith("_tmp")
+                         for part in p.relative_to(root).parts[:-1]))
+            for p in root.rglob("*")
+        ) if root.is_dir() else False
+        if root.is_dir() and has_brand_checkable_files:
+            import brand_guide
+
+            bc_res = brand_guide.audit_brand_compliance(
+                root,
+                palette_name=palette_name,
+                out_dir=None,
+            )
+            bc_summary: dict[str, Any] = {
+                "enabled": True,
+                "skipped": False,
+                "deliverable": bool(bc_res.get("deliverable", False)),
+                "incomplete": bool(bc_res.get("incomplete", False)),
+                "succeeded_files": int(bc_res.get("succeeded_files", 0)),
+                "failed_files": int(bc_res.get("failed_files", 0)),
+                "p0_count": int(bc_res.get("p0_count", 0)),
+                "score": int(bc_res.get("score", 0)),
+                "grade": str(bc_res.get("grade") or "N/A"),
+                "verdict": str(bc_res.get("verdict") or ""),
+            }
+            checks["brand_compliance"] = bc_summary
+            if bc_summary["p0_count"] > 0:
+                blocking_errors.append(
+                    f"[brand_compliance] 多媒介品牌合规巡检存在 P0 阻断 {bc_summary['p0_count']} 项"
+                    f"（评分 {bc_summary['score']} / {bc_summary['grade']}）"
+                )
+            if bc_summary["incomplete"]:
+                brand_comp_incomplete = True
+                bc_inc_msg = (
+                    f"[brand_compliance] 多媒介品牌合规巡检不完整"
+                    f"（成功 {bc_summary['succeeded_files']}，失败 {bc_summary['failed_files']}）"
+                )
+                blocking_errors.append(bc_inc_msg)
+                incomplete_blocking_msgs.add(bc_inc_msg)
+        else:
+            checks["brand_compliance"] = {
+                "enabled": True,
+                "skipped": True,
+                "deliverable": False,
+                "incomplete": False,
+                "succeeded_files": 0,
+                "failed_files": 0,
+                "p0_count": 0,
+                "score": 0,
+                "grade": "N/A",
+                "reason": "交付目录中无可检多媒介文件",
+            }
+            warnings.append("[brand_compliance] 交付目录中无可检多媒介文件，已跳过合规巡检")
+
     # 6. 可选：目录级黄金基线视觉回归门禁（仅当显式传入 baseline_dir 时启用，不改变原 5 维门禁结构）
     if baseline_dir is not None:
         import visual_diff
@@ -1644,7 +2526,14 @@ def preflight_bundle(
         )
         checks["visual_regression"] = vr_res
         vr_sum = vr_res.get("summary") or {}
+        vr_items = vr_res.get("items") or []
+        no_eff_items = [str(it.get("rel_path") or "") for it in vr_items if it.get("no_effective_region")]
+        vr_res["no_effective_region_count"] = len(no_eff_items)
         vr_failed = int(vr_sum.get("failed", 0))
+        if no_eff_items:
+            blocking_errors.append(
+                f"[visual_regression] 检测到全遮罩无效比较区（no_effective_region）：{', '.join(no_eff_items)}"
+            )
         vr_missing = int(vr_sum.get("missing", 0))
         if vr_failed > 0 or vr_missing > 0:
             blocking_errors.append(
@@ -1653,6 +2542,14 @@ def preflight_bundle(
 
     ok = len(blocking_errors) == 0
     score = max(0, min(100, 100 - len(blocking_errors) * 20 - len(warnings) * 5))
+    non_incomplete_errors = [e for e in blocking_errors if e not in incomplete_blocking_msgs]
+    if non_incomplete_errors:
+        signoff_status = "REJECTED"
+    elif brand_comp_incomplete or render_incomplete:
+        signoff_status = "INCOMPLETE"
+    else:
+        signoff_status = "APPROVED"
+
     report_path: str | None = None
     result: dict[str, Any] = {
         "ok": ok,
@@ -1663,8 +2560,69 @@ def preflight_bundle(
         "warnings": warnings,
         "checks": checks,
         "report_path": None,
+        "signoff_status": signoff_status,
+        "signoff_json": None,
+        "signoff_html": None,
+        "artifact_manifest_count": 0,
     }
     if write_report:
+        artifact_manifest = _compute_artifact_manifest(root)
+        issued_at_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        dim_passed_flags = [
+            bool(brand_dna.get("ok")),
+            bool(placeholder_check.get("ok")),
+            bool(ui_apca_check.get("ok")) and (ui_render_check is None or bool(ui_render_check.get("ok"))),
+            bool(
+                checks.get("brand_compliance", {}).get("skipped")
+                or (
+                    not checks.get("brand_compliance", {}).get("incomplete")
+                    and int(checks.get("brand_compliance", {}).get("p0_count", 0)) == 0
+                )
+            ) if brand_compliance else True,
+            bool(pdf_check.get("ok")) and bool(image_check.get("ok")),
+            (
+                baseline_dir is None
+                or (
+                    int((checks.get("visual_regression") or {}).get("no_effective_region_count", 0)) == 0
+                    and int(((checks.get("visual_regression") or {}).get("summary") or {}).get("failed", 0)) == 0
+                    and int(((checks.get("visual_regression") or {}).get("summary") or {}).get("missing", 0)) == 0
+                )
+            ),
+        ]
+        passed_dimensions = sum(1 for f in dim_passed_flags if f)
+        total_dimensions = len(dim_passed_flags)
+
+        result["signoff_status"] = signoff_status
+        result["artifact_manifest_count"] = len(artifact_manifest)
+
+        signoff_target = Path(signoff_out_dir).resolve() if signoff_out_dir is not None else root
+        signoff_target.mkdir(parents=True, exist_ok=True)
+        signoff_data: dict[str, Any] = {
+            "version": _SIGNOFF_VERSION,
+            "issued_at_utc": issued_at_utc,
+            "signoff_status": signoff_status,
+            "ok": ok,
+            "score": score,
+            "palette": palette_name,
+            "out_dir": str(root),
+            "passed_dimensions": passed_dimensions,
+            "total_dimensions": total_dimensions,
+            "blocking_errors": blocking_errors,
+            "warnings": warnings,
+            "checks": checks,
+            "artifact_manifest_count": len(artifact_manifest),
+            "artifact_manifest": artifact_manifest,
+        }
+        sj = _write_json(signoff_target / "delivery_signoff.json", signoff_data)
+        sh = signoff_target / "delivery_signoff.html"
+        sh.write_text(
+            _render_delivery_signoff_html(signoff_data, palette_name=palette_name),
+            encoding="utf-8",
+        )
+        result["signoff_json"] = str(sj)
+        result["signoff_html"] = str(sh)
+
         rp = _write_json(root / "audits" / "preflight_audit.json", result)
         report_path = str(rp)
         result["report_path"] = report_path
@@ -2445,6 +3403,10 @@ def _build_parser() -> argparse.ArgumentParser:
     p_pre.add_argument("out_dir", type=Path, help="待审计的交付输出目录")
     p_pre.add_argument("--palette", default="warm-editorial", help="共享 OKLCH 色板名（默认 warm-editorial）")
     p_pre.add_argument("--baseline-dir", type=Path, default=None, help="可选：黄金基线图像目录，启用目录级视觉回归门禁")
+    p_pre.add_argument("--render-ui", action="store_true", help="启用目录级隔离截图真浏览器 UI 渲染核验")
+    p_pre.add_argument("--focus-audit", action="store_true", help="启用真渲染焦点环/遮挡/强制高对比度审计（隐含 --render-ui）")
+    p_pre.add_argument("--no-brand-compliance", action="store_true", help="跳过多媒介品牌合规巡检")
+    p_pre.add_argument("--signoff-dir", type=Path, default=None, help="指定交付签发证明输出目录（默认写入 out_dir）")
     p_pre.add_argument("--strict", action="store_true", help="严格模式：存在阻断项（ok=False）时返回退出码 1")
     p_pre.add_argument("--json", dest="as_json", action="store_true", help="以 JSON 格式输出结构化结果")
 
@@ -2521,11 +3483,15 @@ def main(argv: list[str] | None = None) -> int:
             palette_name=args.palette,
             write_report=True,
             baseline_dir=args.baseline_dir,
+            render_ui=args.render_ui,
+            focus_audit=args.focus_audit,
+            brand_compliance=not args.no_brand_compliance,
+            signoff_out_dir=args.signoff_dir,
         )
         if args.as_json:
             print(json.dumps(result, ensure_ascii=False, indent=2))
         else:
-            status = "PASS" if result["ok"] else "BLOCKED"
+            status = str(result.get("signoff_status") or ("APPROVED" if result["ok"] else "REJECTED"))
             print(
                 f"[yf-design bundle preflight] {status} | 评分：{result['score']}/100 | "
                 f"阻断：{len(result['blocking_errors'])} | 警告：{len(result['warnings'])}"
