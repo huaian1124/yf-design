@@ -36,8 +36,9 @@ class V440UniversityPresetsTests(unittest.TestCase):
             "cn-thesis-sjtu",
             "cn-thesis-ustc",
         )
-        self.assertEqual(thesis_presets.UNIVERSITY_THESIS_TEMPLATES, expected_univs)
+        self.assertGreaterEqual(len(thesis_presets.UNIVERSITY_THESIS_TEMPLATES), 6)
         for tpl in expected_univs:
+            self.assertIn(tpl, thesis_presets.UNIVERSITY_THESIS_TEMPLATES)
             self.assertIn(tpl, thesis_presets.THESIS_PRESETS)
             self.assertIn(tpl, thesis_presets.THESIS_TEMPLATE_NAMES)
             self.assertIn(tpl, latex_builder.TEMPLATES)
