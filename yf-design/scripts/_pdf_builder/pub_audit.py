@@ -8,6 +8,7 @@ from __future__ import annotations
 from collections import Counter
 from datetime import datetime
 import html
+import math
 from pathlib import Path
 from typing import Any
 
@@ -760,6 +761,15 @@ def audit_publication_pdf(
                             ),
                             "fix": "请替换为更高分辨率源图或改用 SVG/矢量图形后重新导出。",
                             "pages": [page_no],
+                            "xref": int(info.get("xref") or 0),
+                            "bbox": [round(float(v), 2) for v in bbox],
+                            "width_px": w_px,
+                            "height_px": h_px,
+                            "effective_dpi": round(eff_dpi, 1),
+                            "recommended_min_px": [
+                                int(math.ceil(w_in * min_dpi_val)),
+                                int(math.ceil(h_in * min_dpi_val)),
+                            ],
                         }
                     )
 

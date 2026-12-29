@@ -607,7 +607,7 @@ def parse_markdown_paper(md_text: str) -> dict[str, Any]:
             append_block_item("code_blocks", "code", code_obj)
             continue
 
-        # 块级公式 $$ ... $$（支持 Pandoc 结尾标签 $$ {#eq:id}）
+        # 块级公式 $$ ... $$（支持 Pandoc 结尾标签 $$ {#eq:id}、多行环境识别与 where 参数表）
         if stripped.startswith("$$"):
             eq_lines: list[str] = []
             pandoc_eq_lbl: str | None = None
@@ -633,12 +633,50 @@ def parse_markdown_paper(md_text: str) -> dict[str, Any]:
                         break
                     eq_lines.append(lines[i].rstrip())
                     i += 1
-                expr = " ".join(eq_lines).strip()
+                expr = "\n".join(eq_lines).strip()
             eq_counter += 1
             lbl_m = re.search(r"\\label\{([^}]+)\}", expr)
             lbl = lbl_m.group(1) if lbl_m else (pandoc_eq_lbl or f"eq:{eq_counter}")
             clean_expr = re.sub(r"\\label\{[^}]+\}", "", expr).strip()
-            append_block_item("equations", "equation", {"expr": clean_expr, "number": str(eq_counter), "label": lbl})
+            eq_obj: dict[str, Any] = {"expr": clean_expr, "number": str(eq_counter), "label": lbl}
+            m_env = re.match(r"^\\begin\{(align|aligned|gather|cases)\*?\}", clean_expr)
+            if m_env:
+                eq_obj["env"] = m_env.group(1)
+            # 解析紧跟公式的 <!-- where: ... | ... --> 或 「其中：/where:」说明
+            peek = i
+            while peek < len(lines) and not lines[peek].strip():
+                peek += 1
+            if peek < len(lines):
+                p_line = lines[peek].strip()
+                m_where_cmt = re.match(r"^<!--\s*where\s*[:：]\s*(.+?)\s*-->$", p_line, flags=re.IGNORECASE)
+                if m_where_cmt:
+                    raw_w = m_where_cmt.group(1).strip()
+                    sep = "|" if "|" in raw_w else ("；" if "；" in raw_w else ";")
+                    w_items = [x.strip() for x in raw_w.split(sep) if x.strip()]
+                    if w_items:
+                        eq_obj["where"] = w_items
+                    i = peek + 1
+                else:
+                    m_where_hdr = re.match(r"^(?:其中|where)\s*[:：]\s*(.*)$", p_line, flags=re.IGNORECASE)
+                    if m_where_hdr:
+                        tail_w = m_where_hdr.group(1).strip()
+                        w_items: list[str] = []
+                        cur_j = peek + 1
+                        if tail_w:
+                            sep = "；" if "；" in tail_w else ";"
+                            w_items.extend(x.strip().rstrip("。.") for x in tail_w.split(sep) if x.strip().rstrip("。."))
+                        else:
+                            while cur_j < len(lines):
+                                wl = lines[cur_j].strip()
+                                m_wb = re.match(r"^[-*•]\s+(.+)$", wl)
+                                if not m_wb:
+                                    break
+                                w_items.append(m_wb.group(1).strip())
+                                cur_j += 1
+                        if w_items:
+                            eq_obj["where"] = w_items
+                            i = cur_j
+            append_block_item("equations", "equation", eq_obj)
             continue
 
         # 同行多张图片 ![cap1](p1) ![cap2](p2) -> 自动归组为 subfigures
@@ -773,6 +811,7 @@ def compile_markdown_paper(
     bib_path: Path | None = None,
     compile_tex: bool = True,
     visual_audit: bool = False,
+    math_mode: str = "omml",
 ) -> dict[str, Any]:
     """由单份 Markdown 论文一键编排输出 JSON、DOCX、LaTeX(+PDF) 与 HTML-PDF 产物。"""
     import docx_builder
@@ -938,6 +977,7 @@ def compile_markdown_paper(
             base_dir=base_dir,
             template_docx=template_docx,
             visual_audit=visual_audit,
+            math_mode=math_mode,
         )
         results["outputs"]["docx"] = d_res
         results["ok"] = results["ok"] and d_res["ok"]
@@ -1038,6 +1078,7 @@ def _build_import_frontmatter(
     title: str,
     *,
     author: str = "",
+    abstract: str = "",
     template: str = "cn-paper",
     latex_template: str = "cn-article",
     palette: str = "academic-paper",
@@ -1049,6 +1090,8 @@ def _build_import_frontmatter(
     if author.strip():
         lines.append("authors:")
         lines.append(f"  - {_yaml_scalar(author)}")
+    if abstract.strip():
+        lines.append(f"abstract: {_yaml_scalar(abstract)}")
     lines.extend([
         f"template: {template}",
         f"latex_template: {latex_template}",
@@ -1096,6 +1139,12 @@ def import_docx_to_markdown(
     doc = Document(str(src_docx))
     title = (doc.core_properties.title or "").strip()
     author = (doc.core_properties.author or "").strip()
+    if author.lower() in ("python-docx", "user", "admin", "administrator"):
+        author = ""
+    abstract_text = ""
+    expect_abstract_body = False
+    preamble_title_skipped = False
+    preamble_author_skipped = False
 
     heading_re = re.compile(r"^(?:Heading|标题)\s*([1-3])$", re.IGNORECASE)
     exported_assets: list[str] = []
@@ -1132,7 +1181,18 @@ def import_docx_to_markdown(
         return rid_map[rid]
 
     def _extract_omath_text(node) -> str:
-        return "".join(mt.text for mt in node.findall(f".//{tag_mt}") if mt.text).strip()
+        from _omml_to_latex import omml_to_latex
+        return omml_to_latex(node)
+
+    def _extract_mathtype_tex(text: str) -> str | None:
+        m = re.fullmatch(r"\\\[\s*(.+?)\s*\\\]", (text or "").strip(), flags=re.DOTALL)
+        return m.group(1).strip() if m else None
+
+    def _format_eq_block(eq_txt: str, num_txt: str = "") -> str:
+        m_num = re.fullmatch(r"\(?\s*(\d+(?:[\-.]\d+)?)\s*\)?", (num_txt or "").strip())
+        if m_num:
+            return f"$$\n{eq_txt}\n$$ {{#eq:{m_num.group(1)}}}"
+        return f"$$\n{eq_txt}\n$$"
 
     def _extract_run_text_and_blips(r_el, blips_out: list[str]) -> str:
         chunks: list[str] = []
@@ -1200,6 +1260,13 @@ def import_docx_to_markdown(
             if not p_text:
                 continue
 
+            mt_block = _extract_mathtype_tex(p_text) if eq_hits == 0 else None
+            if mt_block:
+                blocks.append(("equation", _format_eq_block(mt_block)))
+                equations_count += 1
+                list_num_idx = 0
+                continue
+
             m_h = heading_re.match(style_name)
             if m_h:
                 lvl = int(m_h.group(1))
@@ -1210,9 +1277,38 @@ def import_docx_to_markdown(
                 list_num_idx = 0
                 continue
 
-            if not title and not seen_heading and not blocks and len(p_text) <= 120:
-                title = p_text
-                continue
+            if not seen_heading and not blocks:
+                if not title and len(p_text) <= 120:
+                    title = p_text
+                    preamble_title_skipped = True
+                    continue
+                if title and not preamble_title_skipped and p_text == title:
+                    preamble_title_skipped = True
+                    continue
+                if expect_abstract_body:
+                    abstract_text = f"{abstract_text} {p_text}".strip() if abstract_text else p_text
+                    expect_abstract_body = False
+                    continue
+                m_abs_inline = re.match(r"^(?:摘\s*要|Abstract)\s*[:：]\s*(.+)$", p_text, flags=re.IGNORECASE)
+                if m_abs_inline:
+                    abstract_text = m_abs_inline.group(1).strip()
+                    continue
+                if re.fullmatch(r"(?:摘\s*要|Abstract)", p_text, flags=re.IGNORECASE):
+                    expect_abstract_body = True
+                    continue
+                if author and not preamble_author_skipped and p_text == author:
+                    preamble_author_skipped = True
+                    continue
+                if (
+                    not author
+                    and not preamble_author_skipped
+                    and eq_hits == 0
+                    and len(p_text) <= 80
+                    and not re.search(r"[。！？.!?]$", p_text)
+                ):
+                    author = p_text
+                    preamble_author_skipped = True
+                    continue
 
             low_style = style_name.lower()
             if low_style.startswith("list number") or style_name.startswith("列表编号"):
@@ -1233,13 +1329,39 @@ def import_docx_to_markdown(
             if not trs:
                 continue
 
-            # 识别 2 列公式编号表（含 <m:oMath>），还原为块级 $$...$$
+            # 识别 2 列旧式公式表与 v5.37.0 对称 3 列居中公式表（含 <m:oMath> 或 MathType \[...\]），还原为块级 $$...$$
             if len(trs) == 1:
                 first_tcs = trs[0].findall(tag_tc)
-                if len(first_tcs) == 2 and first_tcs[0].find(f".//{tag_omath}") is not None:
-                    eq_txt = _extract_omath_text(first_tcs[0])
-                    if eq_txt:
-                        blocks.append(("equation", f"$$\n{eq_txt}\n$$"))
+                if len(first_tcs) == 3:
+                    left_txt = "".join(t.text for t in first_tcs[0].findall(f".//{tag_t}") if t.text).strip()
+                    mid_txt = "".join(t.text for t in first_tcs[1].findall(f".//{tag_t}") if t.text).strip()
+                    num_txt = "".join(t.text for t in first_tcs[2].findall(f".//{tag_t}") if t.text).strip()
+                    if not left_txt:
+                        om_node = first_tcs[1].find(f".//{tag_omath}")
+                        if om_node is not None:
+                            eq_txt = _extract_omath_text(om_node)
+                            if eq_txt:
+                                blocks.append(("equation", _format_eq_block(eq_txt, num_txt)))
+                                equations_count += 1
+                                continue
+                        mt_eq = _extract_mathtype_tex(mid_txt)
+                        if mt_eq:
+                            blocks.append(("equation", _format_eq_block(mt_eq, num_txt)))
+                            equations_count += 1
+                            continue
+                elif len(first_tcs) == 2:
+                    num_txt = "".join(t.text for t in first_tcs[1].findall(f".//{tag_t}") if t.text).strip()
+                    om_node = first_tcs[0].find(f".//{tag_omath}")
+                    if om_node is not None:
+                        eq_txt = _extract_omath_text(om_node)
+                        if eq_txt:
+                            blocks.append(("equation", _format_eq_block(eq_txt, num_txt)))
+                            equations_count += 1
+                            continue
+                    mid_txt = "".join(t.text for t in first_tcs[0].findall(f".//{tag_t}") if t.text).strip()
+                    mt_eq = _extract_mathtype_tex(mid_txt)
+                    if mt_eq:
+                        blocks.append(("equation", _format_eq_block(mt_eq, num_txt)))
                         equations_count += 1
                         continue
 
@@ -1289,7 +1411,7 @@ def import_docx_to_markdown(
             tables_count += 1
 
     final_title = title or src_docx.stem
-    out_parts: list[str] = [_build_import_frontmatter(final_title, author=author)]
+    out_parts: list[str] = [_build_import_frontmatter(final_title, author=author, abstract=abstract_text)]
     idx_b = 0
     while idx_b < len(blocks):
         bkind, bcontent = blocks[idx_b]
@@ -1650,6 +1772,7 @@ def main(argv: list[str] | None = None) -> int:
     p_cmp.add_argument("--palette", choices=sorted(ALL_PALETTES.keys()))
     p_cmp.add_argument("--template-docx", type=Path, help="可选：复用已有高校/期刊 .docx 样式模板")
     p_cmp.add_argument("--visual-audit", action="store_true", help="对 DOCX(经LibreOffice) 与 PDF 开启视觉灰度审计")
+    p_cmp.add_argument("--math-mode", choices=("omml", "mathtype-tex"), default="omml", help="DOCX 公式输出模式：omml 或 mathtype-tex")
 
     p_imp_docx = sub.add_parser("import-docx", help="将存量 .docx 反向导入为带 YAML frontmatter 的规范 Markdown")
     p_imp_docx.add_argument("source", type=Path, help="源 .docx 路径")
@@ -1683,6 +1806,7 @@ def main(argv: list[str] | None = None) -> int:
             palette_name=args.palette,
             template_docx=args.template_docx,
             visual_audit=args.visual_audit,
+            math_mode=args.math_mode,
         )
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return 0 if res["ok"] else 1

@@ -71,6 +71,7 @@ from _pdf_builder.web_paper import (
 
 
 from _pdf_builder.pub_audit import audit_publication_pdf
+from _pdf_builder.pub_fixer import fix_publication_pdf
 
 
 def render_paper_html(
@@ -1666,6 +1667,61 @@ def restamp_thesis_page_numbers(
     }
 
 
+def _inject_paper_pdf_metadata(pdf_path: Path, spec: dict[str, Any]) -> None:
+    """将论文/报告规范元数据安全写回已导出的 PDF，消除 PDF007 元数据缺失告警。"""
+    target = Path(pdf_path)
+    if not target.is_file():
+        return
+    title = str(spec.get("title") or "").strip()
+    authors_raw = spec.get("authors") or spec.get("author") or ""
+    if isinstance(authors_raw, (list, tuple)):
+        parts: list[str] = []
+        for item in authors_raw:
+            if isinstance(item, dict):
+                name = str(item.get("name") or "").strip()
+            else:
+                name = str(item or "").strip()
+            if name:
+                parts.append(name)
+        author = ", ".join(parts)
+    else:
+        author = str(authors_raw or "").strip()
+    subject_raw = str(spec.get("subject") or spec.get("subtitle") or spec.get("abstract") or "").strip()
+    subject = " ".join(subject_raw.split())[:300] if subject_raw else ""
+    kw_raw = spec.get("keywords") or ""
+    if isinstance(kw_raw, (list, tuple)):
+        keywords = ", ".join(str(k).strip() for k in kw_raw if str(k).strip())
+    else:
+        keywords = str(kw_raw or "").strip()
+
+    pymupdf = import_pymupdf()
+    tmp_path = target.with_name(f".{target.name}.meta.tmp")
+    try:
+        doc = pymupdf.open(str(target))
+        try:
+            meta = dict(doc.metadata or {})
+            if title:
+                meta["title"] = title
+            if author:
+                meta["author"] = author
+            if subject:
+                meta["subject"] = subject
+            if keywords:
+                meta["keywords"] = keywords
+            meta["creator"] = "yf-design"
+            doc.set_metadata(meta)
+            doc.save(str(tmp_path), deflate=True, garbage=2)
+        finally:
+            doc.close()
+        os.replace(tmp_path, target)
+    except Exception:
+        try:
+            if tmp_path.exists():
+                tmp_path.unlink()
+        except OSError:
+            pass
+
+
 def build_paper_pdf(
     spec: dict[str, Any],
     out_pdf: Path,
@@ -1711,6 +1767,8 @@ def build_paper_pdf(
         )
     else:
         html_to_pdf(html_text, out_pdf, page_format=str(spec.get("page_size", "A4")))
+
+    _inject_paper_pdf_metadata(out_pdf, eff_spec)
 
     info = inspect_pdf(out_pdf)
     result: dict[str, Any] = {
@@ -1785,6 +1843,25 @@ def main(argv: list[str] | None = None) -> int:
     p_ap.add_argument("--strict", action="store_true", help="严格模式：存在阻断错误时返回退出码 1")
     p_ap.add_argument("--json", action="store_true", help="输出结构化 JSON 结果")
 
+    p_fp = sub.add_parser("fix-pub", help="无损自动修复出版 PDF 缺陷（空白页/元数据/异形页/位图原位替换）")
+    p_fp.add_argument("target", type=Path, help="待修复源 .pdf 文件路径")
+    p_fp.add_argument("--out", type=Path, required=True, help="输出修复后 .pdf 路径（严禁覆盖原文件）")
+    p_fp.add_argument("--title", default=None, help="显式指定文档标题元数据")
+    p_fp.add_argument("--author", default=None, help="显式指定作者元数据")
+    p_fp.add_argument("--subject", default=None, help="显式指定主题元数据")
+    p_fp.add_argument("--keywords", default=None, help="显式指定关键词元数据")
+    p_fp.add_argument("--force-meta", action="store_true", help="强制覆盖已有非空元数据字段")
+    p_fp.add_argument("--keep-blank-pages", action="store_true", help="保留纯空白页，不自动剔除")
+    p_fp.add_argument("--normalize-size", action="store_true", help="将异形尺寸页等比居中嵌入主尺寸页面")
+    p_fp.add_argument("--replace-images", type=Path, default=None, help="高清替换图目录（p{page}_xref{xref}.* / xref_{xref}.*）")
+    p_fp.add_argument("--image-map", type=Path, default=None, help="JSON 映射文件（键为 p{page}_xref{xref} 或 xref 字符串）")
+    p_fp.add_argument("--min-dpi", type=float, default=150.0, help="位图有效分辨率阈值（默认 150.0）")
+    p_fp.add_argument("--margin-mm", type=float, default=8.0, help="页边距安全区阈值（默认 8.0 mm）")
+    p_fp.add_argument("--report-html", type=Path, default=None, help="可选：输出离线双模式前后对比 HTML 报告路径")
+    p_fp.add_argument("--sarif", type=Path, default=None, help="可选：导出修复后残余发现的 OASIS SARIF 2.1.0 文件路径")
+    p_fp.add_argument("--strict", action="store_true", help="严格模式：修复后仍存在阻断错误时返回退出码 1")
+    p_fp.add_argument("--json", action="store_true", help="输出结构化 JSON 结果")
+
     args = parser.parse_args(argv)
     if args.cmd == "render":
         if args.source.suffix.lower() == ".json":
@@ -1850,6 +1927,48 @@ def main(argv: list[str] | None = None) -> int:
         if args.strict:
             return 0 if res["ok"] else 1
         return 0 if (not res["incomplete"]) else 1
+    if args.cmd == "fix-pub":
+        img_map_data: dict[str, Any] | None = None
+        if args.image_map is not None:
+            raw_map = json.loads(args.image_map.read_text(encoding="utf-8-sig"))
+            if isinstance(raw_map, dict):
+                img_map_data = {str(k): str(v) for k, v in raw_map.items()}
+        res = fix_publication_pdf(
+            args.target,
+            args.out,
+            title=args.title,
+            author=args.author,
+            subject=args.subject,
+            keywords=args.keywords,
+            force_meta=args.force_meta,
+            remove_blank_pages=(not args.keep_blank_pages),
+            normalize_size=args.normalize_size,
+            replace_images_dir=args.replace_images,
+            image_map=img_map_data,
+            min_dpi=args.min_dpi,
+            margin_mm=args.margin_mm,
+            report_html=args.report_html,
+            sarif_out=args.sarif,
+        )
+        if args.json:
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+        else:
+            status_tag = "PASS" if res["ok"] else "WARN"
+            delta = res["score_delta"]
+            delta_txt = f"+{delta}" if delta > 0 else str(delta)
+            print(
+                f"[{status_tag}] fix-pub {args.target.name} -> {args.out.name}: "
+                f"score={res['before']['score']}->{res['after']['score']} ({delta_txt}), "
+                f"errors_fixed={res['errors_fixed']}, warnings_fixed={res['warnings_fixed']}, "
+                f"actions={len(res['actions_applied'])}, manual={len(res['manual_items'])}"
+            )
+            if res.get("report_html"):
+                print(f"HTML 对比报告：{res['report_html']}")
+            if res.get("sarif_out"):
+                print(f"SARIF 报告：{res['sarif_out']}")
+        if args.strict:
+            return 0 if res["ok"] else 1
+        return 0
     if args.cmd == "web-paper":
         res = build_web_paper(args.source, args.out, palette_name=args.palette, base_dir=args.source.parent)
         print(json.dumps(res, ensure_ascii=False, indent=2))

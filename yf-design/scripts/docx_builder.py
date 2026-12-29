@@ -299,7 +299,7 @@ _OMML_BB_MAP: dict[str, str] = {
 
 
 def _convert_omml_eqarr_to_matrix(omath) -> None:
-    """将 Pandoc 生成的 <m:eqArr>（含 Word 私有 & 对齐符）转为跨平台标准 2 列右左对齐 <m:m>，彻底消除 LibreOffice/WPS 裸露 & 符号。"""
+    """将 Pandoc 生成的 <m:eqArr>（含 Word 私有 & 对齐符）转为跨平台标准 1 列左对齐 <m:m>（完整等式保留于单单元格），彻底消除 LibreOffice 裸 & 与缺左操作数倒问号 ¿。"""
     from lxml import etree
 
     eqarr_tag = f"{{{OMML_NS}}}eqArr"
@@ -331,34 +331,25 @@ def _convert_omml_eqarr_to_matrix(omath) -> None:
         ph = etree.SubElement(m_pr, f"{{{OMML_NS}}}plcHide")
         ph.set(f"{{{OMML_NS}}}val", "on")
         mcs = etree.SubElement(m_pr, f"{{{OMML_NS}}}mcs")
-        for jc_val in ("right", "left"):
-            mc = etree.SubElement(mcs, f"{{{OMML_NS}}}mc")
-            mc_pr = etree.SubElement(mc, f"{{{OMML_NS}}}mcPr")
-            cnt = etree.SubElement(mc_pr, f"{{{OMML_NS}}}count")
-            cnt.set(f"{{{OMML_NS}}}val", "1")
-            mc_jc = etree.SubElement(mc_pr, f"{{{OMML_NS}}}mcJc")
-            mc_jc.set(f"{{{OMML_NS}}}val", jc_val)
+        mc = etree.SubElement(mcs, f"{{{OMML_NS}}}mc")
+        mc_pr = etree.SubElement(mc, f"{{{OMML_NS}}}mcPr")
+        cnt = etree.SubElement(mc_pr, f"{{{OMML_NS}}}count")
+        cnt.set(f"{{{OMML_NS}}}val", "1")
+        mc_jc = etree.SubElement(mc_pr, f"{{{OMML_NS}}}mcJc")
+        mc_jc.set(f"{{{OMML_NS}}}val", "left")
 
         for row in rows:
             mr = etree.SubElement(m_el, f"{{{OMML_NS}}}mr")
-            left_e = etree.SubElement(mr, e_tag)
-            right_e = etree.SubElement(mr, e_tag)
-            target = left_e
+            cell_e = etree.SubElement(mr, e_tag)
             for ch in list(row):
-                if target is left_e and ch.tag == r_tag:
+                if ch.tag == r_tag:
                     mt = ch.find(t_tag)
                     if mt is not None and mt.text and "&" in mt.text:
-                        before, after = mt.text.split("&", 1)
-                        if before:
-                            mt.text = before
-                            left_e.append(ch)
-                        target = right_e
-                        if after:
-                            r_after = copy.deepcopy(ch)
-                            r_after.find(t_tag).text = after
-                            right_e.append(r_after)
-                        continue
-                target.append(ch)
+                        cleaned = mt.text.replace("&", "")
+                        if not cleaned:
+                            continue
+                        mt.text = cleaned
+                cell_e.append(ch)
 
         parent = eqarr.getparent()
         if parent is not None:
@@ -397,12 +388,9 @@ def _ensure_omml_cambria_math(omath) -> None:
             m_scr = m_rpr.find(m_scr_tag)
             if m_scr is not None and m_t is not None and m_t.text:
                 scr_val = str(m_scr.get(m_val_attr) or "").lower()
-                if scr_val == "script":
-                    mapped = "".join(_OMML_SCRIPT_MAP.get(ch, ch) for ch in m_t.text)
-                    if mapped != m_t.text:
-                        m_t.text = mapped
-                        m_rpr.remove(m_scr)
-                elif scr_val == "double-struck":
+                # 保留标准 <m:scr m:val="script"/> 以避免 SMP 花体字符在 LibreOffice OpenSymbol 中缺字形消失；
+                # double-struck 优先使用 BMP 完整支持的黑板粗体字符（ℝ/ℕ/ℤ/𝔼/ℂ）。
+                if scr_val == "double-struck":
                     mapped = "".join(_OMML_BB_MAP.get(ch, ch) for ch in m_t.text)
                     if mapped != m_t.text:
                         m_t.text = mapped
@@ -1778,6 +1766,22 @@ def build_docx(
     using_template = template_docx is not None and template_docx.is_file()
     tpl_profile: dict[str, Any] | None = inspect_template_docx(template_docx) if using_template else None
     doc = Document(str(template_docx)) if using_template else Document()
+    # 写入真实标题与作者元数据，覆盖 python-docx 默认的 "python-docx" 占位作者
+    raw_doc_title = str(spec.get("title") or "").strip()
+    if raw_doc_title:
+        doc.core_properties.title = raw_doc_title
+    raw_authors = spec.get("authors") or spec.get("author")
+    if isinstance(raw_authors, list):
+        author_names = [
+            str(a.get("name") if isinstance(a, dict) else a).strip()
+            for a in raw_authors
+            if (a.get("name") if isinstance(a, dict) else a)
+        ]
+        doc.core_properties.author = ", ".join(a for a in author_names if a)
+    elif isinstance(raw_authors, str) and raw_authors.strip():
+        doc.core_properties.author = raw_authors.strip()
+    else:
+        doc.core_properties.author = ""
     if using_template:
         # 复用母版页面设置、页眉页脚与样式，清空示例正文段落但不破坏节属性
         for p in list(doc.paragraphs):

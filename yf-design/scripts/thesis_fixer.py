@@ -53,6 +53,327 @@ _SAFE_TEXT_RULES: tuple[tuple[str, re.Pattern[str], str], ...] = (
 _LOC_PARA_RE = re.compile(r"第\s*(\d+)\s*段")
 _LOC_TABLE_RE = re.compile(r"表格\s*(\d+)\s*第\s*(\d+)\s*行")
 
+# ---------------------------------------------------------------------------
+# v5.38.0 裸露 LaTeX 源码原位自愈为 Word 原生 Cambria Math OMML 矢量公式
+# ---------------------------------------------------------------------------
+_BLOCK_DOLLAR_EQ_RE = re.compile(
+    r"^\s*\$\$(.+?)\$\$\s*(?:([（(]\s*\d+(?:[-.]\d+)*\s*[）)]))?\s*$",
+    re.DOTALL,
+)
+_BLOCK_ENV_EQ_RE = re.compile(
+    r"^\s*(\\begin\{(align|aligned|gather|gathered|cases|matrix|pmatrix|bmatrix|equation)\*?\}"
+    r".*?"
+    r"\\end\{\2\*?\})\s*(?:([（(]\s*\d+(?:[-.]\d+)*\s*[）)]))?\s*$",
+    re.DOTALL,
+)
+_TRAILING_EQ_NUM_RE = re.compile(r"\s*([（(]\s*\d+(?:[-.]\d+)*\s*[）)])\s*$")
+_INLINE_MATH_CANDIDATE_RE = re.compile(
+    r"\$\$([^$]+?)\$\$|\$(?!\s)([^$\n]+?)(?<!\s)\$"
+)
+_INLINE_LATEX_INDICATOR_RE = re.compile(r"\\[A-Za-z]+|[\^_]")
+_CJK_CHAR_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
+_PROSE_PUNCT_RE = re.compile(r"[。；！？”“]")
+_OMML_STRUCT_TAGS = (
+    "f", "rad", "nary", "m", "sSup", "sSub", "sSubSup",
+    "d", "acc", "limLow", "limUpp", "eqArr", "bar", "func",
+)
+
+
+def _is_valid_inline_latex(expr: str) -> bool:
+    """判断 $...$ 内部文本是否为合法行内 LaTeX 公式（严防误伤货币金额如 $5 - $10、$1,200）。"""
+    cand = (expr or "").strip()
+    if not cand:
+        return False
+    # 必须包含反斜杠宏（如 \alpha, \frac）或上下标符号（^ / _）
+    return bool(_INLINE_LATEX_INDICATOR_RE.search(cand))
+
+
+def _is_mathtype_toggle_span(text: str, start: int, end: int) -> bool:
+    """判断给定字符区间是否位于合法 MathType Toggle TeX \\[ ... \\] 内部。"""
+    for m in thesis_audit._MATHTYPE_TOGGLE_TEX_RE.finditer(text):
+        if m.start() <= start and end <= m.end():
+            return True
+    return False
+
+
+def _convert_latex_to_omml_strict(expr: str) -> Any | None:
+    """调用 docx_builder._latex_to_omml_element 生成 OMML；失败或退化为纯文本时返回 None 以保留原文。"""
+    clean_expr = docx_builder._normalize_latex_for_omml(expr)
+    if not clean_expr:
+        return None
+    try:
+        omath = docx_builder._latex_to_omml_element(clean_expr)
+    except Exception:
+        return None
+    if omath is None:
+        return None
+
+    # 防护：docx_builder 在 Pandoc 失败时会退化为纯文本 <m:oMath><m:r><m:t>clean_expr</m:t></m:r></m:oMath>
+    # 若存在未转换的反斜杠命令且无任何 OMML 结构子节点，则视为转换失败并保留原文
+    has_struct = any(omath.find(f".//{{{_M_NS}}}{tag}") is not None for tag in _OMML_STRUCT_TAGS)
+    if not has_struct and re.search(r"\\[A-Za-z]+", clean_expr):
+        raw_t = "".join(t.text for t in omath.findall(f".//{{{_M_NS}}}t") if t.text).strip()
+        if raw_t == clean_expr.strip():
+            return None
+    return omath
+
+
+def _make_text_run_el(text: str, template_rpr: Any | None = None) -> Any:
+    """构造带可选模板 <w:rPr> 的纯文本 <w:r> 节点。"""
+    import copy
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+
+    r_el = OxmlElement("w:r")
+    if template_rpr is not None:
+        r_el.append(copy.deepcopy(template_rpr))
+    t_el = OxmlElement("w:t")
+    if text.startswith(" ") or text.endswith(" ") or "  " in text:
+        t_el.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
+    t_el.text = text
+    r_el.append(t_el)
+    return r_el
+
+
+def _replace_paragraph_with_block_omml(
+    doc: Any,
+    p: Any,
+    omath: Any,
+    eq_num: str | None = None,
+    *,
+    in_table: bool = False,
+) -> None:
+    """将裸露块级公式原位替换为出版级居中 OMML（正文流带编号时升级为对称三列居中公式表 [1272, 6528, 1272]）。"""
+    import copy
+    from docx.enum.table import WD_TABLE_ALIGNMENT
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+    from docx.oxml.ns import qn
+    from docx.shared import Pt
+    from lxml import etree
+
+    omath_para = etree.Element(f"{{{_M_NS}}}oMathPara", nsmap={"m": _M_NS, "w": _W_NS})
+    omath_para_pr = etree.SubElement(omath_para, f"{{{_M_NS}}}oMathParaPr")
+    m_jc = etree.SubElement(omath_para_pr, f"{{{_M_NS}}}jc")
+    m_jc.set(f"{{{_M_NS}}}val", "center")
+    omath_para.append(omath)
+
+    # 正文流中带编号块级公式升级为对称无边框三列表 [1272, 6528, 1272]（真居中公式 + 右对齐编号）
+    if (not in_table) and eq_num and p._p.getparent() is not None:
+        tbl = doc.add_table(rows=1, cols=3)
+        tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
+        tbl.autofit = False
+        docx_builder._set_table_fixed_widths(tbl, [1272, 6528, 1272])
+        c_left, c_eq, c_num = tbl.cell(0, 0), tbl.cell(0, 1), tbl.cell(0, 2)
+        for c in (c_left, c_eq, c_num):
+            docx_builder._set_cell_borders(c)
+            docx_builder._set_cell_valign(c, "center")
+        docx_builder._set_cell_margins(c_left, top=110, bottom=110, left=0, right=20)
+        docx_builder._set_cell_margins(c_eq, top=110, bottom=110, left=40, right=40)
+        docx_builder._set_cell_margins(c_num, top=110, bottom=110, left=20, right=0)
+
+        for cp in (c_left.paragraphs[0], c_eq.paragraphs[0], c_num.paragraphs[0]):
+            cp.paragraph_format.space_before = Pt(0)
+            cp.paragraph_format.space_after = Pt(0)
+            cp.paragraph_format.first_line_indent = Pt(0)
+        c_eq.paragraphs[0].alignment = WD_ALIGN_PARAGRAPH.CENTER
+        c_eq.paragraphs[0]._p.append(omath_para)
+
+        p_num = c_num.paragraphs[0]
+        p_num.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+        num_s = eq_num.strip()
+        r_num = p_num.add_run(num_s if num_s.startswith("(") else f"({num_s})")
+        r_num.font.size = Pt(10.5)
+        docx_builder._bind_east_asia_font(r_num, "Times New Roman", "SimSun")
+
+        # 将新建三列表移动到原段落精确位置并移除原裸源码段落
+        p._p.addprevious(tbl._tbl)
+        p._p.getparent().remove(p._p)
+        return
+
+    p_el = p._p
+    first_rpr = None
+    for r in p_el.findall(qn("w:r")):
+        rpr = r.find(qn("w:rPr"))
+        if rpr is not None:
+            first_rpr = copy.deepcopy(rpr)
+            break
+
+    for child in list(p_el):
+        if child.tag != qn("w:pPr"):
+            p_el.remove(child)
+
+    p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    p.paragraph_format.first_line_indent = Pt(0)
+    if eq_num:
+        p_el.append(omath)
+        p_el.append(_make_text_run_el(f"    {eq_num.strip()}", first_rpr))
+    else:
+        p_el.append(omath_para)
+
+
+def _heal_inline_math_in_paragraph(p: Any) -> int:
+    """原位将段落中合法行内 $...$（及嵌套 $$...$$）LaTeX 替换为原生 <m:oMath>，跳过货币与 \\[...\\]。"""
+    import copy
+    from docx.oxml.ns import qn
+
+    full_text = p.text or ""
+    if "$" not in full_text:
+        return 0
+
+    toggle_spans = [(m.start(), m.end()) for m in thesis_audit._MATHTYPE_TOGGLE_TEX_RE.finditer(full_text)]
+
+    def _in_toggle(s: int, e: int) -> bool:
+        return any(ts <= s and e <= te for ts, te in toggle_spans)
+
+    def _split_text_to_nodes(segment: str, rpr_tpl: Any | None, base_offset: int) -> tuple[list[Any], int]:
+        nodes: list[Any] = []
+        cursor = 0
+        converted = 0
+        for m in _INLINE_MATH_CANDIDATE_RE.finditer(segment):
+            ms, me = m.start(), m.end()
+            if _in_toggle(base_offset + ms, base_offset + me):
+                continue
+            is_display_delim = m.group(1) is not None
+            expr = m.group(1) if is_display_delim else m.group(2)
+            if not expr:
+                continue
+            # 单 $ 严格要求包含 LaTeX 宏或上下标，杜绝误伤货币金额
+            if not is_display_delim and not _is_valid_inline_latex(expr):
+                continue
+            omath = _convert_latex_to_omml_strict(expr)
+            if omath is None:
+                continue
+            if ms > cursor:
+                nodes.append(_make_text_run_el(segment[cursor:ms], rpr_tpl))
+            nodes.append(omath)
+            cursor = me
+            converted += 1
+        if converted == 0:
+            return [], 0
+        if cursor < len(segment):
+            nodes.append(_make_text_run_el(segment[cursor:], rpr_tpl))
+        return nodes, converted
+
+    p_el = p._p
+    total_converted = 0
+    offset = 0
+    # 第 1 轮：逐 Run 就地拆分（最大限度保留加粗/斜体/字体属性）
+    for r_el in list(p_el.findall(qn("w:r"))):
+        t_els = r_el.findall(qn("w:t"))
+        r_text = "".join(t.text for t in t_els if t.text)
+        if not r_text:
+            continue
+        if "$" in r_text and not _run_has_media_or_math(r_el):
+            rpr = r_el.find(qn("w:rPr"))
+            new_nodes, cnt = _split_text_to_nodes(r_text, rpr, offset)
+            if cnt > 0:
+                idx = list(p_el).index(r_el)
+                p_el.remove(r_el)
+                for off_i, node in enumerate(new_nodes):
+                    p_el.insert(idx + off_i, node)
+                total_converted += cnt
+        offset += len(r_text)
+
+    if total_converted > 0:
+        return total_converted
+
+    # 第 2 轮：若 $...$ 跨 Run 边界切分，合并纯文本后原位替换（保留首个 Run 字体属性）
+    joined_runs = list(p_el.findall(qn("w:r")))
+    if len(joined_runs) >= 2 and not _paragraph_has_complex_xml(p_el):
+        joined_text = "".join(
+            "".join(t.text for t in r.findall(qn("w:t")) if t.text) for r in joined_runs
+        )
+        if "$" in joined_text:
+            first_rpr = None
+            for r in joined_runs:
+                rpr = r.find(qn("w:rPr"))
+                if rpr is not None:
+                    first_rpr = copy.deepcopy(rpr)
+                    break
+            new_nodes, cnt = _split_text_to_nodes(joined_text, first_rpr, 0)
+            if cnt > 0:
+                for child in list(p_el):
+                    if child.tag != qn("w:pPr"):
+                        p_el.remove(child)
+                for node in new_nodes:
+                    p_el.append(node)
+                return cnt
+
+    return 0
+
+
+def _heal_raw_latex_equations(doc: Any) -> int:
+    """扫描并原位自愈文档中的裸露 LaTeX 块级与行内公式，返回成功转换的公式总数。"""
+    if not docx_builder._find_pandoc_exe():
+        return 0
+
+    fixed_count = 0
+    for p, in_table in list(_iter_all_paragraphs(doc)):
+        style_name = (p.style.name or "") if p.style is not None else ""
+        if thesis_audit._is_code_style_name(style_name):
+            continue
+        if _paragraph_has_complex_xml(p._p):
+            continue
+
+        raw_text = p.text or ""
+        stripped = raw_text.strip()
+        if not stripped:
+            continue
+
+        # 跳过纯 MathType Toggle TeX \[...\] 段落
+        scrubbed_toggle = thesis_audit._MATHTYPE_TOGGLE_TEX_RE.sub("", stripped).strip()
+        if not scrubbed_toggle:
+            continue
+
+        # 1) 整段 $$...$$（可选尾随编号）
+        m_blk = _BLOCK_DOLLAR_EQ_RE.match(stripped)
+        if m_blk:
+            expr = m_blk.group(1).strip()
+            eq_num = m_blk.group(2)
+            omath = _convert_latex_to_omml_strict(expr)
+            if omath is not None:
+                _replace_paragraph_with_block_omml(doc, p, omath, eq_num=eq_num, in_table=in_table)
+                fixed_count += 1
+                continue
+
+        # 2) 整段 \begin{aligned|cases|...}...\end{...}（可选尾随编号）
+        m_env = _BLOCK_ENV_EQ_RE.match(stripped)
+        if m_env:
+            expr = m_env.group(1).strip()
+            eq_num = m_env.group(3)
+            omath = _convert_latex_to_omml_strict(expr)
+            if omath is not None:
+                _replace_paragraph_with_block_omml(doc, p, omath, eq_num=eq_num, in_table=in_table)
+                fixed_count += 1
+                continue
+
+        # 3) 整段无 $$ 的裸露 LaTeX 数学公式（如 \frac{a}{b}=c 或 \sum_{i=1}^n x_i）
+        if (
+            "$" not in stripped
+            and not _PROSE_PUNCT_RE.search(scrubbed_toggle)
+            and len(_CJK_CHAR_RE.findall(scrubbed_toggle)) <= 2
+            and thesis_audit._RAW_LATEX_MATH_LEAK_RE.search(scrubbed_toggle)
+            and scrubbed_toggle == stripped
+        ):
+            eq_num = None
+            body_expr = stripped
+            m_num = _TRAILING_EQ_NUM_RE.search(stripped)
+            if m_num:
+                eq_num = m_num.group(1)
+                body_expr = stripped[: m_num.start()].strip()
+            omath = _convert_latex_to_omml_strict(body_expr)
+            if omath is not None:
+                _replace_paragraph_with_block_omml(doc, p, omath, eq_num=eq_num, in_table=in_table)
+                fixed_count += 1
+                continue
+
+        # 4) 行内 $...$（及嵌套 $$...$$）LaTeX 公式自愈
+        inline_hits = _heal_inline_math_in_paragraph(p)
+        if inline_hits > 0:
+            fixed_count += inline_hits
+
+    return fixed_count
+
 
 def _bind_rfonts(rPr: Any, ascii_font: str, east_asia_font: str, *, force_ascii: bool = False) -> bool:
     """在指定 w:rPr 节点上补全 w:ascii、w:hAnsi、w:eastAsia 与 w:cs 字体绑定，返回是否发生变更。"""
@@ -565,6 +886,7 @@ def fix_docx(
     *,
     preset: str = "cn-thesis",
     annotate_manual: bool = True,
+    fix_math: bool = True,
     html_out: Path | None = None,
     json_out: Path | None = None,
     palette_name: str = "warm-editorial",
@@ -854,6 +1176,22 @@ def fix_docx(
                 "summary": f"已无损清理 {dup_prefix_fixes} 处重复图表前缀或重复章节编号。",
             }
         )
+
+    # 第 5.5 步：裸露 LaTeX 公式源码原位自愈为 Word 原生 Cambria Math OMML 矢量公式
+    if fix_math:
+        math_fixes = _heal_raw_latex_equations(doc)
+        if math_fixes > 0:
+            actions_applied.append(
+                {
+                    "category": "math",
+                    "code": "fix-raw-latex-equations",
+                    "count": math_fixes,
+                    "summary": (
+                        f"已通过 Pandoc 原位将 {math_fixes} 处裸露 LaTeX 公式无损自愈为"
+                        " Word 原生 Cambria Math OMML 矢量公式（保留货币金额与 MathType \\[...\\] 标记）。"
+                    ),
+                }
+            )
 
     # 清理文档尾部连续纯空白段落（绝不误删含图片/公式/分页符/节属性的段落）
     trailing_empty_removed = 0
@@ -1632,6 +1970,7 @@ def main(argv: list[str] | None = None) -> int:
         help="目标高校学位论文预设（cn-thesis / cn-thesis-tsinghua / pku / zju / fudan / sjtu / ustc）",
     )
     parser.add_argument("--no-comments", action="store_true", help="跳过对不可机修项挂载 Word 原生审阅批注")
+    parser.add_argument("--no-fix-math", action="store_true", help="跳过裸露 LaTeX 公式原位自愈为 OMML")
     parser.add_argument("--html", dest="html_out", type=Path, default=None, help="可选：输出离线双模式前后对比报告 HTML")
     parser.add_argument("--json-out", dest="json_out", type=Path, default=None, help="可选：将完整修复结果写入 JSON 文件")
     parser.add_argument("--palette", default="warm-editorial", help="离线 HTML 报告使用的 OKLCH 色板名")
@@ -1644,6 +1983,7 @@ def main(argv: list[str] | None = None) -> int:
         args.out_docx,
         preset=args.preset,
         annotate_manual=not args.no_comments,
+        fix_math=not args.no_fix_math,
         html_out=args.html_out,
         json_out=args.json_out,
         palette_name=args.palette,
