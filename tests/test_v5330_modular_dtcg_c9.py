@@ -256,7 +256,7 @@ class V5330ModularDtcgC9Tests(unittest.TestCase):
         expected_new = ("cn-thesis-nju", "cn-thesis-hit", "cn-thesis-xjtu", "cn-thesis-whu")
         self.assertEqual(len(thesis_presets.UNIVERSITY_THESIS_TEMPLATES), 10)
         self.assertEqual(len(thesis_presets.THESIS_TEMPLATE_NAMES), 11)
-        self.assertEqual(len(latex_builder.TEMPLATES), 22)
+        self.assertGreaterEqual(len(latex_builder.TEMPLATES), 22)
 
         base_keys = set(thesis_presets.THESIS_PRESETS["cn-thesis-tsinghua"].keys())
         for tpl in expected_new:

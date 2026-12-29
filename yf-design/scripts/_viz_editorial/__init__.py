@@ -1,0 +1,108 @@
+"""yf-design 商业与数据新闻级图表引擎内部子包。
+
+按职责拆分为：
+- tokens: 配色令牌、文本排印、防碰撞求解与页眉页脚原语
+- charts_core: 10 类核心商业图型渲染器
+- charts_advanced: 8 类高级图型渲染器、Hex Tile 地图与布局辅助
+- interactive: 零 CDN 交互 HTML（动效、聚焦、离线工具栏）与离屏导出画布
+"""
+from __future__ import annotations
+
+from .charts_advanced import (
+    _CHINA_ALIAS_MAP,
+    _CHINA_HEX_TILES,
+    _WORLD_ALIAS_MAP,
+    _WORLD_HEX_TILES,
+    _default_plot_height,
+    _draw_bullet_target,
+    _draw_cohort_heatmap,
+    _draw_fan_forecast,
+    _draw_hex_tile_map,
+    _draw_ridgeline,
+    _draw_sparkline_table,
+    _draw_stacked_bar_100,
+    _draw_treemap,
+    _normalize_china_region,
+    _normalize_world_region,
+    _squarify_layout,
+)
+from .charts_core import (
+    _draw_bar_ranked,
+    _draw_bump,
+    _draw_dumbbell_delta,
+    _draw_kpi_sparkgrid,
+    _draw_lollipop,
+    _draw_marimekko,
+    _draw_slope_story,
+    _draw_small_multiples,
+    _draw_story_line,
+    _draw_waterfall,
+)
+from .interactive import _build_export_canvas_html, _build_interactive_html
+from .tokens import (
+    EDITORIAL_CHART_TYPES,
+    EDITORIAL_STYLES,
+    _CHART_META,
+    _best_ink_on_bg,
+    _estimate_text_width,
+    _finalize_footer,
+    _fmt_num,
+    _infer_decimals,
+    _interpolate_oklch,
+    _nice_ticks,
+    _render_header_and_footer,
+    _render_subtitle_svg,
+    _render_wrapped_legend,
+    _truncate_text_to_width,
+    _wrap_text,
+    resolve_editorial_tokens,
+    solve_label_collisions,
+)
+
+__all__ = [
+    "EDITORIAL_CHART_TYPES",
+    "EDITORIAL_STYLES",
+    "_CHART_META",
+    "_CHINA_HEX_TILES",
+    "_CHINA_ALIAS_MAP",
+    "_WORLD_HEX_TILES",
+    "_WORLD_ALIAS_MAP",
+    "resolve_editorial_tokens",
+    "solve_label_collisions",
+    "_estimate_text_width",
+    "_infer_decimals",
+    "_fmt_num",
+    "_nice_ticks",
+    "_wrap_text",
+    "_render_subtitle_svg",
+    "_render_header_and_footer",
+    "_finalize_footer",
+    "_best_ink_on_bg",
+    "_interpolate_oklch",
+    "_render_wrapped_legend",
+    "_truncate_text_to_width",
+    "_draw_story_line",
+    "_draw_bar_ranked",
+    "_draw_waterfall",
+    "_draw_lollipop",
+    "_draw_dumbbell_delta",
+    "_draw_bump",
+    "_draw_slope_story",
+    "_draw_kpi_sparkgrid",
+    "_draw_small_multiples",
+    "_draw_marimekko",
+    "_draw_fan_forecast",
+    "_draw_bullet_target",
+    "_draw_cohort_heatmap",
+    "_draw_stacked_bar_100",
+    "_draw_sparkline_table",
+    "_draw_hex_tile_map",
+    "_draw_treemap",
+    "_draw_ridgeline",
+    "_normalize_china_region",
+    "_normalize_world_region",
+    "_squarify_layout",
+    "_default_plot_height",
+    "_build_interactive_html",
+    "_build_export_canvas_html",
+]

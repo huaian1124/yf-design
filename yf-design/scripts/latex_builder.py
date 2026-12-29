@@ -38,6 +38,9 @@ TEMPLATES = (
     "springer-nature",
     "elsevier",
     "neurips",
+    "acl",
+    "cvpr",
+    "iclr",
     "nsfc-proposal",
     "academic-cv",
     "rebuttal",
@@ -1126,6 +1129,13 @@ def generate_latex_project(
     keywords_en = "; ".join(_esc_tex(k) for k in kw_en_raw) if isinstance(kw_en_raw, list) else _esc_tex(kw_en_raw)
 
     # 模板导言区（全部确保 Tectonic XeTeX 引擎零缺失宏包可真编译）
+    is_anonymous = bool(spec.get("anonymous"))
+    raw_year = str(spec.get("year") or "").strip()
+    if not re.fullmatch(r"\d{4}", raw_year):
+        yr_m = re.search(r"\b(19\d{2}|20\d{2})\b", str(spec.get("date") or ""))
+        raw_year = yr_m.group(1) if yr_m else "2026"
+    conf_year = _esc_tex(raw_year)
+    cvpr_paper_id = _esc_tex(str(spec.get("paper_id") or "XXXX").strip() or "XXXX")
     if tpl == "cn-article":
         preamble = r"""\documentclass[11pt,a4paper]{ctexart}
 \usepackage[margin=2.5cm]{geometry}
@@ -1279,6 +1289,107 @@ def generate_latex_project(
             + "  \\renewcommand{\\footrulewidth}{0pt}%\n"
             + f"  \\fancyfoot[L]{{\\footnotesize\\color{{yfMuted}}{venue_notice}}}%\n"
             + "  \\fancyfoot[R]{\\footnotesize\\thepage}%\n"
+            + "}\n"
+            + "\\hypersetup{colorlinks=true,linkcolor=yfAccentDark,citecolor=yfAccentDark,urlcolor=yfAccentDark}\n"
+            + "\\captionsetup{font=small,labelfont=bf}\n"
+        )
+    elif tpl == "acl":
+        # ACL 风格：A4 双栏、25mm 页边距、6mm 栏间距，纯离线标准宏包
+        acl_venue = _esc_tex(spec.get("venue") or f"ACL {raw_year}")
+        acl_hdr = (
+            "\\fancyhead[C]{\\footnotesize\\color{yfMuted}Anonymous ACL submission}\n"
+            if is_anonymous
+            else f"\\fancyhead[L]{{\\footnotesize\\color{{yfMuted}}{short_title}}}\n"
+            + f"\\fancyhead[R]{{\\footnotesize\\color{{yfMuted}}{acl_venue}}}\n"
+        )
+        acl_hdr_rule = "0pt" if is_anonymous else "0.4pt"
+        preamble = (
+            "\\documentclass[11pt,twocolumn,a4paper]{article}\n"
+            + cjk_pkg
+            + "\\usepackage[a4paper,top=25mm,bottom=25mm,left=25mm,right=25mm,columnsep=6mm,headheight=14pt]{geometry}\n"
+            + "\\usepackage{amsmath,amssymb,booktabs,graphicx,xcolor,hyperref,caption,fancyhdr,setspace}\n"
+            + "\\input{yf-colors.tex}\n"
+            + "\\pagestyle{fancy}\n"
+            + "\\fancyhf{}\n"
+            + acl_hdr
+            + "\\fancyfoot[C]{\\footnotesize\\thepage}\n"
+            + f"\\renewcommand{{\\headrulewidth}}{{{acl_hdr_rule}}}\n"
+            + "\\renewcommand{\\footrulewidth}{0pt}\n"
+            + "\\fancypagestyle{plain}{%\n"
+            + "  \\fancyhf{}%\n"
+            + (
+                "  \\fancyhead[C]{\\footnotesize\\color{yfMuted}Anonymous ACL submission}%\n"
+                if is_anonymous
+                else ""
+            )
+            + "  \\fancyfoot[C]{\\footnotesize\\thepage}%\n"
+            + "  \\renewcommand{\\headrulewidth}{0pt}%\n"
+            + "  \\renewcommand{\\footrulewidth}{0pt}%\n"
+            + "}\n"
+            + "\\hypersetup{colorlinks=true,linkcolor=yfAccentDark,citecolor=yfAccentDark,urlcolor=yfAccentDark}\n"
+            + "\\captionsetup{font=small,labelfont=bf}\n"
+            + "\\setlength{\\parindent}{1em}\n"
+        )
+    elif tpl == "cvpr":
+        # CVPR 风格：US Letter 双栏，精确版心与审稿 Paper ID 页眉，纯离线标准宏包
+        cvpr_hdr_txt = f"CVPR {conf_year} Submission \\#{cvpr_paper_id}. CONFIDENTIAL REVIEW COPY."
+        cvpr_hdr = (
+            f"\\fancyhead[C]{{\\footnotesize\\color{{yfMuted}}{cvpr_hdr_txt}}}\n"
+            if is_anonymous
+            else f"\\fancyhead[L]{{\\footnotesize\\color{{yfMuted}}{short_title}}}\n"
+            + f"\\fancyhead[R]{{\\footnotesize\\color{{yfMuted}}CVPR {conf_year}}}\n"
+        )
+        preamble = (
+            "\\documentclass[10pt,twocolumn,letterpaper]{article}\n"
+            + cjk_pkg
+            + "\\usepackage[letterpaper,top=1in,bottom=1.125in,left=0.6875in,right=0.6875in,columnsep=0.3125in,headheight=14pt]{geometry}\n"
+            + "\\usepackage{amsmath,amssymb,booktabs,graphicx,xcolor,hyperref,caption,fancyhdr,setspace}\n"
+            + "\\input{yf-colors.tex}\n"
+            + "\\pagestyle{fancy}\n"
+            + "\\fancyhf{}\n"
+            + cvpr_hdr
+            + "\\fancyfoot[C]{\\footnotesize\\thepage}\n"
+            + "\\renewcommand{\\headrulewidth}{0pt}\n"
+            + "\\renewcommand{\\footrulewidth}{0pt}\n"
+            + "\\fancypagestyle{plain}{%\n"
+            + "  \\fancyhf{}%\n"
+            + (
+                f"  \\fancyhead[C]{{\\footnotesize\\color{{yfMuted}}{cvpr_hdr_txt}}}%\n"
+                if is_anonymous
+                else ""
+            )
+            + "  \\fancyfoot[C]{\\footnotesize\\thepage}%\n"
+            + "  \\renewcommand{\\headrulewidth}{0pt}%\n"
+            + "  \\renewcommand{\\footrulewidth}{0pt}%\n"
+            + "}\n"
+            + "\\hypersetup{colorlinks=true,linkcolor=yfAccentDark,citecolor=yfAccentDark,urlcolor=yfAccentDark}\n"
+            + "\\captionsetup{font=footnotesize,labelfont=bf}\n"
+        )
+    elif tpl == "iclr":
+        # ICLR 风格：US Letter 单栏 5.5in 版心，上下双横线标题与双态页眉，纯离线标准宏包
+        iclr_hdr = (
+            f"Under review as a conference paper at ICLR {conf_year}"
+            if is_anonymous
+            else f"Published as a conference paper at ICLR {conf_year}"
+        )
+        preamble = (
+            "\\documentclass[10pt,letterpaper]{article}\n"
+            + cjk_pkg
+            + "\\usepackage[letterpaper,left=1.5in,right=1.5in,top=1in,bottom=1in,headheight=14pt]{geometry}\n"
+            + "\\usepackage{amsmath,amssymb,booktabs,graphicx,xcolor,hyperref,caption,fancyhdr,setspace}\n"
+            + "\\input{yf-colors.tex}\n"
+            + "\\pagestyle{fancy}\n"
+            + "\\fancyhf{}\n"
+            + f"\\fancyhead[L]{{\\footnotesize\\color{{yfMuted}}{iclr_hdr}}}\n"
+            + "\\fancyfoot[C]{\\footnotesize\\thepage}\n"
+            + "\\renewcommand{\\headrulewidth}{0.4pt}\n"
+            + "\\renewcommand{\\footrulewidth}{0pt}\n"
+            + "\\fancypagestyle{plain}{%\n"
+            + "  \\fancyhf{}%\n"
+            + f"  \\fancyhead[L]{{\\footnotesize\\color{{yfMuted}}{iclr_hdr}}}%\n"
+            + "  \\fancyfoot[C]{\\footnotesize\\thepage}%\n"
+            + "  \\renewcommand{\\headrulewidth}{0.4pt}%\n"
+            + "  \\renewcommand{\\footrulewidth}{0pt}%\n"
             + "}\n"
             + "\\hypersetup{colorlinks=true,linkcolor=yfAccentDark,citecolor=yfAccentDark,urlcolor=yfAccentDark}\n"
             + "\\captionsetup{font=small,labelfont=bf}\n"
@@ -1611,11 +1722,29 @@ def generate_latex_project(
         }
         if _table_supports_header_groups and tbl.get("header_groups"):
             tbl_kwargs["header_groups"] = tbl["header_groups"]
-        sections_tex.append(export_academic_table(
+        raw_tbl_tex = export_academic_table(
             tbl.get("headers", []),
             tbl.get("rows", []),
             **tbl_kwargs,
-        ))
+        )
+        is_twocol = tpl in ("ieee", "acm", "acl", "cvpr") or (
+            tpl == "elsevier" and int(spec.get("columns", 1)) == 2
+        )
+        if is_twocol and bool(tbl.get("span_columns")):
+            raw_tbl_tex = raw_tbl_tex.replace(r"\begin{table}[htbp]", r"\begin{table*}[t]", 1)
+            raw_tbl_tex = raw_tbl_tex.replace(r"\end{table}", r"\end{table*}", 1)
+        # 自适应栏宽防溢出：仅当表格自然宽度超过 \linewidth 时等比缩放至当前栏宽/版心宽
+        if is_twocol and r"\begin{tabular}" in raw_tbl_tex and r"\end{tabular}" in raw_tbl_tex:
+            raw_tbl_tex = raw_tbl_tex.replace(
+                r"  \begin{tabular}",
+                "  \\sbox0{\\begin{tabular}",
+                1,
+            ).replace(
+                r"  \end{tabular}",
+                "  \\end{tabular}}%\n  \\ifdim\\wd0>\\linewidth\\resizebox{\\linewidth}{!}{\\usebox0}\\else\\usebox0\\fi",
+                1,
+            )
+        sections_tex.append(raw_tbl_tex)
 
     def _emit_figure(fig: Any) -> None:
         nonlocal fig_idx
@@ -1826,7 +1955,7 @@ def generate_latex_project(
     body_tex_joined = "\n".join(sections_tex)
     has_explicit_cite = bool(re.search(r"\\cite[a-zA-Z*]*\{", "\n".join([abstract, abstract_en, body_tex_joined])))
     cite_block = ""
-    if tpl in ("springer-nature", "elsevier", "neurips"):
+    if tpl in ("springer-nature", "elsevier", "neurips", "acl", "cvpr", "iclr"):
         intl_entries: list[Any] = list(spec.get("references") or [])
         if not intl_entries and isinstance(spec.get("bibtex"), str) and spec["bibtex"].strip():
             intl_entries = gbt7714.parse_bibtex_entries(spec["bibtex"])
@@ -2064,6 +2193,105 @@ def generate_latex_project(
                 kw_sep = "\\par\\medskip" if nips_abs else ""
                 doc_lines.append(f"{kw_sep}\\noindent{{\\footnotesize\\textbf{{Keywords: }}{nips_kw}}}")
             doc_lines.extend(["\\end{quote}", "\\vspace{6pt}"])
+    elif tpl == "acl":
+        acl_authors = (
+            "Anonymous ACL submission"
+            if is_anonymous
+            else (r" \quad ".join(_esc_tex(a) for a in authors_list) if authors_list else "Author")
+        )
+        acl_affil = "" if is_anonymous else affil
+        acl_abs = abstract or abstract_en
+        acl_kw = keywords_en or (", ".join(_esc_tex(k) for k in kw_raw) if isinstance(kw_raw, list) and not has_cjk else keywords)
+        acl_hdr_lines: list[str] = [
+            f"{{\\centering\\fontsize{{15pt}}{{19pt}}\\selectfont\\bfseries {title}\\par}}",
+            f"\\vspace{{4pt}}{{\\centering\\normalsize\\color{{yfMuted}} {subtitle}\\par}}" if subtitle else "",
+            f"\\vspace{{10pt}}{{\\centering\\normalsize\\bfseries {acl_authors}\\par}}",
+            f"\\vspace{{3pt}}{{\\centering\\small\\color{{yfMuted}} {acl_affil}\\par}}" if acl_affil else "",
+            "\\vspace{10pt}",
+        ]
+        if acl_abs or acl_kw:
+            acl_hdr_lines.extend([
+                "\\begin{center}\\textbf{Abstract}\\end{center}",
+                "\\vspace{-4pt}",
+                "\\begin{quote}\\small",
+            ])
+            if acl_abs:
+                acl_hdr_lines.append(f"\\noindent {acl_abs}")
+            if acl_kw:
+                kw_sep = "\\par\\smallskip" if acl_abs else ""
+                acl_hdr_lines.append(f"{kw_sep}\\noindent{{\\footnotesize\\textbf{{Keywords: }}{acl_kw}}}")
+            acl_hdr_lines.extend(["\\end{quote}", "\\vspace{4pt}"])
+        doc_lines.append("\\begin{document}")
+        doc_lines.append("\\twocolumn[{")
+        doc_lines.extend(line for line in acl_hdr_lines if line)
+        doc_lines.append("\\vspace{6pt}}]")
+        doc_lines.append("\\thispagestyle{fancy}")
+    elif tpl == "cvpr":
+        cvpr_authors = (
+            "Anonymous CVPR submission"
+            if is_anonymous
+            else (r" \quad ".join(_esc_tex(a) for a in authors_list) if authors_list else "Author")
+        )
+        cvpr_affil = f"Paper ID {cvpr_paper_id}" if is_anonymous else affil
+        cvpr_abs = abstract or abstract_en
+        cvpr_kw = keywords_en or (", ".join(_esc_tex(k) for k in kw_raw) if isinstance(kw_raw, list) and not has_cjk else keywords)
+        cvpr_hdr_lines: list[str] = [
+            f"{{\\centering\\fontsize{{14pt}}{{18pt}}\\selectfont\\bfseries {title}\\par}}",
+            f"\\vspace{{3pt}}{{\\centering\\normalsize\\color{{yfMuted}} {subtitle}\\par}}" if subtitle else "",
+            f"\\vspace{{9pt}}{{\\centering\\normalsize\\bfseries {cvpr_authors}\\par}}",
+            f"\\vspace{{2pt}}{{\\centering\\small\\color{{yfMuted}} {cvpr_affil}\\par}}" if cvpr_affil else "",
+            "\\vspace{8pt}",
+        ]
+        if cvpr_abs or cvpr_kw:
+            cvpr_hdr_lines.extend([
+                "\\begin{center}\\textbf{Abstract}\\end{center}",
+                "\\vspace{-4pt}",
+                "\\begin{quote}\\small\\itshape",
+            ])
+            if cvpr_abs:
+                cvpr_hdr_lines.append(f"\\noindent {cvpr_abs}")
+            if cvpr_kw:
+                kw_sep = "\\par\\smallskip" if cvpr_abs else ""
+                cvpr_hdr_lines.append(f"{kw_sep}\\noindent{{\\footnotesize\\normalfont\\textbf{{Keywords: }}{cvpr_kw}}}")
+            cvpr_hdr_lines.extend(["\\end{quote}", "\\vspace{4pt}"])
+        doc_lines.append("\\begin{document}")
+        doc_lines.append("\\twocolumn[{")
+        doc_lines.extend(line for line in cvpr_hdr_lines if line)
+        doc_lines.append("\\vspace{6pt}}]")
+        doc_lines.append("\\thispagestyle{fancy}")
+    elif tpl == "iclr":
+        iclr_authors = (
+            "Anonymous authors"
+            if is_anonymous
+            else (r" \quad ".join(_esc_tex(a) for a in authors_list) if authors_list else "Author")
+        )
+        iclr_affil = "Paper under double-blind review" if is_anonymous else affil
+        iclr_abs = abstract or abstract_en
+        iclr_kw = keywords_en or (", ".join(_esc_tex(k) for k in kw_raw) if isinstance(kw_raw, list) and not has_cjk else keywords)
+        doc_lines.extend([
+            "\\begin{document}",
+            "\\thispagestyle{fancy}",
+            "\\par\\noindent\\rule{\\linewidth}{2pt}\\par\\vspace{8pt}",
+            f"{{\\raggedright\\fontsize{{17pt}}{{21pt}}\\selectfont\\bfseries {title}\\par}}",
+            f"\\vspace{{4pt}}{{\\raggedright\\normalsize\\color{{yfMuted}} {subtitle}\\par}}" if subtitle else "",
+            "\\vspace{8pt}\\noindent\\rule{\\linewidth}{0.8pt}\\par\\vspace{12pt}",
+            f"{{\\raggedright\\normalsize\\bfseries {iclr_authors}\\par}}",
+            f"\\vspace{{3pt}}{{\\raggedright\\small\\color{{yfMuted}} {iclr_affil}\\par}}" if iclr_affil else "",
+            "\\vspace{12pt}",
+        ])
+        if iclr_abs or iclr_kw:
+            if iclr_abs:
+                doc_lines.extend([
+                    "\\begin{center}\\textbf{ABSTRACT}\\end{center}",
+                    "\\vspace{-4pt}",
+                ])
+            doc_lines.append("\\begin{quote}\\small")
+            if iclr_abs:
+                doc_lines.append(f"\\noindent {iclr_abs}")
+            if iclr_kw:
+                kw_sep = "\\par\\medskip" if iclr_abs else ""
+                doc_lines.append(f"{kw_sep}\\noindent{{\\footnotesize\\textbf{{Keywords: }}{iclr_kw}}}")
+            doc_lines.extend(["\\end{quote}", "\\vspace{6pt}"])
     elif tpl == "nsfc-proposal":
         nsfc_grant = _esc_tex(spec.get("grant_type") or "面上项目")
         nsfc_code = _esc_tex(spec.get("discipline_code") or "")
@@ -2293,6 +2521,19 @@ def generate_latex_project(
 
     if tpl != "academic-beamer":
         doc_lines.append("\n".join(sections_tex))
+        if tpl == "acl":
+            for stmt_key, stmt_title in (("limitations", "Limitations"), ("ethics_statement", "Ethics Statement")):
+                raw_stmt = spec.get(stmt_key)
+                if raw_stmt:
+                    stmt_paras = (
+                        [str(p).strip() for p in raw_stmt if str(p).strip()]
+                        if isinstance(raw_stmt, list)
+                        else [p.strip() for p in re.split(r"\n\s*\n", str(raw_stmt)) if p.strip()]
+                    )
+                    if stmt_paras:
+                        doc_lines.append(f"\\section*{{{stmt_title}}}")
+                        for sp in stmt_paras:
+                            doc_lines.append(_inline(sp) + "\n")
         if cite_block:
             if is_thesis and thesis_meta and thesis_meta["formal_thesis_mode"]:
                 doc_lines.append("\\clearpage")

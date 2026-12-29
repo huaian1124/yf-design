@@ -1,6 +1,6 @@
-# LaTeX 论文（22 模板含国内 10 校 C9+武大、国际 3 顶刊、国自然、简历、回复信与答辩 Beamer）编译规范（v5.33.0）
+# LaTeX 论文（25 模板含国内 10 校 C9+武大、国际 3 顶刊 + 3 顶会 ACL/CVPR/ICLR、国自然、简历、回复信与答辩 Beamer）编译规范（v5.35.0）
 
-## 22 套内置零 Tailwind OKLCH 模板（100% 离线兼容 Tectonic）
+## 25 套内置零 Tailwind OKLCH 模板（100% 离线兼容 Tectonic）
 
 | 模板名 | 适用场景 | 特性说明 |
 | --- | --- | --- |
@@ -22,6 +22,9 @@
 | `springer-nature` | Springer Nature 国际期刊 | A4 10.5pt、左对齐刊类微标与主色竖线浅底摘要块、`fancyhdr` 运行页眉、纯离线 Tectonic 一步编译 |
 | `elsevier` | Elsevier 国际期刊 | A4 10pt（支持 `columns: 2`）、上下双细线摘要框、`highlights` 亮点清单与刊名底栏、纯离线 Tectonic 一步编译 |
 | `neurips` | NeurIPS 国际顶会预印本 | Letter 5.5in×9.0in 经典版心、上粗 4pt/下细 1pt 标题双横线、居中缩进摘要与预印本页脚、纯离线 Tectonic 编译 |
+| `acl` | ACL 风格计算语言学顶会 | A4 双栏（25mm 边距、6mm 栏距）、支持 `anonymous: true` 双盲页眉与 `limitations`/`ethics_statement` 无编号专节 |
+| `cvpr` | CVPR 风格计算机视觉顶会 | Letter 双栏（1in/1.125in/0.6875in、0.3125in 栏距）、支持 `anonymous: true` 与 `paper_id` 审稿页眉 |
+| `iclr` | ICLR 风格机器学习顶会 | Letter 单栏 5.5in 版心、标志性上下双横线标题（2pt/0.8pt）与按 `anonymous` 切换的审稿/发表页眉 |
 | `nsfc-proposal` | 国家自然科学基金正文参考版式 | 借鉴 `NSFC-LaTex`：`ctexart`、浅蓝层级标题 `（一）`/`1.`/`(1)`、楷体填写提纲提示、三线表与 GB/T 7714（正式申报前请核对当年官方 Word 模板） |
 | `academic-cv` | 单源中英双语学术简历 | 借鉴 `rendercv`/`Awesome-CV`：模块化教育/任职/基金/论文自动加粗本人姓名、联络栏，同步兼容 `pdf_builder.py` 导出 HTML/PDF |
 | `rebuttal` | 审稿意见逐条回复信 | 借鉴 `ReplyTeX`/`latex-rebuttal`：支持 `double-blind`/`single-blind` 切换、首页修改索引三线表、审稿/回复/修改摘录色条框，纯原生离线 Tectonic 编译并同步兼容 `pdf_builder.py` |

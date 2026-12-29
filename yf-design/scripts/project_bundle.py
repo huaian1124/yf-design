@@ -1665,6 +1665,57 @@ def _render_delivery_signoff_html(
             f'<p class="dim-desc">{html_lib.escape(desc)}</p>'
             f'</article>'
         )
+    pdf_pub_ck = checks.get("pdf_pub_audit") or {}
+    if pdf_pub_ck.get("enabled"):
+        pp_err = int(pdf_pub_ck.get("error_count", 0))
+        pp_warn = int(pdf_pub_ck.get("warning_count", 0))
+        pp_audited = int(pdf_pub_ck.get("audited_pdfs", 0))
+        pp_min_score = int(pdf_pub_ck.get("min_score", 0))
+        pp_min_grade = str(pdf_pub_ck.get("min_grade") or "N/A")
+        if pdf_pub_ck.get("incomplete") and pp_err == 0:
+            pp_flag = "INCOMPLETE"
+        elif pdf_pub_ck.get("ok"):
+            pp_flag = "PASS"
+        else:
+            pp_flag = "FAIL"
+        pp_summary_html = (
+            f"检验 {pp_audited} 份，最低评分 {pp_min_score} ({html_lib.escape(pp_min_grade)})，"
+            f'<span class="nowrap">Error {pp_err} / Warning {pp_warn}</span>'
+        )
+        pp_links_parts: list[str] = []
+        for rep in pdf_pub_ck.get("reports") or []:
+            rep_file = html_lib.escape(str(rep.get("file") or ""))
+            rep_href_raw = str(rep.get("report_html") or "").strip()
+            rep_score = int(rep.get("score", 0))
+            rep_grade = html_lib.escape(str(rep.get("grade") or "N/A"))
+            if rep_href_raw:
+                rep_href = html_lib.escape(rep_href_raw)
+                pp_links_parts.append(
+                    f'<li><a href="{rep_href}">{rep_file}（{rep_score} / {rep_grade}）</a></li>'
+                )
+            else:
+                pp_links_parts.append(f"<li>{rep_file}（未生成报告）</li>")
+        pp_extra = f'<ul class="dim-links">{"".join(pp_links_parts)}</ul>' if pp_links_parts else ""
+        pp_badge_text, pp_badge_cls = _card_status(pp_flag)
+        cards_html_parts.append(
+            f'<article class="dim-card">'
+            f'<div class="dim-card-head">'
+            f'<h3 class="dim-title">PDF 出版质量预检（7 维）</h3>'
+            f'<span class="badge {pp_badge_cls}">{html_lib.escape(pp_badge_text)}</span>'
+            f'</div>'
+            f'<p class="dim-desc">{pp_summary_html}</p>'
+            f'{pp_extra}'
+            f'</article>'
+        )
+        active_dims += 1
+        if pp_flag == "PASS":
+            active_passed += 1
+        dims_display = (
+            f"{active_passed} / {active_dims}（跳过 {skip_dims} 项）"
+            if skip_dims > 0
+            else f"{passed_dims} / {total_dims}"
+        )
+    dims_matrix_heading = "七维核查卡片矩阵" if pdf_pub_ck.get("enabled") else "六维核查卡片矩阵"
     cards_html = "\n".join(cards_html_parts)
 
     manifest = signoff_data.get("artifact_manifest") or []
@@ -1785,6 +1836,9 @@ def _render_delivery_signoff_html(
     line-height: 1.55;
     -webkit-font-smoothing: antialiased;
     overflow-x: clip;
+  }}
+  .nowrap {{
+    white-space: nowrap;
   }}
   code {{
     overflow-wrap: anywhere;
@@ -1932,6 +1986,26 @@ def _render_delivery_signoff_html(
     margin: 0;
     font-size: 0.9rem;
     color: var(--muted);
+  }}
+  .dim-links {{
+    margin: 10px 0 0;
+    padding: 0;
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 0.85rem;
+  }}
+  .dim-links a {{
+    color: var(--fg);
+    text-decoration: underline;
+    text-decoration-color: var(--accent);
+    text-underline-offset: 2px;
+    overflow-wrap: anywhere;
+  }}
+  .dim-links a:focus-visible {{
+    outline: 3px solid var(--accent);
+    outline-offset: 2px;
   }}
   .badge {{
     display: inline-block;
@@ -2122,7 +2196,7 @@ def _render_delivery_signoff_html(
   </header>
 
   <section class="section-block" aria-labelledby="dims-heading">
-    <h2 id="dims-heading">六维核查卡片矩阵</h2>
+    <h2 id="dims-heading">{dims_matrix_heading}</h2>
     <div class="dim-grid">
       {cards_html}
     </div>
@@ -2186,9 +2260,12 @@ def preflight_bundle(
     render_ui: bool = False,
     focus_audit: bool = False,
     brand_compliance: bool = True,
+    audit_pdf_pub: bool = False,
+    pdf_min_dpi: float = 150.0,
+    pdf_margin_mm: float = 8.0,
     signoff_out_dir: str | Path | None = None,
 ) -> dict[str, Any]:
-    """企业级 5 维交付前门禁：Brand DNA、占位符泄漏、UI 静态+APCA Lc、PDF 完整性与位图分辨率。"""
+    """企业级交付前门禁：Brand DNA、占位符泄漏、UI 静态+APCA Lc、PDF 完整性与位图分辨率，并可选接入真渲染、品牌合规、视觉回归与 7 维 PDF 出版预检（--audit-pdf-pub）。"""
     import os
     from PIL import Image
     import _common
@@ -2555,12 +2632,132 @@ def preflight_bundle(
                 f"[visual_regression] 目录级视觉回归门禁未通过：FAIL={vr_failed}，MISSING={vr_missing}（报告：{vr_res.get('report_html', '')}）"
             )
 
+    # 7. 可选：7 维 PDF 出版质量预检（默认关闭，保持既有 5 维门禁与旧测试零变化）
+    pdf_pub_incomplete = False
+    if audit_pdf_pub:
+        import pdf_builder
+
+        pdf_pub_reports: list[dict[str, Any]] = []
+        pdf_pub_error_count = 0
+        pdf_pub_warning_count = 0
+        pdf_pub_min_score: int | None = None
+        pdf_pub_min_grade = "N/A"
+        used_slugs: set[str] = set()
+
+        if not pdf_targets:
+            pdf_pub_incomplete = True
+            inc_msg = "[pdf_pub_audit] 启用了 7 维 PDF 出版预检，但交付目录中无可供检验的 PDF 文件"
+            blocking_errors.append(inc_msg)
+            incomplete_blocking_msgs.add(inc_msg)
+        else:
+            audit_pdf_dir = root / "audits" / "pdf_pub"
+            for pdf_path in pdf_targets:
+                rel = pdf_path.relative_to(root).as_posix()
+                base_slug = re.sub(r"[^a-zA-Z0-9._-]+", "_", rel).strip("._-") or "document"
+                if base_slug.lower().endswith(".pdf"):
+                    base_slug = base_slug[:-4].strip("._-") or "document"
+                slug = base_slug
+                idx_suf = 2
+                while slug in used_slugs:
+                    slug = f"{base_slug}_{idx_suf}"
+                    idx_suf += 1
+                used_slugs.add(slug)
+                report_html_path = audit_pdf_dir / f"{slug}_audit.html"
+                try:
+                    pr = pdf_builder.audit_publication_pdf(
+                        pdf_path,
+                        min_dpi=pdf_min_dpi,
+                        margin_mm=pdf_margin_mm,
+                        report_html=report_html_path,
+                    )
+                    p_incomplete = bool(pr.get("incomplete", False))
+                    p_score = int(pr.get("score", 0))
+                    p_grade = str(pr.get("grade") or "N/A")
+                    p_err = int(pr.get("error_count", 0))
+                    p_warn = int(pr.get("warning_count", 0))
+                    pdf_pub_error_count += p_err
+                    pdf_pub_warning_count += p_warn
+                    if pdf_pub_min_score is None or p_score < pdf_pub_min_score:
+                        pdf_pub_min_score = p_score
+                        pdf_pub_min_grade = p_grade
+                    signoff_base = Path(signoff_out_dir).resolve() if signoff_out_dir is not None else root
+                    if report_html_path.is_file():
+                        try:
+                            report_rel = Path(os.path.relpath(report_html_path, signoff_base)).as_posix()
+                        except ValueError:
+                            report_rel = report_html_path.relative_to(root).as_posix()
+                    else:
+                        report_rel = None
+                    pdf_pub_reports.append({
+                        "file": rel,
+                        "ok": bool(pr.get("ok")),
+                        "incomplete": p_incomplete,
+                        "score": p_score,
+                        "grade": p_grade,
+                        "error_count": p_err,
+                        "warning_count": p_warn,
+                        "report_html": report_rel,
+                    })
+                    if p_incomplete:
+                        pdf_pub_incomplete = True
+                        inc_msg = f"[pdf_pub_audit] {rel}: 7 维 PDF 出版预检不完整"
+                        blocking_errors.append(inc_msg)
+                        incomplete_blocking_msgs.add(inc_msg)
+                    for pf in pr.get("findings") or []:
+                        f_sev = pf.get("severity")
+                        f_code = str(pf.get("code") or "").strip()
+                        f_title = str(pf.get("title") or "").strip()
+                        f_detail = str(pf.get("detail") or "").strip()
+                        f_fallback = str(pf.get("message") or pf.get("evidence") or "").strip()
+                        f_parts = [p for p in (f_title, f_detail) if p]
+                        f_msg = " — ".join(f_parts) if f_parts else f_fallback
+                        f_desc = f"[{f_code}] {f_msg}".strip() if f_code else f_msg
+                        if f_sev == "error":
+                            blocking_errors.append(f"[pdf_pub_audit] {rel}: {f_desc}")
+                        elif f_sev == "warning":
+                            warnings.append(f"[pdf_pub_audit] {rel}: {f_desc}")
+                except Exception as exc:
+                    err_msg = f"{type(exc).__name__}: {exc}"
+                    pdf_pub_incomplete = True
+                    pdf_pub_error_count += 1
+                    if pdf_pub_min_score is None or 0 < pdf_pub_min_score:
+                        pdf_pub_min_score = 0
+                        pdf_pub_min_grade = "D"
+                    pdf_pub_reports.append({
+                        "file": rel,
+                        "ok": False,
+                        "incomplete": True,
+                        "score": 0,
+                        "grade": "D",
+                        "error_count": 1,
+                        "warning_count": 0,
+                        "report_html": None,
+                        "error": err_msg,
+                    })
+                    inc_msg = f"[pdf_pub_audit] {rel}: 7 维 PDF 出版预检执行失败（{err_msg}）"
+                    blocking_errors.append(inc_msg)
+                    incomplete_blocking_msgs.add(inc_msg)
+
+        checks["pdf_pub_audit"] = {
+            "enabled": True,
+            "ok": (not pdf_pub_incomplete) and (pdf_pub_error_count == 0) and (len(pdf_pub_reports) > 0),
+            "incomplete": pdf_pub_incomplete,
+            "audited_pdfs": len(pdf_pub_reports),
+            "error_count": pdf_pub_error_count,
+            "warning_count": pdf_pub_warning_count,
+            "min_dpi": float(pdf_min_dpi),
+            "margin_mm": float(pdf_margin_mm),
+            "min_score": 0 if pdf_pub_min_score is None else pdf_pub_min_score,
+            "min_grade": pdf_pub_min_grade,
+            "reports": pdf_pub_reports,
+        }
+
     ok = len(blocking_errors) == 0
     score = max(0, min(100, 100 - len(blocking_errors) * 20 - len(warnings) * 5))
     non_incomplete_errors = [e for e in blocking_errors if e not in incomplete_blocking_msgs]
     if non_incomplete_errors:
         signoff_status = "REJECTED"
-    elif brand_comp_incomplete or render_incomplete:
+    elif brand_comp_incomplete or render_incomplete or pdf_pub_incomplete:
         signoff_status = "INCOMPLETE"
     else:
         signoff_status = "APPROVED"
@@ -2605,6 +2802,8 @@ def preflight_bundle(
                 )
             ),
         ]
+        if audit_pdf_pub:
+            dim_passed_flags.append(bool((checks.get("pdf_pub_audit") or {}).get("ok")))
         passed_dimensions = sum(1 for f in dim_passed_flags if f)
         total_dimensions = len(dim_passed_flags)
 
@@ -3421,6 +3620,9 @@ def _build_parser() -> argparse.ArgumentParser:
     p_pre.add_argument("--render-ui", action="store_true", help="启用目录级隔离截图真浏览器 UI 渲染核验")
     p_pre.add_argument("--focus-audit", action="store_true", help="启用真渲染焦点环/遮挡/强制高对比度审计（隐含 --render-ui）")
     p_pre.add_argument("--no-brand-compliance", action="store_true", help="跳过多媒介品牌合规巡检")
+    p_pre.add_argument("--audit-pdf-pub", action="store_true", help="启用 7 维 PDF 出版质量预检并输出独立 HTML 体检报告")
+    p_pre.add_argument("--pdf-min-dpi", type=float, default=150.0, help="7 维 PDF 出版预检位图最低有效 DPI（默认 150）")
+    p_pre.add_argument("--pdf-margin-mm", type=float, default=8.0, help="7 维 PDF 出版预检最小安全页边距 mm（默认 8）")
     p_pre.add_argument("--signoff-dir", type=Path, default=None, help="指定交付签发证明输出目录（默认写入 out_dir）")
     p_pre.add_argument("--strict", action="store_true", help="严格模式：存在阻断项（ok=False）时返回退出码 1")
     p_pre.add_argument("--json", dest="as_json", action="store_true", help="以 JSON 格式输出结构化结果")
@@ -3501,6 +3703,9 @@ def main(argv: list[str] | None = None) -> int:
             render_ui=args.render_ui,
             focus_audit=args.focus_audit,
             brand_compliance=not args.no_brand_compliance,
+            audit_pdf_pub=args.audit_pdf_pub,
+            pdf_min_dpi=args.pdf_min_dpi,
+            pdf_margin_mm=args.pdf_margin_mm,
             signoff_out_dir=args.signoff_dir,
         )
         if args.as_json:

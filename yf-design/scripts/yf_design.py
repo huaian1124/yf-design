@@ -21,7 +21,7 @@ COMMAND_GROUPS: tuple[tuple[str, tuple[tuple[str, str, str], ...]], ...] = (
             ("paper", "paper_ingest.py", "Markdown 单源论文脚手架、反向导入与多端编排"),
             ("docx", "docx_builder.py", "出版级 Word (.docx) / 高校学位论文排版、批注修订与母版审计"),
             ("pdf", "pdf_builder.py", "出版级 HTML/CSS Paged Media PDF、Distill 网页论文、7 维出版预检（audit-pub）与拆合/水印"),
-            ("latex", "latex_builder.py", "LaTeX 22 模板（含 10 校学位论文、国际顶刊、NSFC、CV、Rebuttal 与 16:9 Beamer）校验与 Tectonic/XeLaTeX 编译"),
+            ("latex", "latex_builder.py", "LaTeX 25 模板（含 10 校学位论文、国际顶刊/顶会 ACL/CVPR/ICLR、NSFC、CV、Rebuttal 与 16:9 Beamer）校验与 Tectonic/XeLaTeX 编译"),
             ("bib", "gbt7714.py", "GB/T 7714-2015 参考文献解析、双向交叉核对（cross-check）与 BibTeX↔RIS↔CSL-JSON 互转去重（convert/dedupe）"),
             ("paper-audit", "thesis_audit.py", "学位论文与学术稿件 DOCX/PDF 形式审查器、双盲防泄密审计/脱敏（blind-audit/anonymize）与离线审计报告"),
             ("paper-fix", "thesis_fixer.py", "存量 Word 论文无损自动修复、原位审阅批注与双模式前后对比报告"),
