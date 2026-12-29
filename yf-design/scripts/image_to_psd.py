@@ -41,7 +41,10 @@ Color = tuple[int, int, int]
 Box = tuple[int, int, int, int]
 GRAY_16_MODES = {"I", "I;16", "I;16B", "I;16L", "I;16N"}
 RESERVED_NAMES = {"原图备份", "背景", "背景（修补）", "其余素材"}
-GRABCUT_NOTE = "离线 GrabCut + Guided Filter 适合清晰背景主体，复杂发丝/半透明材质建议安装 rembg 或提供 --mask"
+GRABCUT_NOTE = (
+    "离线 GrabCut + Guided Filter 适合清晰背景主体；复杂发丝/半透明材质建议缓存原生 ONNX 轻量模型"
+    "（image_to_psd.py download-model --model u2netp，约 4.7 MB）或旗舰模型 birefnet-general-lite，也可安装 rembg 或提供 --mask"
+)
 VALID_ENGINES = ("auto", "onnx", "rembg", "grabcut")
 GRADE_PRESETS = ("studio-clean", "editorial-film", "warm-matte", "duotone", "risograph")
 

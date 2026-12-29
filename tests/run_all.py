@@ -164,6 +164,7 @@ def main(argv: list[str] | None = None) -> int:
         "test_v5290_p0_audit_trust.py": {"playwright", "cv2", "docx", "pymupdf"},
         "test_v5300_p1_p2_robustness.py": {"playwright", "cv2", "psd_tools"},
         "test_v5310_brief_site_and_signoff.py": {"playwright", "cv2", "docx", "pymupdf"},
+        "test_v5320_negative_gates.py": {"playwright", "cv2", "docx", "pymupdf", "psd_tools"},
         "test_release_prune.py": set(),
     }
     split_targets = {

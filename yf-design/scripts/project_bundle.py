@@ -1447,7 +1447,9 @@ _BRAND_COMPLIANCE_EXTS: frozenset[str] = frozenset({
     ".pdf",
     ".docx",
 })
-_SIGNOFF_VERSION = "v5.31.0"
+from _common import VERSION as _YF_VERSION
+
+_SIGNOFF_VERSION = f"v{_YF_VERSION}"
 
 
 def _compute_artifact_manifest(dist_dir: Path | str) -> list[dict[str, Any]]:
@@ -1643,6 +1645,14 @@ def _render_delivery_signoff_html(
         ("PDF / 位图完整度", media_flag, media_summary),
         ("视觉回归基线", vr_flag, vr_summary),
     ]
+    skip_dims = sum(1 for _, fl, _ in dim_cards if fl == "SKIP")
+    active_dims = len(dim_cards) - skip_dims
+    active_passed = sum(1 for _, fl, _ in dim_cards if fl == "PASS")
+    dims_display = (
+        f"{active_passed} / {active_dims}（跳过 {skip_dims} 项）"
+        if skip_dims > 0
+        else f"{passed_dims} / {total_dims}"
+    )
     cards_html_parts: list[str] = []
     for label, flag, desc in dim_cards:
         badge_text, badge_cls = _card_status(flag)
@@ -2094,7 +2104,7 @@ def _render_delivery_signoff_html(
       </div>
       <div class="meta-item">
         <span class="meta-label">通过维度</span>
-        <span class="meta-value">{passed_dims} / {total_dims}</span>
+        <span class="meta-value">{dims_display}</span>
       </div>
       <div class="meta-item">
         <span class="meta-label">综合评分</span>
@@ -2378,7 +2388,12 @@ def preflight_bundle(
     render_incomplete = False
     incomplete_blocking_msgs: set[str] = set()
     if render_ui or focus_audit:
-        render_targets = [p for p in html_targets if p.name.lower() != "delivery_signoff.html"]
+        _NON_RESPONSIVE_PRINT_HTML = {"poster-source.html", "poster_source.html"}
+        render_targets = [
+            p for p in html_targets
+            if p.name.lower() != "delivery_signoff.html"
+            and p.name.lower() not in _NON_RESPONSIVE_PRINT_HTML
+        ]
         render_pages: list[dict[str, Any]] = []
         render_screenshots: list[str] = []
         render_error_count = 0

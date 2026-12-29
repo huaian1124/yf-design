@@ -217,6 +217,14 @@ def _probe_onnx_models(project: Path) -> dict[str, Any]:
         "ready": bool(found),
         "models": found,
         "search_dirs": [str(d) for d in search_dirs],
+        "download_hint": (
+            "原生 ONNX 轻量模型（u2netp 约 4.7 MB）："
+            "python -X utf8 yf-design/scripts/image_to_psd.py download-model --model u2netp；"
+            "发丝级旗舰模型（birefnet-general-lite 约 213.6 MB）：--model birefnet-general-lite"
+        ),
+        "offline_fallback": (
+            "未缓存 ONNX 权重时，cutout 仍可离线降级使用 OpenCV GrabCut + 导向滤波（适合清晰背景主体）或搭配 --mask 蒙版直出 16 位分层 PSD"
+        ),
     }
 
 
@@ -410,6 +418,9 @@ def main(argv: list[str] | None = None) -> int:
             onnx_info = report.get("onnx_models") or {}
             if onnx_info.get("ready"):
                 print(f"原生 ONNX 抠图模型：{', '.join(onnx_info['models'].keys())}")
+            elif onnx_info.get("download_hint"):
+                print(f"原生 ONNX 抠图指引：{onnx_info['download_hint']}")
+                print(f"离线降级说明：{onnx_info.get('offline_fallback', '')}")
             print(f"GEMINI_API_KEY_configured：{report['env']['GEMINI_API_KEY_configured']}")
             if args.task is not None:
                 status = "READY" if report["task_ready"] else "MISSING"
