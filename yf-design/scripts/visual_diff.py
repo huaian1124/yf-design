@@ -11,8 +11,11 @@ from __future__ import annotations
 import argparse
 from datetime import datetime, timezone
 import difflib
+import fnmatch
+import hashlib
 import html
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -230,6 +233,166 @@ def _format_diff_pct_label(diff_pixels: int, diff_pct: float) -> str:
     return f"{diff_pct:.2f}%"
 
 
+def _parse_ignore_regions(
+    ignore_regions: list[str | tuple[float, float, float, float] | dict[str, Any]] | None,
+    width: int,
+    height: int,
+) -> list[dict[str, Any]]:
+    """解析忽略区域列表，自动区分像素坐标（存在值 > 1.0）与归一化百分比坐标（全部 <= 1.0）。"""
+    if not ignore_regions or width <= 0 or height <= 0:
+        return []
+    parsed: list[dict[str, Any]] = []
+    for item in ignore_regions:
+        label = "IGNORED"
+        if isinstance(item, str):
+            parts = [p.strip() for p in item.split(",") if p.strip()]
+            if len(parts) < 4:
+                raise ValueError(f"忽略区域字符串格式应为 'x,y,w,h'，当前为：{item!r}")
+            vals = [float(parts[0]), float(parts[1]), float(parts[2]), float(parts[3])]
+            if len(parts) >= 5 and parts[4]:
+                label = parts[4]
+        elif isinstance(item, dict):
+            vals = [
+                float(item["x"]),
+                float(item["y"]),
+                float(item["w"]),
+                float(item["h"]),
+            ]
+            if item.get("label"):
+                label = str(item["label"]).strip()
+        elif isinstance(item, (tuple, list)) and len(item) >= 4:
+            vals = [float(item[0]), float(item[1]), float(item[2]), float(item[3])]
+            if len(item) >= 5 and item[4]:
+                label = str(item[4]).strip()
+        else:
+            raise ValueError(f"不支持的忽略区域格式：{item!r}")
+
+        x_raw, y_raw, w_raw, h_raw = vals
+        if all(v <= 1.0 for v in vals):
+            x0 = int(round(x_raw * width))
+            y0 = int(round(y_raw * height))
+            bw = int(round(w_raw * width))
+            bh = int(round(h_raw * height))
+        else:
+            x0 = int(round(x_raw))
+            y0 = int(round(y_raw))
+            bw = int(round(w_raw))
+            bh = int(round(h_raw))
+
+        x0 = max(0, min(width, x0))
+        y0 = max(0, min(height, y0))
+        x1 = max(x0, min(width, x0 + max(0, bw)))
+        y1 = max(y0, min(height, y0 + max(0, bh)))
+        if x1 > x0 and y1 > y0:
+            parsed.append({
+                "x": x0,
+                "y": y0,
+                "w": x1 - x0,
+                "h": y1 - y0,
+                "label": label,
+            })
+    return parsed
+
+
+def _parse_ignore_fingerprints(
+    ignore_fingerprints: set[str] | list[str] | tuple[str, ...] | str | Path | None,
+) -> set[str]:
+    """解析已知无害变更指纹集合（支持集合/列表/逗号分隔字符串/JSON 白名单文件路径）。"""
+    if not ignore_fingerprints:
+        return set()
+    raw_items: list[str] = []
+    if isinstance(ignore_fingerprints, (set, list, tuple)):
+        for elem in ignore_fingerprints:
+            if elem is None:
+                continue
+            s = str(elem).strip()
+            if not s:
+                continue
+            p = Path(s)
+            if p.suffix.lower() == ".json" and p.is_file():
+                raw_items.extend(_parse_ignore_fingerprints(p))
+            else:
+                raw_items.extend(tok.strip() for tok in s.split(",") if tok.strip())
+    elif isinstance(ignore_fingerprints, Path):
+        if ignore_fingerprints.is_file():
+            data = json.loads(ignore_fingerprints.read_text(encoding="utf-8"))
+            if isinstance(data, list):
+                raw_items.extend(str(x).strip() for x in data if str(x).strip())
+            elif isinstance(data, dict):
+                for key in ("fingerprints", "ignore_fingerprints", "allowlist"):
+                    vals = data.get(key)
+                    if isinstance(vals, list):
+                        raw_items.extend(str(x).strip() for x in vals if str(x).strip())
+    elif isinstance(ignore_fingerprints, str):
+        s = ignore_fingerprints.strip()
+        p = Path(s)
+        if p.suffix.lower() == ".json" and p.is_file():
+            return _parse_ignore_fingerprints(p)
+        raw_items.extend(tok.strip() for tok in s.split(",") if tok.strip())
+    return {tok.lower() for tok in raw_items if tok}
+
+
+def _load_ignore_file_rules(ignore_file: str | Path | None) -> dict[str, dict[str, list[Any]]]:
+    """加载 suite 级 ignore_file JSON，返回 glob -> {'regions': [...], 'fingerprints': [...]} 映射。"""
+    if ignore_file is None:
+        return {}
+    p = Path(ignore_file)
+    if not p.is_file():
+        raise FileNotFoundError(f"忽略规则配置文件不存在：{p}")
+    raw = json.loads(p.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise ValueError("ignore_file 顶层必须为 JSON 对象（glob 模式到区域/指纹规则映射）")
+    rules: dict[str, dict[str, list[Any]]] = {}
+    for pat, cfg in raw.items():
+        if isinstance(cfg, list):
+            rules[str(pat)] = {"regions": list(cfg), "fingerprints": []}
+        elif isinstance(cfg, dict):
+            regs = list(cfg.get("regions") or cfg.get("ignore_regions") or [])
+            fps = list(cfg.get("fingerprints") or cfg.get("ignore_fingerprints") or [])
+            rules[str(pat)] = {"regions": regs, "fingerprints": fps}
+    return rules
+
+
+def _compute_diff_fingerprints(
+    diff_mask: np.ndarray,
+    ignore_fp_set: set[str],
+    *,
+    min_area: int = 16,
+) -> tuple[list[dict[str, Any]], int]:
+    """对显著差异掩码做连通域提取，计算 Argos 级确定性空间+面积指纹并核算被静默像素数。"""
+    h, w = diff_mask.shape
+    if not np.any(diff_mask) or h <= 0 or w <= 0:
+        return [], 0
+    num_labels, _, stats, centroids = cv2.connectedComponentsWithStats(
+        diff_mask.astype(np.uint8),
+        connectivity=8,
+    )
+    regions: list[dict[str, Any]] = []
+    silenced_pixels = 0
+    for lbl in range(1, num_labels):
+        bx = int(stats[lbl, cv2.CC_STAT_LEFT])
+        by = int(stats[lbl, cv2.CC_STAT_TOP])
+        bw = int(stats[lbl, cv2.CC_STAT_WIDTH])
+        bh = int(stats[lbl, cv2.CC_STAT_HEIGHT])
+        area = int(stats[lbl, cv2.CC_STAT_AREA])
+        if area < min_area:
+            continue
+        cx, cy = float(centroids[lbl][0]), float(centroids[lbl][1])
+        area_bucket = int(round(math.log2(max(1, area))))
+        sig = f"{round(cx / w, 2)}:{round(cy / h, 2)}:{round(bw / w, 2)}:{round(bh / h, 2)}:{area_bucket}"
+        fp = hashlib.sha256(sig.encode("utf-8")).hexdigest()[:12]
+        ignored_by_fp = fp in ignore_fp_set
+        if ignored_by_fp:
+            silenced_pixels += area
+        regions.append({
+            "fingerprint": fp,
+            "bbox": [bx, by, bw, bh],
+            "area": area,
+            "ignored_by_fingerprint": ignored_by_fp,
+        })
+    return regions, silenced_pixels
+
+
 def _render_heatmap_png(
     after_rgb: np.ndarray,
     delta_e: np.ndarray,
@@ -245,8 +408,9 @@ def _render_heatmap_png(
     aa_pixels: int,
     delta_e_threshold: float,
     ignore_antialiasing: bool,
+    ignore_regions: list[dict[str, Any]] | None = None,
 ) -> Path:
-    """生成高辨识差异热力图 PNG（柔化灰底 + 品红硬差异 + 琥珀抗锯齿提示 + 底部深色指标条）。"""
+    """生成高辨识差异热力图 PNG（柔化灰底 + 品红硬差异 + 琥珀抗锯齿 + 蓝色防盲区忽略框 + 底部深色指标条）。"""
     h, w, _ = after_rgb.shape
 
     # 1. 柔化去饱和浅灰底图：保留结构清晰可定位，同时让品红与琥珀高亮醒目
@@ -276,6 +440,55 @@ def _render_heatmap_png(
 
     body_img = Image.fromarray(np.clip(canvas, 0, 255).astype(np.uint8), mode="RGB")
 
+    # 3.5 防盲区可视化：在忽略区域叠加半透明蓝色斜线填充框 + 蓝色描边 + 左上角 IGNORED 标签
+    if ignore_regions:
+        body_rgba = body_img.convert("RGBA")
+        overlay = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+        ov_draw = ImageDraw.Draw(overlay)
+        tag_font = _load_latin_font(max(9, min(12, w // 42)))
+        for reg in ignore_regions:
+            rx, ry, rw, rh = int(reg["x"]), int(reg["y"]), int(reg["w"]), int(reg["h"])
+            rx2, ry2 = rx + rw - 1, ry + rh - 1
+            if rw <= 0 or rh <= 0:
+                continue
+            # 半透明蓝色底填充
+            ov_draw.rectangle([rx, ry, rx2, ry2], fill=(32, 128, 240, 56))
+            # 45 度蓝色斜线纹理（严格裁剪在区域矩形内）
+            step = 10
+            for offset in range(-rh, rw + rh, step):
+                lx0 = rx + offset
+                ly0 = ry
+                lx1 = rx + offset - rh
+                ly1 = ry + rh
+                # Liang-Barsky 风格简单裁剪到 [rx, rx2] x [ry, ry2]
+                pts: list[tuple[int, int]] = []
+                # 直线方程：x + y = rx + ry + offset
+                c_val = rx + ry + offset
+                for cx_test in (rx, rx2):
+                    cy_test = c_val - cx_test
+                    if ry <= cy_test <= ry2:
+                        pts.append((cx_test, cy_test))
+                for cy_test in (ry, ry2):
+                    cx_test = c_val - cy_test
+                    if rx <= cx_test <= rx2:
+                        pts.append((cx_test, cy_test))
+                uniq_pts = list(dict.fromkeys(pts))
+                if len(uniq_pts) >= 2:
+                    ov_draw.line([uniq_pts[0], uniq_pts[1]], fill=(32, 128, 240, 148), width=1)
+            # 醒目蓝色描边
+            ov_draw.rectangle([rx, ry, rx2, ry2], outline=(24, 108, 224, 240), width=2)
+            # 左上角 IGNORED 标签
+            tag_txt = "IGNORED"
+            tb = ov_draw.textbbox((0, 0), tag_txt, font=tag_font)
+            tw_tag = (tb[2] - tb[0]) + 8
+            th_tag = (tb[3] - tb[1]) + 4
+            tx2 = min(rx2, rx + tw_tag)
+            ty2 = min(ry2, ry + th_tag)
+            if tx2 > rx + 4 and ty2 > ry + 4:
+                ov_draw.rectangle([rx, ry, tx2, ty2], fill=(24, 108, 224, 235))
+                ov_draw.text((rx + 4, ry + 1), tag_txt, fill=(255, 255, 255, 255), font=tag_font)
+        body_img = Image.alpha_composite(body_rgba, overlay).convert("RGB")
+
     # 4. 拼接底部深色指标状态条（纯英文/数字，自适应字号防裁切防重叠）
     status_word = "PASS" if ok else "FAIL"
     pct_label = _format_diff_pct_label(diff_pixels, diff_pct)
@@ -290,8 +503,10 @@ def _render_heatmap_png(
         ((245, 176, 48), "AA IGNORED"),
         ((232, 28, 107), f"DIFF >{thresh_str} dE"),
     ]
+    if ignore_regions:
+        legend_items.append(((32, 128, 240), "IGNORED REGION"))
 
-    pad_x = max(10, min(18, w // 24))
+    pad_x = max(14, min(20, w // 22))
     avail_w = max(120, w - pad_x * 2)
     probe_img = Image.new("RGB", (max(w, 160), 100), (22, 24, 29))
     probe_draw = ImageDraw.Draw(probe_img)
@@ -331,12 +546,12 @@ def _render_heatmap_png(
         font2 = _load_latin_font(legend_size)
 
     b1 = probe_draw.textbbox((0, 0), line1, font=font1)
-    h1 = max(12, b1[3] - b1[1])
+    h1 = max(13, b1[3] - b1[1])
     b2 = probe_draw.textbbox((0, 0), "DIFF >2.3 dE", font=font2)
-    h2 = max(11, b2[3] - b2[1])
-    row_gap = 7
-    pad_y = 9
-    bar_h = pad_y * 2 + h1 + row_gap + h2 + 2
+    h2 = max(12, b2[3] - b2[1])
+    row_gap = 10
+    pad_y = 11
+    bar_h = pad_y * 2 + h1 + row_gap + h2 + 4
 
     out_img = Image.new("RGB", (w, h + bar_h), (22, 24, 29))
     out_img.paste(body_img, (0, 0))
@@ -384,8 +599,10 @@ def compare_images(
     max_diff_ratio: float = 0.01,
     ignore_antialiasing: bool = True,
     resize_mode: str = "pad",
+    ignore_regions: list[str | tuple[float, float, float, float] | dict[str, Any]] | None = None,
+    ignore_fingerprints: set[str] | list[str] | str | Path | None = None,
 ) -> dict[str, Any]:
-    """执行感知像素级视觉回归比对，返回结构化指标并按需输出差异热力图 PNG。"""
+    """执行感知像素级视觉回归比对（支持动态忽略区域遮罩与 Argos 级连通域指纹精准静默）。"""
     b_path = Path(before_path)
     a_path = Path(after_path)
     if not b_path.is_file():
@@ -407,11 +624,24 @@ def compare_images(
     before_aligned, after_aligned, size_mismatch = _align_images(before_raw, after_raw, resize_mode)
     arr1 = np.asarray(before_aligned, dtype=np.uint8)
     arr2 = np.asarray(after_aligned, dtype=np.uint8)
+    h, w, _ = arr1.shape
 
-    total_pixels = int(arr1.shape[0] * arr1.shape[1])
-    delta_e = _compute_delta_e76(arr1, arr2)
-    y1 = _compute_luminance(arr1)
-    y2 = _compute_luminance(arr2)
+    parsed_ignore_regions = _parse_ignore_regions(ignore_regions, w, h)
+    ignore_fp_set = _parse_ignore_fingerprints(ignore_fingerprints)
+
+    arr1_eval = arr1.copy()
+    arr2_eval = arr2.copy()
+    if parsed_ignore_regions:
+        ignore_mask = np.zeros((h, w), dtype=bool)
+        for reg in parsed_ignore_regions:
+            rx, ry, rw, rh = int(reg["x"]), int(reg["y"]), int(reg["w"]), int(reg["h"])
+            ignore_mask[ry : ry + rh, rx : rx + rw] = True
+        arr2_eval[ignore_mask] = arr1_eval[ignore_mask]
+
+    total_pixels = int(h * w)
+    delta_e = _compute_delta_e76(arr1_eval, arr2_eval)
+    y1 = _compute_luminance(arr1_eval)
+    y2 = _compute_luminance(arr2_eval)
     ssim_val = _compute_windowed_ssim(y1, y2)
 
     cand_mask = delta_e > float(delta_e_threshold)
@@ -426,7 +656,22 @@ def compare_images(
     diff_pixels = int(np.count_nonzero(diff_mask))
     diff_ratio = (diff_pixels / total_pixels) if total_pixels > 0 else 0.0
     diff_pct = diff_ratio * 100.0
-    ok = bool(diff_ratio <= float(max_diff_ratio))
+
+    # Argos 级连通域变更指纹提取与精准静默判定
+    diff_regions, silenced_pixels = _compute_diff_fingerprints(diff_mask, ignore_fp_set, min_area=16)
+    active_fingerprints = [r["fingerprint"] for r in diff_regions if not r["ignored_by_fingerprint"]]
+    silenced_fingerprints = [r["fingerprint"] for r in diff_regions if r["ignored_by_fingerprint"]]
+    silenced_count = len(silenced_fingerprints)
+
+    unmatched_diff_pixels = max(0, diff_pixels - silenced_pixels)
+    unmatched_diff_ratio = (unmatched_diff_pixels / total_pixels) if total_pixels > 0 else 0.0
+    if diff_regions and len(active_fingerprints) == 0 and silenced_count > 0 and unmatched_diff_ratio <= float(max_diff_ratio):
+        silenced_by_fingerprint = True
+        ok = True
+    else:
+        silenced_by_fingerprint = False
+        # 若存在未静默的新指纹且原始差异超限（或未静默部分超限），则判定失败
+        ok = bool(diff_ratio <= float(max_diff_ratio))
 
     delta_e_mean = float(np.mean(delta_e)) if total_pixels > 0 else 0.0
     delta_e_p95 = float(np.percentile(delta_e, 95)) if total_pixels > 0 else 0.0
@@ -448,11 +693,13 @@ def compare_images(
             aa_pixels=aa_pixels,
             delta_e_threshold=float(delta_e_threshold),
             ignore_antialiasing=bool(ignore_antialiasing),
+            ignore_regions=parsed_ignore_regions,
         )
         heatmap_str = str(hm_path.resolve())
 
     return {
         "ok": ok,
+        "passed": ok,
         "ssim": round(ssim_val, 4),
         "delta_e_mean": round(delta_e_mean, 4),
         "delta_e_p95": round(delta_e_p95, 4),
@@ -468,6 +715,12 @@ def compare_images(
         "max_diff_ratio": float(max_diff_ratio),
         "delta_e_threshold": float(delta_e_threshold),
         "ignore_antialiasing": bool(ignore_antialiasing),
+        "ignore_regions": parsed_ignore_regions,
+        "diff_regions": diff_regions,
+        "active_fingerprints": active_fingerprints,
+        "silenced_fingerprints": silenced_fingerprints,
+        "silenced_count": silenced_count,
+        "silenced_by_fingerprint": silenced_by_fingerprint,
         "heatmap_path": heatmap_str,
     }
 
@@ -1167,8 +1420,11 @@ def compare_directories(
     update_baseline: bool = False,
     palette_name: str = "warm-editorial",
     title: str = "视觉回归测试套件报告",
+    ignore_regions: list[str | tuple[float, float, float, float] | dict[str, Any]] | None = None,
+    ignore_fingerprints: set[str] | list[str] | str | Path | None = None,
+    ignore_file: str | Path | None = None,
 ) -> dict[str, Any]:
-    """目录级黄金基线视觉回归测试套件：递归配对、分类 PASS/FAIL/ADDED/MISSING、生成热力图与双模式离线看板。"""
+    """目录级黄金基线视觉回归测试套件：递归配对、支持 glob 忽略区域/指纹静默、分类 PASS/FAIL/ADDED/MISSING 并输出看板。"""
     base_root = Path(baseline_dir).resolve()
     curr_root = Path(current_dir).resolve()
     out_root = Path(out_dir).resolve()
@@ -1176,6 +1432,9 @@ def compare_directories(
         raise FileNotFoundError(f"基线目录不存在：{base_root}")
     if not curr_root.is_dir():
         raise FileNotFoundError(f"当前目录不存在：{curr_root}")
+
+    file_ignore_rules = _load_ignore_file_rules(ignore_file)
+    global_fp_set = _parse_ignore_fingerprints(ignore_fingerprints)
 
     heatmaps_dir = out_root / "heatmaps"
     assets_dir = out_root / "assets"
@@ -1206,6 +1465,14 @@ def compare_directories(
             current_asset = f"assets/{c_dst.name}"
 
         if b_path is not None and c_path is not None:
+            item_regions: list[Any] = list(ignore_regions or [])
+            item_fps: set[str] = set(global_fp_set)
+            rel_name = Path(rel).name
+            for pat, cfg in file_ignore_rules.items():
+                if fnmatch.fnmatch(rel, pat) or fnmatch.fnmatch(rel_name, pat):
+                    item_regions.extend(cfg.get("regions") or [])
+                    item_fps.update(_parse_ignore_fingerprints(cfg.get("fingerprints") or []))
+
             hm_path = heatmaps_dir / f"{slug}_diff.png"
             cmp_res = compare_images(
                 b_path,
@@ -1215,6 +1482,8 @@ def compare_directories(
                 max_diff_ratio=max_diff_ratio,
                 ignore_antialiasing=ignore_antialiasing,
                 resize_mode=resize_mode,
+                ignore_regions=item_regions or None,
+                ignore_fingerprints=item_fps or None,
             )
             status = "PASS" if cmp_res["ok"] else "FAIL"
             entry: dict[str, Any] = {
@@ -1237,6 +1506,12 @@ def compare_directories(
                 "diff_ratio": cmp_res["diff_ratio"],
                 "diff_pct": cmp_res["diff_pct"],
                 "size_mismatch": cmp_res["size_mismatch"],
+                "ignore_regions": cmp_res["ignore_regions"],
+                "diff_regions": cmp_res["diff_regions"],
+                "active_fingerprints": cmp_res["active_fingerprints"],
+                "silenced_fingerprints": cmp_res["silenced_fingerprints"],
+                "silenced_count": cmp_res["silenced_count"],
+                "silenced_by_fingerprint": cmp_res["silenced_by_fingerprint"],
             }
             items.append(entry)
             if update_baseline and status == "FAIL":
@@ -3108,6 +3383,8 @@ def main(argv: list[str] | None = None) -> int:
     p_cmp.add_argument("--max-diff-ratio", type=float, default=0.01, help="允许最大差异像素占比（默认 0.01 即 1%%）")
     p_cmp.add_argument("--include-aa", action="store_true", help="将抗锯齿边缘像素计入硬差异（默认自动忽略）")
     p_cmp.add_argument("--resize-mode", choices=("pad", "resize"), default="pad", help="尺寸不一致时的对齐策略")
+    p_cmp.add_argument("--ignore-regions", action="append", default=None, help="忽略区域（可重复），支持像素 x,y,w,h 或百分比 0..1")
+    p_cmp.add_argument("--ignore-fingerprints", action="append", default=None, help="静默已知变更指纹（逗号分隔或 JSON 文件路径，可重复）")
     p_cmp.add_argument("--fail-on-diff", action="store_true", help="当差异超出阈值（ok=False）时返回退出码 1")
     p_cmp.add_argument("--json", dest="as_json", action="store_true", help="输出 JSON 格式结果")
 
@@ -3119,6 +3396,9 @@ def main(argv: list[str] | None = None) -> int:
     p_suite.add_argument("--max-diff-ratio", type=float, default=0.01, help="允许最大差异像素占比（默认 0.01 即 1%%）")
     p_suite.add_argument("--include-aa", action="store_true", help="将抗锯齿边缘像素计入硬差异（默认自动忽略）")
     p_suite.add_argument("--resize-mode", choices=("pad", "resize"), default="pad", help="尺寸不一致时的对齐策略")
+    p_suite.add_argument("--ignore-regions", action="append", default=None, help="全局忽略区域（可重复），支持像素或百分比")
+    p_suite.add_argument("--ignore-file", type=Path, default=None, help="JSON 忽略规则配置文件（按 glob 映射区域与指纹）")
+    p_suite.add_argument("--ignore-fingerprints", action="append", default=None, help="全局静默已知变更指纹（可重复）")
     p_suite.add_argument("--update-baseline", action="store_true", help="将 FAIL 与 ADDED 图像写回基线目录（不删除 MISSING）")
     p_suite.add_argument("--palette", default="warm-editorial", help="报告看板 OKLCH 预设色板名")
     p_suite.add_argument("--title", default="视觉回归测试套件报告", help="HTML 报告主标题")
@@ -3165,6 +3445,8 @@ def main(argv: list[str] | None = None) -> int:
             max_diff_ratio=args.max_diff_ratio,
             ignore_antialiasing=not args.include_aa,
             resize_mode=args.resize_mode,
+            ignore_regions=args.ignore_regions,
+            ignore_fingerprints=args.ignore_fingerprints,
         )
         if args.as_json:
             print(json.dumps(res, ensure_ascii=False, indent=2))
@@ -3197,6 +3479,9 @@ def main(argv: list[str] | None = None) -> int:
             update_baseline=args.update_baseline,
             palette_name=args.palette,
             title=args.title,
+            ignore_regions=args.ignore_regions,
+            ignore_fingerprints=args.ignore_fingerprints,
+            ignore_file=args.ignore_file,
         )
         if args.as_json:
             print(json.dumps(res, ensure_ascii=False, indent=2))
