@@ -1,8 +1,9 @@
-# 出版级 PDF 排版、Distill.pub 交互式网页论文、7 维出版预检与视觉审计规范（v5.34.0）
+# 出版级 PDF 排版、Distill.pub 交互式网页论文、7 维出版预检与视觉审计规范（v5.37.0）
 
 ## 适用场景
 
-- **出版级论文与研究报告 PDF**：由结构化 JSON（或手写 HTML/CSS Paged Media）经 Playwright 无头 Chromium 渲染为精确 A4 / Letter 印刷级 PDF，原生支持单/双栏（`columns: 1 | 2`）、`@page` 页眉页码、孤寡行保护、防跨页撕裂、学术三线表（`header_groups` 两级分组表头与底部 `note` 表注）、**有序列表与 `theorem`/`lemma`/`algorithm`/`note` 学术框**、**交叉引用锚点（`@fig:`/`@tab:`/`@eq:`/`@thm:`/`@alg:`）与文末脚注区（`[^1]`）**、**零 CDN 离线 LaTeX 数学排版**（分式/根号/上下标/希腊字母 + 段落行内 `$...$` 与货币防护）、**代码框渲染（`code_blocks`）** 与 GB/T 7714 参考文献悬挂缩进。
+- **出版级论文与研究报告 PDF**：由结构化 JSON（或手写 HTML/CSS Paged Media）经 Playwright 无头 Chromium 渲染为精确 A4 / Letter 印刷级 PDF，原生支持单/双栏（`columns: 1 | 2`）、`@page` 页眉页码、孤寡行保护、防跨页撕裂、学术三线表（`header_groups` 两级分组表头与底部 `note` 表注）、**有序列表与 `theorem`/`lemma`/`algorithm`/`note` 学术框**、**交叉引用锚点（`@fig:`/`@tab:`/`@eq:`/`@thm:`/`@alg:`）与文末脚注区（`[^1]`）**、**原生 MathML Core 矢量公式**（经 Pandoc 离线转标准 `<math xmlns="http://www.w3.org/1998/Math/MathML">` 并支持无 Pandoc 自动降级为纯 Python HTML）、**代码框渲染（`code_blocks`）** 与 GB/T 7714 参考文献悬挂缩进。
+- **原生 MathML Core 矢量公式与排印（v5.37.0）**：`equations` 项支持 `expr`/`tex`/`latex`、`env`（`align`/`aligned`/`gather`/`cases`）、`lines`（多行自动包裹 `aligned` 或指定环境）、矩阵（`pmatrix`/`bmatrix`）、`numbered`（默认 `true`）及 `where`/`legend` 变量释义列表。展示公式采用对称三列 CSS Grid `.eq-row`（`3.4em minmax(0, 1fr) 3.4em`）确保公式居中且编号不挤压，`where` 释义紧随其后渲染 `.eq-where`（支持行内公式 `$...$`）。零外部 CDN/script/link，无 Pandoc 环境无缝降级回纯 Python 语义化 HTML。
 - **正式学位论文真罗马/正文页码重印（`restamp_thesis_page_numbers`）**：针对 Chromium Headless 分节页码偏移顽疾，`build_paper_pdf` 在生成正式学位论文 PDF 后自动通过 PyMuPDF 物理抹除定位标记并以 Times-Roman 衬线体居中重印，确保封面与独创性声明零页码、前置摘要/目录严格从 `I, II, III` 起编、正文第一章严格从 `1, 2, 3` 起编（同源 HTML 预览保持纯净无痕）。
 - **PDF 工程处理、反向导入翻新与水印**：基于 `PyMuPDF (pymupdf)` 零额外系统依赖执行合并（`merge`）、按页拆分（`split`）、逐页转 PNG（`to-images`）、结构核查（`inspect`）、**元信息/目录/逐页文本抽取（`extract`）**、**中文/英文水印叠加（`stamp`，支持 `diagonal`/`header`/`footer`，绝不覆盖原文件）**，并可经 `scripts/paper_ingest.py import-pdf` 反向抽取标题层级与内嵌图片为 Markdown 单源重新排版。
 - **Distill.pub 级离线交互式学术网页论文（`web-paper` / `build_web_paper`）**：直接接受单源 Markdown（复用 `paper_ingest.py` 解析）或论文 JSON，渲染为零 CDN 双模式（Light/Dark）交互式学术网页——桌面端采用三栏编辑栅格（左侧 sticky 交互目录 + 中栏 68ch 正文与离线公式/三线表/代码框 + 右侧 Margin Sidenotes 边注栏），内置点击/悬浮引用预览卡、原生 `<dialog>` 图表高清灯箱、一键复制 BibTeX 与阅读进度条（遵守 `prefers-reduced-motion`），320px 零横向溢出且严格通过 `ui_audit --render` 0E/0W + APCA + R17–R20 无障碍门禁。

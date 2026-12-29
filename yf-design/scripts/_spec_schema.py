@@ -206,8 +206,23 @@ _PAPER_EXAMPLE: dict[str, Any] = {
             ],
             "equations": [
                 {
+                    "env": "equation",
                     "expr": r"\mathcal{L} = \sum_{i=1}^{n} \mathbb{I}(\hat{k}_i \neq k_i)",
                     "label": "eq:loss",
+                    "numbered": True,
+                    "where": [
+                        r"$n$ 为样本总数",
+                        r"$\hat{k}_i$ 为模型预测键，$k_i$ 为真实字段键",
+                    ],
+                },
+                {
+                    "env": "align",
+                    "lines": [
+                        r"\text{Precision} &= \frac{TP}{TP + FP}",
+                        r"\text{Recall} &= \frac{TP}{TP + FN}",
+                    ],
+                    "label": "eq:metrics",
+                    "numbered": False,
                 },
             ],
             "tables": [
@@ -263,13 +278,14 @@ def get_spec_schema(target: str) -> dict[str, Any]:
                     "sections[].title": "sections[].heading（递归支持 subsections）",
                     "sections[].equations[].tex": "sections[].equations[].expr",
                     "sections[].equations[].latex": "sections[].equations[].expr",
+                    "sections[].equations[].legend": "sections[].equations[].where",
                     "sections[].tables[].columns": "sections[].tables[].headers",
                 },
                 "nested_schemas": {
                     "sections[]": {
                         "heading": "string：章节标题。",
                         "paragraphs": "list[string]（可选）：段落数组。",
-                        "equations": "list[object]（可选）：每项含 expr 与可选 label。",
+                        "equations": "list[object]（可选）：每项支持 expr / lines、env（equation|align|aligned|gather|cases）、numbered（bool）、label 与 where（list[str]|str，变量释义）。",
                         "tables": "list[object]（可选）：每项含 headers、rows 与可选 caption。",
                         "subsections": "list[object]（可选）：递归子章节，结构同 sections[]。",
                     },
@@ -393,6 +409,9 @@ def _normalize_paper_section(
                 elif "latex" in eq:
                     eq["expr"] = eq.pop("latex")
                     _record_alias(aliases_applied, warnings, eq_path, "latex", "expr")
+            if eq.get("where") in (None, "", []) and "legend" in eq:
+                eq["where"] = eq.pop("legend")
+                _record_alias(aliases_applied, warnings, eq_path, "legend", "where")
 
     # tables[].columns -> headers
     tables = sec.get("tables")

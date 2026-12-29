@@ -168,8 +168,8 @@ def step(x, lr=0.01):
         # 1. 离线数学 HTML 渲染校验
         expr = r"L = \frac{1}{N} \sum_{i=1}^{N} \sqrt{(y_i - \hat{y}_i)^2} + \lambda \|W\|_2^2 + \mathrm{reg}(\theta)"
         math_html = pdf_builder._latex_to_math_html(expr)
-        self.assertIn("math-frac", math_html)
-        self.assertIn("math-sqrt", math_html)
+        self.assertTrue("math-frac" in math_html or "<mfrac>" in math_html, math_html)
+        self.assertTrue("math-sqrt" in math_html or "<msqrt>" in math_html, math_html)
         self.assertIn("∑", math_html)
         self.assertIn("λ", math_html)
         self.assertIn("θ", math_html)

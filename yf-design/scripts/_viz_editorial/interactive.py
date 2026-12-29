@@ -146,6 +146,9 @@ html, body {{
   cursor: pointer;
   transition: opacity 0.16s ease, stroke-width 0.14s ease;
 }}
+.ed-mark:focus:not(:focus-visible) {{
+  outline: none;
+}}
 .ed-mark:focus-visible {{
   outline: 2px solid {focus_col};
   outline-offset: 2px;
@@ -153,7 +156,7 @@ html, body {{
 svg.has-focus .ed-mark.ed-dimmed,
 svg.has-focus .ed-series-line.ed-dimmed,
 svg.has-focus [data-series].ed-dimmed {{
-  opacity: 0.2 !important;
+  opacity: 0.36 !important;
 }}
 svg.has-focus .ed-mark.ed-selected {{
   opacity: 1 !important;

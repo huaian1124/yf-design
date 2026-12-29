@@ -716,6 +716,7 @@ def _finalize_report(
         "error_count": error_count,
         "warning_count": warning_count,
         "info_count": info_count,
+        "omml_equation_count": text_stats.get("omml_equation_count", 0),
         "stats": {
             "pages_or_sections": pages_or_sections,
             "paragraphs_or_lines": paragraphs_or_lines,
@@ -724,6 +725,7 @@ def _finalize_report(
             "references_found": text_stats["references_found"],
             "images_checked": len(images),
             "min_image_dpi": round(min_dpi, 1) if min_dpi is not None else None,
+            "omml_equation_count": text_stats.get("omml_equation_count", 0),
         },
         "images": images,
         "findings": findings,
@@ -928,6 +930,14 @@ def _audit_docx_xml_fonts_and_images(
     return has_toc_field
 
 
+_RAW_LATEX_MATH_LEAK_RE = re.compile(
+    r"(?:\\(?:frac|dfrac|tfrac|sqrt|sum|int|iint|iiint|oint|prod|lim)\s*(?:\{|_|\^|\\)"
+    r"|\\begin\{(?:align|aligned|gather|gathered|cases|matrix|pmatrix|bmatrix|equation)\*?\}"
+    r"|\$\$[^$]+\$\$)"
+)
+_MATHTYPE_TOGGLE_TEX_RE = re.compile(r"\\\[.*?\\\]", flags=re.DOTALL)
+
+
 def audit_docx(docx_path: Path, *, preset: str | None = None) -> dict[str, Any]:
     """对 .docx 学位论文或学术稿件执行全套 12 条出版级形式审查。"""
     import docx
@@ -1076,6 +1086,28 @@ def audit_docx(docx_path: Path, *, preset: str | None = None) -> dict[str, Any]:
 
     # R04/R05/R06/R07/R08/R10/R11/R12
     text_stats = _run_text_rules(lines, findings, preset=norm_preset, has_toc_field=has_toc_field)
+
+    # 公式美观与源码防泄漏检查（MATH_RAW_LATEX_LEAK）及原生 OMML 计数
+    omml_equation_count = len(doc.element.body.findall(f".//{{{_M_NS}}}oMath"))
+    text_stats["omml_equation_count"] = omml_equation_count
+    for entry in lines:
+        if entry.get("is_code"):
+            continue
+        raw_t = entry.get("text") or ""
+        # 跳过合法 MathType Toggle TeX 标记 \[ ... \]
+        scrubbed = _MATHTYPE_TOGGLE_TEX_RE.sub("", raw_t)
+        m_leak = _RAW_LATEX_MATH_LEAK_RE.search(scrubbed)
+        if m_leak:
+            _add_finding(
+                findings,
+                rule="R05",
+                code="MATH_RAW_LATEX_LEAK",
+                severity="error",
+                category="math",
+                location=str(entry.get("location") or "正文"),
+                evidence=f"检测到未渲染的裸露 LaTeX 公式源码：{m_leak.group(0)[:120]}",
+                fix="请使用 Pandoc OMML 转换（--math-mode omml）、MathType Toggle TeX（\\[...\\]）或 LaTeX 编译渲染公式。",
+            )
 
     applicable_rules = ("R01", "R02", "R03", "R04", "R05", "R06", "R07", "R08", "R09", "R10", "R11", "R12")
     return _finalize_report(

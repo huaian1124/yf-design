@@ -217,12 +217,220 @@ def _normalize_omml_norm_bars(omath) -> None:
                 elem.set(m_val_attr, val.replace("\u2225", "\u2016"))
 
 
+def _find_pandoc_exe() -> str | None:
+    """探测本机 Pandoc 可执行路径（优先 PATH，再检查 Windows/macOS/Linux 常见安装位置）。"""
+    found = shutil.which("pandoc")
+    if found:
+        return found
+    candidates = (
+        Path.home() / "AppData/Local/Pandoc/pandoc.EXE",
+        Path.home() / "AppData/Local/Pandoc/pandoc.exe",
+        Path(r"C:\Program Files\Pandoc\pandoc.exe"),
+        Path(r"C:\Program Files (x86)\Pandoc\pandoc.exe"),
+        Path("/usr/local/bin/pandoc"),
+        Path("/opt/homebrew/bin/pandoc"),
+        Path("/usr/bin/pandoc"),
+    )
+    for cand in candidates:
+        if cand.is_file():
+            return str(cand)
+    return None
+
+
+def _normalize_latex_for_omml(
+    expr: str,
+    *,
+    env: str | None = None,
+    lines: list[str] | None = None,
+) -> str:
+    """将多行公式、align/aligned/gather/cases 等规范化为 Pandoc 100% 兼容的 LaTeX 表达式。"""
+    norm_env = str(env or "").strip().lower().rstrip("*")
+    if lines:
+        cleaned_lines = [str(ln).strip().strip("$") for ln in lines if str(ln).strip()]
+        body = " \\\\ ".join(cleaned_lines)
+    else:
+        body = str(expr or "").strip().strip("$")
+
+    if not body:
+        return ""
+
+    if norm_env in ("align", "aligned", "gather"):
+        if not re.search(r"\\begin\{aligned\}", body):
+            m_env = re.fullmatch(
+                r"\\begin\{(?:align|aligned|gather)\*?\}(.*?)\\end\{(?:align|aligned|gather)\*?\}",
+                body,
+                flags=re.DOTALL,
+            )
+            if m_env:
+                body = m_env.group(1).strip()
+            body = f"\\begin{{aligned}} {body} \\end{{aligned}}"
+        return body
+
+    if norm_env == "cases":
+        if "\\begin{cases}" not in body:
+            body = f"\\begin{{cases}} {body} \\end{{cases}}"
+        return body
+
+    m_auto = re.fullmatch(
+        r"\\begin\{(?:align|gather)\*?\}(.*?)\\end\{(?:align|gather)\*?\}",
+        body,
+        flags=re.DOTALL,
+    )
+    if m_auto:
+        return f"\\begin{{aligned}} {m_auto.group(1).strip()} \\end{{aligned}}"
+
+    if lines and len(lines) > 1 and not body.startswith("\\begin{"):
+        return f"\\begin{{aligned}} {body} \\end{{aligned}}"
+
+    return body
+
+
+_OMML_SCRIPT_MAP: dict[str, str] = {
+    "A": "𝒜", "B": "ℬ", "C": "𝒞", "D": "𝒟", "E": "ℰ", "F": "ℱ",
+    "G": "𝒢", "H": "ℋ", "I": "ℐ", "J": "𝒥", "K": "𝒦", "L": "ℒ",
+    "M": "ℳ", "N": "𝒩", "O": "𝒪", "P": "𝒫", "Q": "𝒬", "R": "ℛ",
+    "S": "𝒮", "T": "𝒯", "U": "𝒰", "V": "𝒱", "W": "𝒲", "X": "𝒳",
+    "Y": "𝒴", "Z": "𝒵",
+}
+_OMML_BB_MAP: dict[str, str] = {
+    "C": "ℂ", "E": "𝔼", "F": "𝔽", "H": "ℍ", "I": "𝕀", "K": "𝕂",
+    "N": "ℕ", "P": "ℙ", "Q": "ℚ", "R": "ℝ", "S": "𝕊", "T": "𝕋", "Z": "ℤ",
+}
+
+
+def _convert_omml_eqarr_to_matrix(omath) -> None:
+    """将 Pandoc 生成的 <m:eqArr>（含 Word 私有 & 对齐符）转为跨平台标准 2 列右左对齐 <m:m>，彻底消除 LibreOffice/WPS 裸露 & 符号。"""
+    from lxml import etree
+
+    eqarr_tag = f"{{{OMML_NS}}}eqArr"
+    e_tag = f"{{{OMML_NS}}}e"
+    r_tag = f"{{{OMML_NS}}}r"
+    t_tag = f"{{{OMML_NS}}}t"
+
+    for eqarr in list(omath.findall(f".//{eqarr_tag}")):
+        rows = eqarr.findall(e_tag)
+        if not rows:
+            continue
+        has_amp = False
+        for row in rows:
+            for ch in row:
+                if ch.tag == r_tag:
+                    mt = ch.find(t_tag)
+                    if mt is not None and mt.text and "&" in mt.text:
+                        has_amp = True
+                        break
+            if has_amp:
+                break
+        if not has_amp:
+            continue
+
+        m_el = etree.Element(f"{{{OMML_NS}}}m")
+        m_pr = etree.SubElement(m_el, f"{{{OMML_NS}}}mPr")
+        bj = etree.SubElement(m_pr, f"{{{OMML_NS}}}baseJc")
+        bj.set(f"{{{OMML_NS}}}val", "center")
+        ph = etree.SubElement(m_pr, f"{{{OMML_NS}}}plcHide")
+        ph.set(f"{{{OMML_NS}}}val", "on")
+        mcs = etree.SubElement(m_pr, f"{{{OMML_NS}}}mcs")
+        for jc_val in ("right", "left"):
+            mc = etree.SubElement(mcs, f"{{{OMML_NS}}}mc")
+            mc_pr = etree.SubElement(mc, f"{{{OMML_NS}}}mcPr")
+            cnt = etree.SubElement(mc_pr, f"{{{OMML_NS}}}count")
+            cnt.set(f"{{{OMML_NS}}}val", "1")
+            mc_jc = etree.SubElement(mc_pr, f"{{{OMML_NS}}}mcJc")
+            mc_jc.set(f"{{{OMML_NS}}}val", jc_val)
+
+        for row in rows:
+            mr = etree.SubElement(m_el, f"{{{OMML_NS}}}mr")
+            left_e = etree.SubElement(mr, e_tag)
+            right_e = etree.SubElement(mr, e_tag)
+            target = left_e
+            for ch in list(row):
+                if target is left_e and ch.tag == r_tag:
+                    mt = ch.find(t_tag)
+                    if mt is not None and mt.text and "&" in mt.text:
+                        before, after = mt.text.split("&", 1)
+                        if before:
+                            mt.text = before
+                            left_e.append(ch)
+                        target = right_e
+                        if after:
+                            r_after = copy.deepcopy(ch)
+                            r_after.find(t_tag).text = after
+                            right_e.append(r_after)
+                        continue
+                target.append(ch)
+
+        parent = eqarr.getparent()
+        if parent is not None:
+            idx = list(parent).index(eqarr)
+            parent.remove(eqarr)
+            parent.insert(idx, m_el)
+
+
+def _ensure_omml_cambria_math(omath) -> None:
+    """规范化 <m:oMath>：消除 <m:eqArr> 裸 &、映射花体/黑板粗体 Unicode 字形、显式绑定 Cambria Math 与常规字重。"""
+    from lxml import etree
+
+    _convert_omml_eqarr_to_matrix(omath)
+
+    m_r_tag = f"{{{OMML_NS}}}r"
+    m_rpr_tag = f"{{{OMML_NS}}}rPr"
+    m_scr_tag = f"{{{OMML_NS}}}scr"
+    m_sty_tag = f"{{{OMML_NS}}}sty"
+    m_t_tag = f"{{{OMML_NS}}}t"
+    m_val_attr = f"{{{OMML_NS}}}val"
+    w_rpr_tag = f"{{{W_NS}}}rPr"
+    w_rfonts_tag = f"{{{W_NS}}}rFonts"
+    w_b_tag = f"{{{W_NS}}}b"
+    w_val_attr = f"{{{W_NS}}}val"
+    ascii_attr = f"{{{W_NS}}}ascii"
+    hansi_attr = f"{{{W_NS}}}hAnsi"
+
+    for m_r in omath.findall(f".//{m_r_tag}"):
+        m_rpr = m_r.find(m_rpr_tag)
+        m_t = m_r.find(m_t_tag)
+        is_bold = False
+        if m_rpr is not None:
+            m_sty = m_rpr.find(m_sty_tag)
+            if m_sty is not None and str(m_sty.get(m_val_attr) or "") in ("b", "bi"):
+                is_bold = True
+            m_scr = m_rpr.find(m_scr_tag)
+            if m_scr is not None and m_t is not None and m_t.text:
+                scr_val = str(m_scr.get(m_val_attr) or "").lower()
+                if scr_val == "script":
+                    mapped = "".join(_OMML_SCRIPT_MAP.get(ch, ch) for ch in m_t.text)
+                    if mapped != m_t.text:
+                        m_t.text = mapped
+                        m_rpr.remove(m_scr)
+                elif scr_val == "double-struck":
+                    mapped = "".join(_OMML_BB_MAP.get(ch, ch) for ch in m_t.text)
+                    if mapped != m_t.text:
+                        m_t.text = mapped
+                        m_rpr.remove(m_scr)
+
+        w_rpr = m_r.find(w_rpr_tag)
+        if w_rpr is None:
+            w_rpr = etree.Element(w_rpr_tag)
+            insert_idx = list(m_r).index(m_rpr) + 1 if m_rpr is not None else 0
+            m_r.insert(insert_idx, w_rpr)
+        r_fonts = w_rpr.find(w_rfonts_tag)
+        if r_fonts is None:
+            r_fonts = etree.SubElement(w_rpr, w_rfonts_tag)
+        if not r_fonts.get(ascii_attr):
+            r_fonts.set(ascii_attr, "Cambria Math")
+        if not r_fonts.get(hansi_attr):
+            r_fonts.set(hansi_attr, "Cambria Math")
+        if not is_bold and w_rpr.find(w_b_tag) is None:
+            wb = etree.SubElement(w_rpr, w_b_tag)
+            wb.set(w_val_attr, "0")
+
+
 @lru_cache(maxsize=256)
 def _latex_to_omml_cached(clean_expr: str):
     """内部缓存：将规范化后的 LaTeX 表达式转为 <m:oMath> 节点（调用方必须 deepcopy 后再插入文档）。"""
     from lxml import etree
 
-    pandoc_exe = shutil.which("pandoc")
+    pandoc_exe = _find_pandoc_exe()
     if pandoc_exe:
         try:
             with tempfile.TemporaryDirectory() as td:
@@ -241,6 +449,7 @@ def _latex_to_omml_cached(clean_expr: str):
                     omath = root.find(f".//{{{OMML_NS}}}oMath")
                     if omath is not None:
                         _normalize_omml_norm_bars(omath)
+                        _ensure_omml_cambria_math(omath)
                         return omath
         except Exception:
             pass
@@ -258,9 +467,9 @@ def _latex_to_omml_cached(clean_expr: str):
     return omath
 
 
-def _latex_to_omml_element(expr: str):
+def _latex_to_omml_element(expr: str, *, env: str | None = None, lines: list[str] | None = None):
     """将 LaTeX 公式优先通过 Pandoc 转为 Word 原生可编辑 <m:oMath> 节点（带 LRU 缓存并返回深拷贝）。"""
-    clean_expr = expr.strip().strip("$")
+    clean_expr = _normalize_latex_for_omml(expr, env=env, lines=lines)
     return copy.deepcopy(_latex_to_omml_cached(clean_expr))
 
 
@@ -864,22 +1073,41 @@ def _add_subfigures_block(
     _bind_east_asia_font(cr, body_en, body_cn)
 
 
-def _add_equation_block(doc, expr: str, number: str, *, body_en: str = "Times New Roman") -> None:
-    """使用固定净宽无边框两列表格实现「居中原生可编辑 OMML 公式 + 垂直居中右对齐编号」。"""
+def _add_equation_block(
+    doc,
+    expr: str,
+    number: str = "",
+    *,
+    body_en: str = "Times New Roman",
+    body_cn: str = "SimSun",
+    math_mode: str = "omml",
+    env: str | None = None,
+    lines: list[str] | None = None,
+    numbered: bool = True,
+    where: list[str] | str | None = None,
+) -> None:
+    """使用对称固定净宽无边框三列表格 [1272, 6528, 1272] 实现「绝对真居中公式 + 垂直居中右对齐编号」。"""
     from docx.enum.table import WD_TABLE_ALIGNMENT
     from docx.enum.text import WD_ALIGN_PARAGRAPH
     from docx.shared import Pt
     from lxml import etree
 
-    tbl = doc.add_table(rows=1, cols=2)
+    mode = str(math_mode or "omml").strip().lower()
+    if mode not in ("omml", "mathtype-tex"):
+        mode = "omml"
+
+    tbl = doc.add_table(rows=1, cols=3)
     tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
     tbl.autofit = False
-    _set_table_fixed_widths(tbl, [7800, 1272])
-    c_eq, c_num = tbl.cell(0, 0), tbl.cell(0, 1)
+    _set_table_fixed_widths(tbl, [1272, 6528, 1272])
+    c_left, c_eq, c_num = tbl.cell(0, 0), tbl.cell(0, 1), tbl.cell(0, 2)
+    _set_cell_borders(c_left)
     _set_cell_borders(c_eq)
     _set_cell_borders(c_num)
-    _set_cell_margins(c_eq, top=40, bottom=40, left=0, right=60)
-    _set_cell_margins(c_num, top=40, bottom=40, left=20, right=0)
+    _set_cell_margins(c_left, top=110, bottom=110, left=0, right=20)
+    _set_cell_margins(c_eq, top=110, bottom=110, left=40, right=40)
+    _set_cell_margins(c_num, top=110, bottom=110, left=20, right=0)
+    _set_cell_valign(c_left, "center")
     _set_cell_valign(c_eq, "center")
     _set_cell_valign(c_num, "center")
 
@@ -888,22 +1116,58 @@ def _add_equation_block(doc, expr: str, number: str, *, body_en: str = "Times Ne
     p1.paragraph_format.space_before = Pt(0)
     p1.paragraph_format.space_after = Pt(0)
     p1.paragraph_format.first_line_indent = Pt(0)
-    omath_el = _latex_to_omml_element(expr)
-    omath_para = etree.Element(f"{{{OMML_NS}}}oMathPara", nsmap={"m": OMML_NS, "w": W_NS})
-    omath_para_pr = etree.SubElement(omath_para, f"{{{OMML_NS}}}oMathParaPr")
-    m_jc = etree.SubElement(omath_para_pr, f"{{{OMML_NS}}}jc")
-    m_jc.set(f"{{{OMML_NS}}}val", "center")
-    omath_para.append(omath_el)
-    p1._p.append(omath_para)
+    p_left = c_left.paragraphs[0]
+    p_left.paragraph_format.space_before = Pt(0)
+    p_left.paragraph_format.space_after = Pt(0)
+    p_left.paragraph_format.first_line_indent = Pt(0)
+
+    norm_expr = _normalize_latex_for_omml(expr, env=env, lines=lines)
+    if mode == "mathtype-tex":
+        tex_run = p1.add_run(f"\\[ {norm_expr} \\]")
+        tex_run.font.size = Pt(10.0)
+        tex_run.font.name = "Cambria Math"
+        _bind_east_asia_font(tex_run, "Cambria Math", body_cn)
+    else:
+        omath_el = _latex_to_omml_element(expr, env=env, lines=lines)
+        omath_para = etree.Element(f"{{{OMML_NS}}}oMathPara", nsmap={"m": OMML_NS, "w": W_NS})
+        omath_para_pr = etree.SubElement(omath_para, f"{{{OMML_NS}}}oMathParaPr")
+        m_jc = etree.SubElement(omath_para_pr, f"{{{OMML_NS}}}jc")
+        m_jc.set(f"{{{OMML_NS}}}val", "center")
+        omath_para.append(omath_el)
+        p1._p.append(omath_para)
 
     p2 = c_num.paragraphs[0]
     p2.alignment = WD_ALIGN_PARAGRAPH.RIGHT
     p2.paragraph_format.space_before = Pt(0)
     p2.paragraph_format.space_after = Pt(0)
     p2.paragraph_format.first_line_indent = Pt(0)
-    r2 = p2.add_run(f"({number})" if not str(number).startswith("(") else str(number))
-    r2.font.size = Pt(10.5)
-    _bind_east_asia_font(r2, body_en, body_en)
+    if numbered and str(number).strip():
+        r2 = p2.add_run(f"({number})" if not str(number).startswith("(") else str(number))
+        r2.font.size = Pt(10.5)
+        _bind_east_asia_font(r2, body_en, body_en)
+
+    if where:
+        if isinstance(where, list):
+            items = [str(w).strip() for w in where if str(w).strip()]
+            has_cjk_where = any(re.search(r"[\u4e00-\u9fff]", it) for it in items)
+            where_text = ("；" if has_cjk_where else "; ").join(items)
+        else:
+            where_text = str(where).strip()
+            has_cjk_where = bool(re.search(r"[\u4e00-\u9fff]", where_text))
+        if where_text:
+            if not re.match(r"^(?:其中|where\b)", where_text, flags=re.IGNORECASE):
+                where_text = ("其中，" if has_cjk_where else "where ") + where_text
+            if has_cjk_where and not where_text.endswith(("。", "；", "：", ".", ";")):
+                where_text += "。"
+            pw = doc.add_paragraph()
+            pw.paragraph_format.first_line_indent = Pt(0)
+            pw.paragraph_format.space_before = Pt(2)
+            pw.paragraph_format.space_after = Pt(6)
+            pw.paragraph_format.line_spacing = 1.2
+            _append_rich_runs(pw, where_text, body_en=body_en, body_cn=body_cn)
+            for run in pw.runs:
+                if run.font.size is None:
+                    run.font.size = Pt(10.0)
 
 
 def detect_libreoffice() -> str | None:
@@ -1425,6 +1689,7 @@ def build_docx(
     base_dir: Path | None = None,
     template_docx: Path | None = None,
     visual_audit: bool = False,
+    math_mode: str | None = None,
 ) -> dict[str, Any]:
     """根据结构化论文/报告 JSON 生成符合中文/国际出版规范的 .docx 文档并执行结构与可选视觉审计。"""
     from docx import Document
@@ -1433,6 +1698,9 @@ def build_docx(
     from docx.shared import Cm, Inches, Pt, RGBColor
 
     pal_name = palette_name or spec.get("palette") or "academic-paper"
+    effective_math_mode = str(math_mode or spec.get("math_mode") or "omml").strip().lower()
+    if effective_math_mode not in ("omml", "mathtype-tex"):
+        effective_math_mode = "omml"
     theme = resolve_theme(palette_name=pal_name)
     assert theme is not None
 
@@ -2276,14 +2544,46 @@ def build_docx(
 
         def _emit_equation(eq: Any) -> None:
             nonlocal eq_count, total_eq_count
-            eq_count += 1
+            if isinstance(eq, dict):
+                expr = str(eq.get("expr") or eq.get("tex") or eq.get("latex") or "")
+                eq_env = eq.get("env")
+                eq_lines = eq.get("lines") if isinstance(eq.get("lines"), list) else None
+                numbered = bool(eq.get("numbered", True))
+                eq_where = eq.get("where") if eq.get("where") is not None else eq.get("legend")
+                eq_mode = str(eq.get("math_mode") or effective_math_mode).strip().lower()
+            else:
+                expr = str(eq)
+                eq_env = None
+                eq_lines = None
+                numbered = True
+                eq_where = None
+                eq_mode = effective_math_mode
+            if numbered:
+                eq_count += 1
+                total_eq_count += 1
+                num = f"{chapter_idx}{num_sep}{eq_count}" if chapter_numbering else (eq.get("number", str(eq_count)) if isinstance(eq, dict) else str(eq_count))
+            else:
+                num = ""
+            _add_equation_block(
+                doc,
+                expr,
+                num,
+                body_en=body_en,
+                body_cn=body_cn,
+                math_mode=eq_mode,
+                env=eq_env,
+                lines=eq_lines,
+                numbered=numbered,
+                where=eq_where,
+            )
+            return
             total_eq_count += 1
-            expr = eq["expr"] if isinstance(eq, dict) else str(eq)
+
             if chapter_numbering:
                 num = f"{chapter_idx}{num_sep}{eq_count}"
             else:
                 num = eq.get("number", str(eq_count)) if isinstance(eq, dict) else str(eq_count)
-            _add_equation_block(doc, expr, num, body_en=body_en)
+
 
         def _emit_table(tbl: Any) -> None:
             nonlocal tbl_count, total_tbl_count
@@ -2763,6 +3063,12 @@ def main(argv: list[str] | None = None) -> int:
     p_build.add_argument("--palette", choices=sorted(ALL_PALETTES.keys()))
     p_build.add_argument("--template-docx", type=Path, help="可选：套用已有高校/期刊 .docx 模板")
     p_build.add_argument("--visual-audit", action="store_true", help="经 LibreOffice 转 PDF 逐页转图并跑灰度审计")
+    p_build.add_argument(
+        "--math-mode",
+        choices=("omml", "mathtype-tex"),
+        default=None,
+        help="公式输出模式：omml（默认，Word 原生可编辑）或 mathtype-tex（\\[...\\] 供 MathType Alt+\\ 转换）",
+    )
 
     p_ins = sub.add_parser("inspect", help="审计已有 .docx 的结构、中文字体、OMML 公式与占位符残留")
     p_ins.add_argument("target", type=Path, help="要审计的 .docx 路径")
@@ -2798,6 +3104,7 @@ def main(argv: list[str] | None = None) -> int:
             base_dir=args.spec.parent,
             template_docx=args.template_docx,
             visual_audit=args.visual_audit,
+            math_mode=args.math_mode,
         )
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return 0 if res["ok"] else 1

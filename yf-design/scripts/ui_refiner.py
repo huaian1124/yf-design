@@ -646,7 +646,7 @@ def _strip_decorative_emojis(html_text: str, stats: dict[str, int]) -> str:
 
     cleaned = _HEADING_BTN_EMOJI_RE.sub(_clean_tag, html_text)
     remaining = ui_audit.EMOJI_SPAM_RE.findall(cleaned)
-    if len(remaining) >= 4:
+    if len(remaining) >= 4 or (stats["emojis_stripped"] > 0 and len(remaining) >= 1):
         stats["emojis_stripped"] += len(remaining)
         cleaned = ui_audit.EMOJI_SPAM_RE.sub("", cleaned)
     return cleaned

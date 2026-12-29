@@ -1923,6 +1923,10 @@ def _draw_ridgeline(
         tip = escape(f"{item['name']}：均值 {mean_txt}")
 
         parts.append(
+            f'<path class="ridge-occlude" d="{area_d}" fill="{tokens["bg"]}" stroke="none" />'
+        )
+
+        parts.append(
             f'<path class="ed-mark ridge-path" data-series="{escape(item["name"])}" d="{area_d}" fill="{col}" fill-opacity="{fill_op}" '
             f'data-tip="{tip}" tabindex="0" />'
         )

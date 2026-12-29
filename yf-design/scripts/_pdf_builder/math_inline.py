@@ -7,6 +7,9 @@ import json
 import mimetypes
 import os
 import re
+from functools import lru_cache
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -375,10 +378,153 @@ def _render_math_tokens(s: str) -> str:
     return "".join(out)
 
 
-def _latex_to_math_html(expr: str) -> str:
-    """离线无 CDN 将 LaTeX 数学表达式转为语义化 HTML（支持分式、根号、上下标、希腊字母与常用符号）。"""
-    escaped = html.escape(expr.strip().strip("$"))
-    return _render_math_tokens(escaped)
+_MATHML_BLOCK_RE = re.compile(r"<math\b[^>]*>.*?</math>", re.DOTALL | re.IGNORECASE)
+_MATHML_OPEN_TAG_RE = re.compile(r"<math\b([^>]*)>", re.IGNORECASE)
+_MATHML_ANNOTATION_RE = re.compile(r"<annotation\b[^>]*>.*?</annotation>", re.DOTALL | re.IGNORECASE)
+_MATHML_SEMANTICS_RE = re.compile(r"<semantics\b[^>]*>(.*?)</semantics>", re.DOTALL | re.IGNORECASE)
+
+
+def _find_pandoc_exe() -> str | None:
+    """查找本机 Pandoc 可执行文件（优先 PATH，再查 Windows/macOS/Linux 常见安装目录）。"""
+    found = shutil.which("pandoc")
+    if found:
+        return found
+    candidates: list[Path] = []
+    local_app_data = os.environ.get("LOCALAPPDATA")
+    if local_app_data:
+        candidates.append(Path(local_app_data) / "Pandoc" / "pandoc.EXE")
+        candidates.append(Path(local_app_data) / "Pandoc" / "pandoc.exe")
+    prog_files = os.environ.get("ProgramFiles")
+    if prog_files:
+        candidates.append(Path(prog_files) / "Pandoc" / "pandoc.exe")
+    candidates.extend([
+        Path.home() / "AppData" / "Local" / "Pandoc" / "pandoc.exe",
+        Path("/opt/homebrew/bin/pandoc"),
+        Path("/usr/local/bin/pandoc"),
+        Path("/usr/bin/pandoc"),
+    ])
+    for cand in candidates:
+        try:
+            if cand.is_file():
+                return str(cand)
+        except OSError:
+            continue
+    return None
+
+
+@lru_cache(maxsize=512)
+def _latex_to_mathml_cached(clean_expr: str, display: bool) -> str | None:
+    """内部 LRU 缓存：经 Pandoc 将 LaTeX 公式转为原生离线 MathML Core `<math>` 片段。"""
+    if not clean_expr:
+        return None
+    pandoc_exe = _find_pandoc_exe()
+    if not pandoc_exe:
+        return None
+    md_input = f"$${clean_expr}$$\n" if display else f"${clean_expr.replace(chr(10), ' ')}$\n"
+    try:
+        proc = subprocess.run(
+            [pandoc_exe, "-f", "markdown", "-t", "html", "--mathml"],
+            input=md_input,
+            text=True,
+            encoding="utf-8",
+            capture_output=True,
+            timeout=15,
+            check=False,
+        )
+    except Exception:
+        return None
+    if proc.returncode != 0 or not proc.stdout:
+        return None
+    m = _MATHML_BLOCK_RE.search(proc.stdout)
+    if not m:
+        return None
+    frag = m.group(0).strip()
+    if re.search(r"<\s*(?:script|link)\b", frag, re.IGNORECASE):
+        return None
+    # 剥离 Pandoc 附带的原始 TeX <annotation> 注释并解包 <semantics>，避免源码文本污染与 DOM 冗余
+    frag = _MATHML_ANNOTATION_RE.sub("", frag)
+    frag = _MATHML_SEMANTICS_RE.sub(r"\1", frag)
+    if display and "<mtable" in frag and "displaystyle=" not in frag:
+        frag = frag.replace("<mtable", '<mtable displaystyle="true"', 1)
+    if "xmlns=" not in frag[:120].lower():
+        frag = _MATHML_OPEN_TAG_RE.sub(
+            lambda mo: f'<math xmlns="http://www.w3.org/1998/Math/MathML"{mo.group(1)}>',
+            frag,
+            count=1,
+        )
+    return frag
+
+
+def _latex_to_math_html(expr: str, *, display: bool = False) -> str:
+    """离线无 CDN 将 LaTeX 数学表达式转为原生 MathML Core（优先）或纯 Python 语义化 HTML 降级。"""
+    clean_expr = expr.strip().strip("$").strip()
+    if not clean_expr:
+        return ""
+    if _find_pandoc_exe():
+        mathml = _latex_to_mathml_cached(clean_expr, display)
+        if mathml:
+            return mathml
+    return _render_math_tokens(html.escape(clean_expr))
+
+
+def _prepare_equation_tex(eq: Any) -> tuple[str, bool, list[str]]:
+    """解析公式对象（str 或 dict），返回 (tex_expr, numbered, where_items)。"""
+    if not isinstance(eq, dict):
+        return str(eq).strip().strip("$").strip(), True, []
+
+    raw_expr = eq.get("expr")
+    if raw_expr is None:
+        raw_expr = eq.get("tex")
+    if raw_expr is None:
+        raw_expr = eq.get("latex")
+    tex_expr = str(raw_expr or "").strip().strip("$").strip()
+
+    raw_env = str(eq.get("env") or "").strip().lower()
+    env_map = {
+        "align": "aligned",
+        "align*": "aligned",
+        "aligned": "aligned",
+        "gather": "gathered",
+        "gather*": "gathered",
+        "gathered": "gathered",
+        "cases": "cases",
+        "split": "aligned",
+    }
+    norm_env = env_map.get(raw_env, raw_env) if raw_env else ""
+
+    raw_lines = eq.get("lines")
+    if isinstance(raw_lines, (list, tuple)) and raw_lines:
+        clean_lines = [str(ln).strip().strip("$").strip() for ln in raw_lines if str(ln).strip()]
+        if clean_lines:
+            joined = r" \\ ".join(clean_lines)
+            wrap_env = norm_env or "aligned"
+            tex_expr = f"\\begin{{{wrap_env}}} {joined} \\end{{{wrap_env}}}"
+    elif tex_expr and norm_env and not re.match(r"^\s*\\begin\{", tex_expr):
+        tex_expr = f"\\begin{{{norm_env}}} {tex_expr} \\end{{{norm_env}}}"
+    elif tex_expr:
+        # Pandoc tex_math_dollars 中 $$...$$ 内使用 aligned/gathered 更稳定
+        tex_expr = re.sub(r"\\begin\{align\*?\}", r"\\begin{aligned}", tex_expr)
+        tex_expr = re.sub(r"\\end\{align\*?\}", r"\\end{aligned}", tex_expr)
+        tex_expr = re.sub(r"\\begin\{gather\*?\}", r"\\begin{gathered}", tex_expr)
+        tex_expr = re.sub(r"\\end\{gather\*?\}", r"\\end{gathered}", tex_expr)
+
+    numbered = bool(eq.get("numbered", True))
+
+    raw_where = eq.get("where")
+    if raw_where is None:
+        raw_where = eq.get("legend")
+    where_items: list[str] = []
+    if isinstance(raw_where, str):
+        s = raw_where.strip()
+        if s:
+            where_items.append(s)
+    elif isinstance(raw_where, (list, tuple)):
+        for item in raw_where:
+            s = str(item or "").strip()
+            if s:
+                where_items.append(s)
+
+    return tex_expr, numbered, where_items
 
 
 _INLINE_HTML_RE = re.compile(

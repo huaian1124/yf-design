@@ -1590,6 +1590,16 @@ def generate_latex_project(
         )
     if subcap_pkg and tpl != "academic-beamer":
         preamble += subcap_pkg
+    if tpl not in ("academic-beamer", "academic-cv"):
+        # 统一增加显示公式上下呼吸留白，提升学术阅读舒适度
+        preamble += (
+            "\\AtBeginDocument{%\n"
+            "  \\setlength{\\abovedisplayskip}{9pt plus 2pt minus 2pt}%\n"
+            "  \\setlength{\\belowdisplayskip}{9pt plus 2pt minus 2pt}%\n"
+            "  \\setlength{\\abovedisplayshortskip}{5pt plus 2pt}%\n"
+            "  \\setlength{\\belowdisplayshortskip}{7pt plus 2pt minus 2pt}%\n"
+            "}\n"
+        )
     if listings_block:
         preamble += listings_block
         if tpl.startswith("cn-") or has_cjk:
@@ -1707,10 +1717,82 @@ def generate_latex_project(
         )
 
     def _emit_equation(eq: Any) -> None:
-        expr = (eq.get("expr") or eq.get("tex") or eq.get("latex") or "") if isinstance(eq, dict) else str(eq)
-        lbl = eq.get("label") if isinstance(eq, dict) else None
-        lbl_tex = f"\n  \\label{{{lbl}}}" if lbl else ""
-        sections_tex.append(f"\\begin{{equation}}\n  {expr}{lbl_tex}\n\\end{{equation}}\n")
+        if isinstance(eq, dict):
+            raw_env = str(eq.get("env") or "equation").strip().lower()
+            numbered = bool(eq.get("numbered", True))
+            lbl = str(eq.get("label") or "").strip()
+            lines_raw = eq.get("lines")
+            if isinstance(lines_raw, list) and lines_raw:
+                expr = " \\\\\n  ".join(str(ln).strip() for ln in lines_raw if str(ln).strip())
+            else:
+                expr = str(eq.get("expr") or eq.get("tex") or eq.get("latex") or "").strip()
+            where_raw = eq.get("where") if eq.get("where") is not None else eq.get("legend")
+        else:
+            raw_env = "equation"
+            numbered = True
+            lbl = ""
+            expr = str(eq).strip()
+            where_raw = None
+
+        env_map = {
+            "equation": "equation",
+            "align": "align",
+            "aligned": "aligned",
+            "gather": "gather",
+            "cases": "cases",
+        }
+        env_key = env_map.get(raw_env, "equation")
+        lbl_tex = f"\n  \\label{{{lbl}}}" if (lbl and numbered) else ""
+        is_twocol_eq = tpl in ("ieee", "acm", "acl", "cvpr") or (
+            tpl == "elsevier" and int(spec.get("columns", 1)) == 2
+        )
+
+        if env_key in ("align", "gather"):
+            outer_env = env_key if numbered else f"{env_key}*"
+            sections_tex.append(
+                f"\\begin{{{outer_env}}}\n  {expr}{lbl_tex}\n\\end{{{outer_env}}}\n"
+            )
+        elif env_key == "cases":
+            outer_env = "equation" if numbered else "equation*"
+            inner_expr = expr if "\\begin{cases}" in expr else f"\\begin{{cases}}\n  {expr}\n\\end{{cases}}"
+            sections_tex.append(
+                f"\\begin{{{outer_env}}}\n  {inner_expr}{lbl_tex}\n\\end{{{outer_env}}}\n"
+            )
+        elif env_key == "aligned":
+            outer_env = "equation" if numbered else "equation*"
+            inner_expr = expr if "\\begin{aligned}" in expr else f"\\begin{{aligned}}\n  {expr}\n\\end{{aligned}}"
+            sections_tex.append(
+                f"\\begin{{{outer_env}}}\n  {inner_expr}{lbl_tex}\n\\end{{{outer_env}}}\n"
+            )
+        else:
+            outer_env = "equation" if numbered else "equation*"
+            if is_twocol_eq and expr and "\\begin{" not in expr:
+                # 双栏模板单行公式自适应宽度守卫，避免公式溢出栏界或与右侧编号撞车
+                body_tex = (
+                    f"\\sbox0{{$\\displaystyle {expr}$}}"
+                    "\\ifdim\\wd0>0.82\\linewidth\\resizebox{0.82\\linewidth}{!}{\\usebox0}\\else\\usebox0\\fi"
+                )
+            else:
+                body_tex = expr
+            sections_tex.append(
+                f"\\begin{{{outer_env}}}\n  {body_tex}{lbl_tex}\n\\end{{{outer_env}}}\n"
+            )
+
+        # 面向人眼阅读的变量释义块（兼容 where 与 legend 别名）
+        if where_raw:
+            is_cn_tpl = tpl.startswith("cn-") or tpl == "nsfc-proposal" or has_cjk
+            if isinstance(where_raw, list):
+                items_clean = [str(w).strip() for w in where_raw if str(w).strip()]
+                sep = "；" if is_cn_tpl else "; "
+                where_rendered = sep.join(_inline(w) for w in items_clean)
+            else:
+                where_text = str(where_raw).strip()
+                where_rendered = _inline(where_text) if where_text else ""
+            if where_rendered:
+                prefix = "其中，" if is_cn_tpl else "where "
+                sections_tex.append(
+                    f"\\par\\vspace{{0.35\\baselineskip}}\\noindent {prefix}{where_rendered}\n"
+                )
 
     def _emit_table(tbl: Any) -> None:
         nonlocal tbl_idx

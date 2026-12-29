@@ -1,4 +1,4 @@
-# LaTeX 论文（25 模板含国内 10 校 C9+武大、国际 3 顶刊 + 3 顶会 ACL/CVPR/ICLR、国自然、简历、回复信与答辩 Beamer）编译规范（v5.36.0）
+# LaTeX 论文（25 模板含国内 10 校 C9+武大、国际 3 顶刊 + 3 顶会 ACL/CVPR/ICLR、国自然、简历、回复信与答辩 Beamer）编译规范（v5.37.0）
 
 ## 25 套内置零 Tailwind OKLCH 模板（100% 离线兼容 Tectonic）
 
@@ -39,6 +39,12 @@
 2. **静态 Linter（`lint`）**：自动跳过 `\begin{lstlisting}...\end{lstlisting}` 正文防止代码 `{}`/`%` 误报，拦截花括号失衡、`\begin`/`\end` 错配、`.bib` 未定义 `\cite`、缺失 `\includegraphics`、占位符残留，并预警表格竖线 `|` 与未定义 `\ref`/`\eqref`（第 7 项非阻塞 `undefined-ref` 预警）。
 3. **文内引用 ↔ 参考文献双向核对与多格式互转去重（`gbt7714.py cross-check / convert / dedupe`）**：`cross-check` 自动剥离代码块与注释后提取引文键并检出缺失/未被引/重复键；**`convert`** 纯标准库实现 BibTeX ↔ RIS ↔ CSL-JSON 六向无损互转；**`dedupe`** 跨异构文件按 DOI/arXiv 与归一化标题+首作者+年份两级智能去重并自动补全最全字段。
 4. **日志诊断 + 视觉审计（`--visual-audit`）**：调用 Tectonic `--keep-logs` / XeLaTeX 真编译后解析 `.log`（`Overfull \hbox`、未定义引用与致命错误）；开启 `--visual-audit` 时自动执行 `inspect_pdf` + 逐页栅格化 + 灰度对照图（白底页沿用 `(dark_pct + mid_pct) > 0.05` 墨色判定）；无 TeX 编译器时 `--fallback-pdf --spec paper.json` 透传视觉审计。
+
+## 数学公式美学与人类易读排印（v5.37.0）
+
+- **多环境与多行对齐**：`equations[]` 除字符串与 `{"expr", "label"}` 外，支持 `env`（`equation` / `align` / `aligned` / `gather` / `cases`）、`lines: list[str]`（自动用 `\\` 拼接，保留显式 `&` 对齐符）及 `numbered: bool`（设为 `false` 时自动切换星号环境 `equation*`/`align*`/`gather*`）。
+- **变量释义块（`where` / `legend`）**：支持 `list[str]` 或 `str`，在公式后以 `\par\vspace{0.35\baselineskip}\noindent` 输出「其中，」（中文模板）或 `where `（英文模板）前缀，内部经 `_inline()` 渲染行内 `$...$` 符号；`_spec_schema.py` 自动将别名 `legend` 归一为 `where`。
+- **双栏防越界与呼吸留白**：双栏模板（`ieee`/`acm`/`acl`/`cvpr` 或双栏 `elsevier`）的单行 `equation`/`equation*`（不含 `\begin{`）自动包裹 `\sbox0{$\displaystyle ...$}\ifdim\wd0>0.82\linewidth\resizebox{0.82\linewidth}{!}{\usebox0}\else\usebox0\fi`，防止公式溢出栏界或与右侧编号 `(1)` 撞车；`align`/`gather` 等多行环境不套 `\sbox0` 以免破坏对齐。所有论文模板（不含 `academic-beamer`/`academic-cv`）统一在导言区通过 `\AtBeginDocument` 设置 `abovedisplayskip`/`belowdisplayskip` 为 `9pt plus 2pt minus 2pt`，赋予公式清晰呼吸留白。
 
 ## 常用命令
 

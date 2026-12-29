@@ -39,6 +39,7 @@ from _pdf_builder.math_inline import (
     _read_braced_group,
     _render_math_tokens,
     _latex_to_math_html,
+    _prepare_equation_tex,
     _INLINE_HTML_RE,
     _CALLOUT_CN_NAMES,
     _XREF_PREFIX_CN,
@@ -165,11 +166,15 @@ def render_paper_html(
                     co_num_s = f"{_pre_ch}{number_sep}{_pre_callout[ckind]}" if chapter_numbering else str(_pre_callout[ckind])
                     xref_map[lbl] = (f"{cn_lbl} {co_num_s}", _safe_xref_id(lbl))
         for eq in sec_obj.get("equations", []):
-            _pre_eq += 1
+            is_num = bool(eq.get("numbered", True)) if isinstance(eq, dict) else True
+            if is_num:
+                _pre_eq += 1
             if isinstance(eq, dict) and eq.get("label"):
                 lbl = str(eq["label"]).strip()
                 raw_num = str(eq.get("number")).strip().strip("()") if eq.get("number") is not None else ""
-                if chapter_numbering and (not raw_num or re.fullmatch(r"\d+", raw_num)):
+                if not is_num:
+                    eq_disp = "式"
+                elif chapter_numbering and (not raw_num or re.fullmatch(r"\d+", raw_num)):
                     eq_disp = f"式 {format_numbered_label('equation', _pre_ch, _pre_eq, chapter_numbering=True, sep=number_sep)}"
                 elif raw_num:
                     eq_disp = f"式 ({raw_num})"
@@ -348,21 +353,32 @@ def render_paper_html(
 
         def _emit_equation(eq: Any) -> None:
             nonlocal eq_idx
-            eq_idx += 1
-            expr = eq["expr"] if isinstance(eq, dict) else str(eq)
-            raw_num = str(eq.get("number")).strip().strip("()") if (isinstance(eq, dict) and eq.get("number") is not None) else ""
-            if chapter_numbering and (not raw_num or re.fullmatch(r"\d+", raw_num)):
-                num_str = format_numbered_label("equation", chapter_idx, eq_idx, chapter_numbering=True, sep=number_sep)
-            elif raw_num:
-                num_str = f"({raw_num})"
-            else:
-                num_str = format_numbered_label("equation", chapter_idx, eq_idx, chapter_numbering=chapter_numbering, sep=number_sep)
+            tex_expr, numbered, where_items = _prepare_equation_tex(eq)
+            num_str = ""
+            if numbered:
+                eq_idx += 1
+                raw_num = str(eq.get("number")).strip().strip("()") if (isinstance(eq, dict) and eq.get("number") is not None) else ""
+                if chapter_numbering and (not raw_num or re.fullmatch(r"\d+", raw_num)):
+                    num_str = format_numbered_label("equation", chapter_idx, eq_idx, chapter_numbering=True, sep=number_sep)
+                elif raw_num:
+                    num_str = f"({raw_num})"
+                else:
+                    num_str = format_numbered_label("equation", chapter_idx, eq_idx, chapter_numbering=chapter_numbering, sep=number_sep)
             eq_lbl = eq.get("label") if isinstance(eq, dict) else None
             eq_id_attr = f' id="xref-{_safe_xref_id(str(eq_lbl))}"' if eq_lbl else ""
+            math_html = _latex_to_math_html(tex_expr, display=True)
+            num_html = html.escape(num_str) if numbered else ""
             body_parts.append(
-                f'<div class="eq-row"{eq_id_attr}><span class="eq-expr">{_latex_to_math_html(expr)}</span>'
-                f'<span class="eq-num">{html.escape(num_str)}</span></div>'
+                f'<div class="eq-row"{eq_id_attr}>'
+                f'<span class="eq-spacer" aria-hidden="true"></span>'
+                f'<div class="eq-expr">{math_html}</div>'
+                f'<span class="eq-num">{num_html}</span></div>'
             )
+            if where_items:
+                rendered_items = [_inline(item) for item in where_items]
+                first_raw = where_items[0].lstrip()
+                prefix = "" if re.match(r"^(?:其中|式中|注|where\b)", first_raw, re.IGNORECASE) else "其中，"
+                body_parts.append(f'<p class="eq-where">{prefix}{"；".join(rendered_items)}</p>')
 
         def _emit_table(tbl: Any) -> None:
             nonlocal tbl_idx
@@ -922,15 +938,51 @@ li {{ margin-bottom: 3pt; }}
   color: var(--muted);
   text-align: left;
 }}
-.eq-row {{
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin: 8pt 0;
-  break-inside: avoid;
+math {{
+  font-family: "Cambria Math", "STIX Two Math", "Latin Modern Math", "Times New Roman", serif;
+  font-size: 1.06em;
+  line-height: 1.4;
 }}
-.eq-expr {{ flex: 1; text-align: center; font-style: italic; font-family: 'Cambria Math', 'Times New Roman', serif; }}
-.eq-num {{ font-variant-numeric: tabular-nums; font-size: 9.5pt; color: var(--muted); min-width: 3em; text-align: right; }}
+math mtd {{
+  padding: 3px 5px;
+}}
+.eq-row {{
+  display: grid;
+  grid-template-columns: 3.4em minmax(0, 1fr) 3.4em;
+  align-items: center;
+  gap: 6pt;
+  margin: 14px 0;
+  break-inside: avoid;
+  page-break-inside: avoid;
+}}
+.eq-expr {{
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
+  text-align: center;
+  font-style: italic;
+  font-family: "Cambria Math", "STIX Two Math", "Latin Modern Math", "Times New Roman", serif;
+}}
+.eq-expr math {{
+  font-style: normal;
+  max-width: 100%;
+}}
+.eq-num {{
+  font-variant-numeric: tabular-nums;
+  font-size: 9.5pt;
+  color: var(--muted);
+  text-align: right;
+  white-space: nowrap;
+}}
+.eq-where {{
+  margin: -4px 0 12px;
+  padding-left: 1.6em;
+  text-indent: 0;
+  font-size: 0.92em;
+  color: var(--muted);
+  line-height: 1.55;
+  text-align: left;
+}}
 .math-inline {{ font-style: italic; font-family: 'Cambria Math', 'Times New Roman', serif; padding-right: 0.08em; }}
 .math-inline sub, .math-inline sup {{ line-height: 0; font-size: 0.72em; }}
 .math-rm {{ font-style: normal; }}
