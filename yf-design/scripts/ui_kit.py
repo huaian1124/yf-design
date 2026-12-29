@@ -9626,6 +9626,1096 @@ if (typeof customElements !== 'undefined') {{
     return manifest
 
 
+PLAYGROUND_COMPONENTS: tuple[dict[str, str], ...] = (
+    {"id": "button", "name": "按钮 Button", "desc": "主次操作、危险操作与加载态触发器", "default_label": "提交设计评审"},
+    {"id": "badge", "name": "状态徽章 Badge", "desc": "语义状态标签与版本标记", "default_label": "WCAG AA 已通过"},
+    {"id": "card", "name": "信息卡片 Card", "desc": "结构化内容容器与操作入口", "default_label": "OKLCH 语义令牌卡"},
+    {"id": "input", "name": "表单输入框 Input", "desc": "带显式标签与实时提示的文本输入控件", "default_label": "设计系统项目名称"},
+    {"id": "alert", "name": "反馈提示条 Alert", "desc": "可访问状态通告与告警横幅", "default_label": "双模式令牌校验完成"},
+    {"id": "tabs", "name": "选项卡面板 Tabs", "desc": "WAI-ARIA 键盘可导航多视图切换器", "default_label": "设计规范总览"},
+)
+
+
+def _render_playground_html(bundle: dict[str, Any], brand_name: str) -> str:
+    """生成零 CDN、双击即用的 Storybook-lite 离线交互式组件演练场 HTML。"""
+    esc_brand = html.escape(brand_name)
+    esc_source = html.escape(bundle["source"])
+    lv = dict(bundle["light_vars"])
+    dv = dict(bundle["dark_vars"])
+    fonts = bundle["fonts"]
+
+    # 为 danger 变体计算双模式高对比按钮底色与前景色（避开 Tailwind 默认色）
+    lv["--danger-bg"] = palette.nudge_away_from_tailwind(
+        palette.ensure_contrast("#A62B2B", lv["--surface"], dark_bg=False, min_ratio=4.6)
+    )
+    lv["--danger-fg"] = palette.nudge_away_from_tailwind(
+        palette.ensure_contrast("#FAF8F5", lv["--danger-bg"], dark_bg=True, min_ratio=5.2)
+    )
+    dv["--danger-bg"] = palette.nudge_away_from_tailwind(
+        palette.ensure_contrast("#D95B5B", dv["--surface"], dark_bg=True, min_ratio=4.6)
+    )
+    dv["--danger-fg"] = palette.nudge_away_from_tailwind(
+        palette.ensure_contrast("#161311", dv["--danger-bg"], dark_bg=False, min_ratio=5.2)
+    )
+
+    # 强制高对比（High-Contrast）主题令牌
+    hc_vars = {
+        "--bg": "#FFFFFF",
+        "--surface": "#FFFFFF",
+        "--surface-alt": "#F2F2F2",
+        "--fg": "#0D0D0D",
+        "--fg-sec": "#141414",
+        "--fg-muted": "#262626",
+        "--accent": "#0B3D91",
+        "--accent-btn-bg": "#0B3D91",
+        "--accent-btn-fg": "#FFFFFF",
+        "--accent-soft": "#E8EFFA",
+        "--accent-border": "#0B3D91",
+        "--accent-soft-fg": "#0B3D91",
+        "--border": "#1F1F1F",
+        "--border-strong": "#000000",
+        "--focus-ring": "#0B3D91",
+        "--pass-bg": "#E6F4EA",
+        "--pass-fg": "#0D5224",
+        "--warn-bg": "#FEF3C7",
+        "--warn-fg": "#6B3800",
+        "--fail-bg": "#FCE8E6",
+        "--fail-fg": "#8C1414",
+        "--info-bg": "#E8EFFA",
+        "--info-fg": "#0B3D91",
+        "--danger-bg": "#8C1414",
+        "--danger-fg": "#FFFFFF",
+    }
+
+    tree_buttons_html = "".join(
+        f'<button type="button" class="pg-tree-btn" data-component="{c["id"]}" '
+        f'aria-current="{"true" if idx == 0 else "false"}">'
+        f'<span class="pg-tree-name">{html.escape(c["name"])}</span>'
+        f'<span class="pg-tree-desc">{html.escape(c["desc"])}</span>'
+        "</button>"
+        for idx, c in enumerate(PLAYGROUND_COMPONENTS)
+    )
+
+    comp_meta_json = json.dumps(PLAYGROUND_COMPONENTS, ensure_ascii=False)
+    theme_tokens_json = json.dumps({"light": lv, "dark": dv, "high-contrast": hc_vars}, ensure_ascii=False)
+
+    css_text = f"""
+:root {{
+  color-scheme: light dark;
+{_css_lines(lv)}
+  --font-display: {fonts['display']};
+  --font-body: {fonts['sans']};
+  --font-mono: {MONO_FONT_STACK};
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+}}
+@media (prefers-color-scheme: dark) {{
+  :root:not([data-theme="light"]):not([data-theme="high-contrast"]) {{
+    color-scheme: dark;
+{_css_lines(dv, "    ")}
+  }}
+}}
+:root[data-theme="dark"] {{
+  color-scheme: dark;
+{_css_lines(dv)}
+}}
+:root[data-theme="light"] {{
+  color-scheme: light;
+{_css_lines(lv)}
+}}
+:root[data-theme="high-contrast"] {{
+  color-scheme: light;
+{_css_lines(hc_vars)}
+}}
+*, *::before, *::after {{ box-sizing: border-box; }}
+html {{ font-size: 16px; }}
+body {{
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--font-body);
+  line-height: 1.55;
+  overflow-x: clip;
+}}
+:focus-visible {{
+  outline: 3px solid var(--focus-ring);
+  outline-offset: 2px;
+}}
+.pg-header {{
+  background: var(--surface);
+  border-bottom: 1.5px solid var(--border);
+}}
+.pg-header-inner {{
+  max-width: 1360px;
+  margin: 0 auto;
+  padding: 14px 18px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}}
+.pg-brand {{
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}}
+.pg-brand h1 {{
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: clamp(1.125rem, 2vw, 1.375rem);
+  line-height: 1.25;
+}}
+.pg-pill {{
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-soft-fg);
+  border: 1px solid var(--accent-border);
+  font-size: 0.8125rem;
+  font-weight: 600;
+}}
+.pg-toolbar {{
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}}
+.pg-btn-group {{
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}}
+.pg-tool-btn {{
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  min-width: 44px;
+  padding: 8px 12px;
+  border-radius: var(--radius-md);
+  border: 1.5px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--fg);
+  font-family: var(--font-body);
+  font-size: 0.875rem;
+  font-weight: 600;
+  cursor: pointer;
+}}
+.pg-tool-btn:hover {{ background: var(--surface-alt); }}
+.pg-tool-btn[aria-pressed="true"] {{
+  background: var(--accent-btn-bg);
+  color: var(--accent-btn-fg);
+  border-color: var(--accent-btn-bg);
+}}
+.pg-main {{
+  max-width: 1360px;
+  margin: 0 auto;
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}}
+.pg-workbench {{
+  display: grid;
+  grid-template-columns: minmax(210px, 240px) minmax(0, 1fr) minmax(240px, 280px);
+  gap: 16px;
+  align-items: start;
+}}
+.pg-panel {{
+  background: var(--surface);
+  border: 1.5px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 16px;
+  min-width: 0;
+}}
+.pg-panel h2 {{
+  margin: 0 0 12px;
+  font-family: var(--font-display);
+  font-size: 1.0625rem;
+  line-height: 1.3;
+}}
+.pg-panel h3 {{
+  margin: 0 0 10px;
+  font-family: var(--font-display);
+  font-size: 0.9375rem;
+  line-height: 1.35;
+}}
+.pg-tree-list {{
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}}
+.pg-tree-btn {{
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  border: 1.5px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--fg);
+  text-align: left;
+  cursor: pointer;
+  font-family: var(--font-body);
+}}
+.pg-tree-btn:hover {{ background: var(--surface-alt); }}
+.pg-tree-btn[aria-current="true"] {{
+  background: var(--accent-soft);
+  color: var(--accent-soft-fg);
+  border-color: var(--accent-border);
+}}
+.pg-tree-name {{ font-weight: 700; font-size: 0.9375rem; }}
+.pg-tree-desc {{ font-size: 0.8125rem; color: var(--fg-sec); }}
+.pg-tree-btn[aria-current="true"] .pg-tree-desc {{ color: var(--accent-soft-fg); }}
+.pg-stage-meta {{
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 12px;
+  font-size: 0.875rem;
+  color: var(--fg-sec);
+}}
+.pg-stage-canvas {{
+  width: 100%;
+  min-height: 260px;
+  padding: 20px 14px;
+  border-radius: var(--radius-md);
+  border: 1.5px solid var(--border);
+  background-color: var(--bg);
+  background-image: radial-gradient(var(--border) 1px, transparent 1px);
+  background-size: 16px 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  overflow-x: auto;
+}}
+.pg-stage-frame {{
+  width: 100%;
+  max-width: min(100%, 1280px);
+  padding: 20px 16px;
+  border-radius: var(--radius-md);
+  border: 1.5px dashed var(--border-strong);
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  min-width: 0;
+}}
+.pg-stage-feedback {{
+  font-size: 0.875rem;
+  color: var(--fg-sec);
+  min-height: 22px;
+}}
+.pg-controls-stack {{
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}}
+.pg-field label {{
+  display: block;
+  font-size: 0.875rem;
+  font-weight: 600;
+  margin-bottom: 5px;
+  color: var(--fg);
+}}
+.pg-select, .pg-text-input {{
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 12px;
+  border-radius: var(--radius-md);
+  border: 1.5px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--fg);
+  font-family: var(--font-body);
+  font-size: 0.9375rem;
+}}
+.pg-check-row {{
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 4px 2px;
+}}
+.pg-check-row input[type="checkbox"] {{
+  width: 24px;
+  height: 24px;
+  min-width: 24px;
+  min-height: 24px;
+  accent-color: var(--accent-btn-bg);
+}}
+.pg-check-row label {{
+  margin: 0;
+  font-size: 0.9375rem;
+  font-weight: 500;
+  cursor: pointer;
+}}
+.pg-inspector {{
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 0.85fr);
+  gap: 16px;
+  align-items: start;
+}}
+.pg-code-head {{
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}}
+.pg-code-pre {{
+  margin: 0;
+  padding: 14px 16px;
+  border-radius: var(--radius-md);
+  border: 1.5px solid var(--border-strong);
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--font-mono);
+  font-size: 0.9375rem;
+  font-weight: 500;
+  line-height: 1.55;
+  overflow-x: auto;
+  max-width: 100%;
+  white-space: pre;
+}}
+.pg-code-pre code {{
+  font-family: var(--font-mono);
+  font-size: inherit;
+  font-weight: 500;
+  color: var(--fg);
+  background: transparent;
+}}
+:root[data-theme="high-contrast"] .pg-code-pre {{
+  background: #FFFFFF;
+  color: #000000;
+  border: 2px solid #000000;
+}}
+:root[data-theme="high-contrast"] .pg-code-pre code {{
+  color: #000000;
+  font-weight: 600;
+}}
+.pg-a11y-grid {{
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 130px), 1fr));
+  gap: 10px;
+  margin-bottom: 12px;
+}}
+.pg-metric-box {{
+  padding: 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+}}
+.pg-metric-lbl {{ font-size: 0.8125rem; color: var(--fg-muted); }}
+.pg-metric-val {{
+  font-size: 1.375rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  margin-top: 4px;
+}}
+.pg-badge-status {{
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  border: 1px solid transparent;
+}}
+.pg-badge-pass {{ background: var(--pass-bg); color: var(--pass-fg); }}
+.pg-badge-warn {{ background: var(--warn-bg); color: var(--warn-fg); }}
+.pg-badge-fail {{ background: var(--fail-bg); color: var(--fail-fg); }}
+.pg-a11y-note {{
+  margin: 8px 0 0;
+  font-size: 0.875rem;
+  color: var(--fg-sec);
+}}
+/* 预览舞台内 6 大组件统一样式 */
+.yfc-r-sharp {{ border-radius: 2px; }}
+.yfc-r-rounded {{ border-radius: 10px; }}
+.yfc-r-pill {{ border-radius: 999px; }}
+.yfc-btn {{
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font-family: var(--font-body);
+  font-weight: 600;
+  cursor: pointer;
+  border: 1.5px solid var(--border-strong);
+  min-width: 44px;
+  min-height: 44px;
+}}
+.yfc-btn.yfc-sz-sm {{ padding: 8px 14px; font-size: 0.875rem; }}
+.yfc-btn.yfc-sz-md {{ padding: 10px 20px; font-size: 0.9375rem; }}
+.yfc-btn.yfc-sz-lg {{ padding: 12px 26px; font-size: 1.0625rem; }}
+.yfc-v-primary {{ background: var(--accent-btn-bg); color: var(--accent-btn-fg); border-color: var(--accent-btn-bg); }}
+.yfc-v-secondary {{ background: var(--surface-alt); color: var(--fg); border-color: var(--border-strong); }}
+.yfc-v-outline {{ background: var(--surface); color: var(--accent); border-color: var(--accent); }}
+.yfc-v-ghost {{ background: var(--surface); color: var(--fg); border-color: var(--border-strong); }}
+.yfc-v-danger {{ background: var(--danger-bg); color: var(--danger-fg); border-color: var(--danger-bg); }}
+.yfc-btn:disabled, .yfc-disabled {{ opacity: 0.72; cursor: not-allowed; }}
+.yfc-badge {{
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+  border: 1.5px solid var(--border-strong);
+}}
+.yfc-badge.yfc-sz-sm {{ padding: 3px 10px; font-size: 0.8125rem; }}
+.yfc-badge.yfc-sz-md {{ padding: 5px 14px; font-size: 0.875rem; }}
+.yfc-badge.yfc-sz-lg {{ padding: 7px 18px; font-size: 1rem; }}
+.yfc-card {{
+  width: 100%;
+  max-width: 420px;
+  border: 1.5px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--fg);
+}}
+.yfc-card.yfc-sz-sm {{ padding: 14px; font-size: 0.875rem; }}
+.yfc-card.yfc-sz-md {{ padding: 18px; font-size: 0.9375rem; }}
+.yfc-card.yfc-sz-lg {{ padding: 24px; font-size: 1rem; }}
+.yfc-card-title {{ font-family: var(--font-display); font-weight: 700; font-size: 1.125rem; margin: 0 0 6px; }}
+.yfc-card-body {{ margin: 0 0 12px; }}
+.yfc-input-wrap {{
+  width: 100%;
+  max-width: 380px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}}
+.yfc-input-label {{ font-weight: 600; font-size: 0.9375rem; color: var(--fg); }}
+.yfc-input {{
+  width: 100%;
+  min-height: 44px;
+  border: 1.5px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--fg);
+  font-family: var(--font-body);
+}}
+.yfc-input.yfc-sz-sm {{ padding: 6px 10px; font-size: 0.875rem; }}
+.yfc-input.yfc-sz-md {{ padding: 10px 14px; font-size: 0.9375rem; }}
+.yfc-input.yfc-sz-lg {{ padding: 12px 16px; font-size: 1.0625rem; }}
+.yfc-alert {{
+  width: 100%;
+  max-width: 480px;
+  border: 1.5px solid var(--border-strong);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}}
+.yfc-alert.yfc-sz-sm {{ padding: 10px 12px; font-size: 0.875rem; }}
+.yfc-alert.yfc-sz-md {{ padding: 14px 16px; font-size: 0.9375rem; }}
+.yfc-alert.yfc-sz-lg {{ padding: 18px 20px; font-size: 1rem; }}
+.yfc-tabs {{
+  width: 100%;
+  max-width: 480px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}}
+.yfc-tablist {{
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}}
+.yfc-tab-btn {{
+  min-height: 44px;
+  min-width: 44px;
+  padding: 8px 14px;
+  border: 1.5px solid var(--border-strong);
+  background: var(--surface-alt);
+  color: var(--fg);
+  font-family: var(--font-body);
+  font-weight: 600;
+  cursor: pointer;
+}}
+.yfc-tab-btn[aria-selected="true"] {{
+  font-weight: 700;
+  border-width: 2px;
+}}
+.yfc-tab-btn.yfc-v-primary[aria-selected="true"] {{
+  background: var(--accent-btn-bg);
+  color: var(--accent-btn-fg);
+  border-color: var(--accent-btn-bg);
+}}
+.yfc-tab-btn.yfc-v-secondary[aria-selected="true"] {{
+  background: var(--accent-soft);
+  color: var(--accent-soft-fg);
+  border-color: var(--accent-border);
+}}
+.yfc-tab-btn.yfc-v-outline[aria-selected="true"] {{
+  background: var(--surface);
+  color: var(--accent);
+  border-color: var(--accent);
+  box-shadow: inset 0 -3px 0 var(--accent);
+}}
+.yfc-tab-btn.yfc-v-ghost[aria-selected="true"] {{
+  background: var(--accent-soft);
+  color: var(--accent-soft-fg);
+  border-color: var(--accent);
+}}
+.yfc-tab-btn.yfc-v-danger[aria-selected="true"] {{
+  background: var(--danger-bg);
+  color: var(--danger-fg);
+  border-color: var(--danger-bg);
+}}
+.yfc-tab-panel {{
+  padding: 14px;
+  border: 1.5px solid var(--border);
+  background: var(--surface-alt);
+  color: var(--fg);
+}}
+.pg-footer {{
+  border-top: 1px solid var(--border);
+  padding: 18px;
+  text-align: center;
+  color: var(--fg-muted);
+  font-size: 0.875rem;
+}}
+@media (max-width: 1080px) {{
+  .pg-workbench {{ grid-template-columns: 1fr; }}
+  .pg-inspector {{ grid-template-columns: 1fr; }}
+}}
+@media (prefers-reduced-motion: reduce) {{
+  *, *::before, *::after {{
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }}
+}}
+@media (forced-colors: active) {{
+  .pg-tool-btn, .pg-tree-btn, .pg-panel, .pg-select, .pg-text-input,
+  .yfc-btn, .yfc-badge, .yfc-card, .yfc-input, .yfc-alert, .yfc-tab-btn, .yfc-tab-panel {{
+    border: 1.5px solid CanvasText;
+  }}
+}}
+"""
+
+    js_text = f"""
+(function () {{
+  var COMPONENTS = {comp_meta_json};
+  var THEME_TOKENS = {theme_tokens_json};
+  var state = {{
+    component: 'button',
+    variant: 'primary',
+    size: 'md',
+    radius: 'rounded',
+    disabled: false,
+    loading: false,
+    label: COMPONENTS[0].default_label,
+    viewport: '1280',
+    theme: 'light',
+    dir: 'ltr',
+    framework: 'react',
+    activeTab: 0,
+    clicks: 0
+  }};
+
+  var root = document.documentElement;
+  var stageFrame = document.getElementById('pgStageFrame');
+  var stageMount = document.getElementById('pgStageMount');
+  var stageFeedback = document.getElementById('pgStageFeedback');
+  var stageRuler = document.getElementById('pgStageRuler');
+  var codeOut = document.getElementById('pgCodeOutput');
+  var wcagRatioEl = document.getElementById('pgWcagRatio');
+  var apcaLcEl = document.getElementById('pgApcaLc');
+  var wcagBadgeEl = document.getElementById('pgWcagBadge');
+  var a11yNoteEl = document.getElementById('pgA11yNote');
+
+  var ctrlVariant = document.getElementById('ctrlVariant');
+  var ctrlSize = document.getElementById('ctrlSize');
+  var ctrlRadius = document.getElementById('ctrlRadius');
+  var ctrlDisabled = document.getElementById('ctrlDisabled');
+  var ctrlLoading = document.getElementById('ctrlLoading');
+  var ctrlLabel = document.getElementById('ctrlLabel');
+
+  function escHtml(s) {{
+    return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }}
+
+  function parseHex(hx) {{
+    var s = String(hx || '#1D1916').replace('#', '').trim();
+    if (s.length === 3) s = s[0]+s[0]+s[1]+s[1]+s[2]+s[2];
+    return [parseInt(s.slice(0,2),16)||0, parseInt(s.slice(2,4),16)||0, parseInt(s.slice(4,6),16)||0];
+  }}
+
+  function relLum(rgb) {{
+    var c = rgb.map(function (v) {{
+      var n = v / 255;
+      return n <= 0.03928 ? n / 12.92 : Math.pow((n + 0.055) / 1.055, 2.4);
+    }});
+    return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+  }}
+
+  function wcagContrast(fgHex, bgHex) {{
+    var l1 = relLum(parseHex(fgHex));
+    var l2 = relLum(parseHex(bgHex));
+    var hi = Math.max(l1, l2);
+    var lo = Math.min(l1, l2);
+    return (hi + 0.05) / (lo + 0.05);
+  }}
+
+  function apcaLc(fgHex, bgHex) {{
+    function yVal(hx) {{
+      var rgb = parseHex(hx);
+      return 0.2126729 * Math.pow(rgb[0]/255, 2.4) + 0.7151522 * Math.pow(rgb[1]/255, 2.4) + 0.0721750 * Math.pow(rgb[2]/255, 2.4);
+    }}
+    var yTxt = yVal(fgHex);
+    var yBg = yVal(bgHex);
+    if (yBg > yTxt) {{
+      var sapc = (Math.pow(yBg, 0.56) - Math.pow(yTxt, 0.57)) * 1.14;
+      return Math.round((sapc < 0.1 ? 0 : sapc - 0.027) * 100);
+    }}
+    var sapcRev = (Math.pow(yBg, 0.65) - Math.pow(yTxt, 0.62)) * 1.14;
+    return Math.round((Math.abs(sapcRev) < 0.1 ? 0 : sapcRev + 0.027) * 100);
+  }}
+
+  function activeColorPair() {{
+    var mode = root.getAttribute('data-theme');
+    if (!mode || !THEME_TOKENS[mode]) {{
+      mode = (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';
+    }}
+    var tok = THEME_TOKENS[mode] || THEME_TOKENS.light;
+    if (state.variant === 'primary') return [tok['--accent-btn-fg'], tok['--accent-btn-bg']];
+    if (state.variant === 'danger') return [tok['--danger-fg'], tok['--danger-bg']];
+    if (state.variant === 'outline') return [tok['--accent'], tok['--surface']];
+    if (state.variant === 'secondary') return [tok['--fg'], tok['--surface-alt']];
+    return [tok['--fg'], tok['--surface']];
+  }}
+
+  function buildCodeSnippet() {{
+    var lbl = state.label || '操作标签';
+    var disAttr = state.disabled ? ' disabled' : '';
+    var loadAttr = state.loading ? ' loading' : '';
+    var dirAttr = state.dir === 'rtl' ? ' dir="rtl"' : '';
+    var cls = 'yfc-' + state.component + ' yfc-v-' + state.variant + ' yfc-sz-' + state.size + ' yfc-r-' + state.radius;
+
+    if (state.framework === 'react') {{
+      var compName = 'Yf' + state.component.charAt(0).toUpperCase() + state.component.slice(1);
+      return '<' + compName + '\\n'
+        + '  variant="' + state.variant + '"\\n'
+        + '  size="' + state.size + '"\\n'
+        + '  radius="' + state.radius + '"\\n'
+        + (state.disabled ? '  disabled\\n' : '')
+        + (state.loading ? '  loading\\n' : '')
+        + (state.dir === 'rtl' ? '  dir="rtl"\\n' : '')
+        + '>\\n  ' + lbl + '\\n</' + compName + '>';
+    }}
+    if (state.framework === 'vue') {{
+      var tag = 'Yf' + state.component.charAt(0).toUpperCase() + state.component.slice(1);
+      return '<template>\\n  <' + tag
+        + ' variant="' + state.variant + '"'
+        + ' size="' + state.size + '"'
+        + ' radius="' + state.radius + '"'
+        + (state.disabled ? ' :disabled="true"' : '')
+        + (state.loading ? ' :loading="true"' : '')
+        + dirAttr
+        + '>\\n    ' + lbl + '\\n  </' + tag + '>\\n</template>';
+    }}
+    if (state.component === 'input') {{
+      return '<label for="field-main">' + escHtml(lbl) + '</label>\\n<input id="field-main" class="' + cls + '" type="text"' + disAttr + dirAttr + ' />';
+    }}
+    if (state.component === 'alert') {{
+      return '<div role="status" class="' + cls + '"' + dirAttr + '>' + escHtml(lbl) + '</div>';
+    }}
+    if (state.component === 'tabs') {{
+      return '<div role="tablist" class="' + cls + '"' + dirAttr + '>\\n  <button role="tab" aria-selected="true">' + escHtml(lbl) + '</button>\\n</div>';
+    }}
+    return '<button type="button" class="' + cls + '"' + disAttr + loadAttr + dirAttr + '>' + escHtml(lbl) + '</button>';
+  }}
+
+  function renderStage() {{
+    var lbl = escHtml(state.label || '操作标签');
+    var vCls = 'yfc-v-' + state.variant;
+    var sCls = 'yfc-sz-' + state.size;
+    var rCls = 'yfc-r-' + state.radius;
+    var disCls = state.disabled ? ' yfc-disabled' : '';
+    var loadTxt = state.loading ? '（处理中…）' : '';
+    var disAttr = state.disabled ? ' disabled' : '';
+    var busyAttr = state.loading ? ' aria-busy="true"' : '';
+
+    stageFrame.setAttribute('data-viewport', state.viewport);
+    stageFrame.style.maxWidth = 'min(100%, ' + state.viewport + 'px)';
+    stageFrame.setAttribute('dir', state.dir);
+
+    var vpName = state.viewport === '320' ? '320px 手机' : (state.viewport === '768' ? '768px 平板' : '1280px 桌面');
+    stageRuler.textContent = '当前组件：' + state.component + ' · 视口：' + vpName + ' · 方向：' + state.dir.toUpperCase();
+
+    var htmlStr = '';
+    if (state.component === 'button') {{
+      htmlStr = '<button type="button" id="pgLiveBtn" class="yfc-btn ' + vCls + ' ' + sCls + ' ' + rCls + disCls + '"' + disAttr + busyAttr + '>' + lbl + loadTxt + '</button>';
+    }} else if (state.component === 'badge') {{
+      htmlStr = '<span id="pgLiveBadge" class="yfc-badge ' + vCls + ' ' + sCls + ' ' + rCls + disCls + '"' + busyAttr + '>' + lbl + loadTxt + '</span>';
+    }} else if (state.component === 'card') {{
+      htmlStr = '<article class="yfc-card ' + vCls + ' ' + sCls + ' ' + rCls + disCls + '"' + busyAttr + '>'
+        + '<div class="yfc-card-title">' + lbl + loadTxt + '</div>'
+        + '<p class="yfc-card-body">语义令牌自动适配浅色、深色与高对比模式，满足无障碍焦点与边框要求。</p>'
+        + '<button type="button" id="pgLiveCardAction" class="yfc-btn yfc-v-secondary yfc-sz-sm ' + rCls + '"' + disAttr + '>查看令牌细节</button>'
+        + '</article>';
+    }} else if (state.component === 'input') {{
+      htmlStr = '<div class="yfc-input-wrap">'
+        + '<label class="yfc-input-label" for="pgLiveInput">' + lbl + loadTxt + '</label>'
+        + '<input id="pgLiveInput" class="yfc-input ' + sCls + ' ' + rCls + disCls + '" type="text" value="清禾语义令牌系统"' + disAttr + busyAttr + ' />'
+        + '</div>';
+    }} else if (state.component === 'alert') {{
+      htmlStr = '<div id="pgLiveAlert" role="status" class="yfc-alert ' + vCls + ' ' + sCls + ' ' + rCls + disCls + '"' + busyAttr + '>'
+        + '<span>' + lbl + loadTxt + '</span>'
+        + '<button type="button" id="pgLiveAlertAck" class="yfc-btn yfc-v-secondary yfc-sz-sm ' + rCls + '"' + disAttr + '>已知悉</button>'
+        + '</div>';
+    }} else {{
+      var tabTitles = [lbl, '色彩与对比度', '键盘导航规范'];
+      var tabBtns = tabTitles.map(function (t, i) {{
+        var sel = i === state.activeTab;
+        var activeV = sel ? vCls : 'yfc-v-secondary';
+        return '<button type="button" role="tab" class="yfc-tab-btn ' + activeV + ' ' + rCls + '" data-tab-idx="' + i + '" aria-selected="' + (sel ? 'true' : 'false') + '"' + disAttr + '>' + t + '</button>';
+      }}).join('');
+      var panelBodies = [
+        '当前处于「' + lbl + '」面板' + loadTxt + '，支持左右方向键与鼠标点击切换。',
+        '所有前景与背景色均经 WCAG 2.1 与 APCA 实时核算，确保深浅模式一致可读。',
+        '焦点指示环保持 3px 实线与 2px 外偏移，并在 forced-colors 模式下维持显式边框。'
+      ];
+      htmlStr = '<div class="yfc-tabs">'
+        + '<div class="yfc-tablist" role="tablist" aria-label="组件演练选项卡">' + tabBtns + '</div>'
+        + '<div class="yfc-tab-panel ' + rCls + '" role="tabpanel">' + panelBodies[state.activeTab] + '</div>'
+        + '</div>';
+    }}
+
+    stageMount.innerHTML = htmlStr;
+
+    var liveBtn = document.getElementById('pgLiveBtn');
+    if (liveBtn) {{
+      liveBtn.addEventListener('click', function () {{
+        state.clicks += 1;
+        stageFeedback.textContent = '已触发按钮点击事件（累计 ' + state.clicks + ' 次）';
+      }});
+    }}
+    var cardBtn = document.getElementById('pgLiveCardAction');
+    if (cardBtn) {{
+      cardBtn.addEventListener('click', function () {{
+        stageFeedback.textContent = '已展开信息卡片关联动作。';
+      }});
+    }}
+    var alertBtn = document.getElementById('pgLiveAlertAck');
+    if (alertBtn) {{
+      alertBtn.addEventListener('click', function () {{
+        stageFeedback.textContent = '已确认当前反馈提示条。';
+      }});
+    }}
+    stageMount.querySelectorAll('[data-tab-idx]').forEach(function (tb) {{
+      tb.addEventListener('click', function () {{
+        state.activeTab = parseInt(tb.getAttribute('data-tab-idx') || '0', 10);
+        stageFeedback.textContent = '已切换至第 ' + (state.activeTab + 1) + ' 个选项卡面板。';
+        renderAll();
+      }});
+    }});
+
+    codeOut.textContent = buildCodeSnippet();
+
+    var pair = activeColorPair();
+    var ratio = wcagContrast(pair[0], pair[1]);
+    var lc = apcaLc(pair[0], pair[1]);
+    wcagRatioEl.textContent = ratio.toFixed(2) + ':1';
+    apcaLcEl.textContent = 'Lc ' + Math.abs(lc);
+    if (ratio >= 7.0) {{
+      wcagBadgeEl.className = 'pg-badge-status pg-badge-pass';
+      wcagBadgeEl.textContent = 'WCAG AAA 达标';
+    }} else if (ratio >= 4.5) {{
+      wcagBadgeEl.className = 'pg-badge-status pg-badge-pass';
+      wcagBadgeEl.textContent = 'WCAG AA 达标';
+    }} else if (ratio >= 3.0) {{
+      wcagBadgeEl.className = 'pg-badge-status pg-badge-warn';
+      wcagBadgeEl.textContent = '仅大字号 AA';
+    }} else {{
+      wcagBadgeEl.className = 'pg-badge-status pg-badge-fail';
+      wcagBadgeEl.textContent = '对比度不足';
+    }}
+    a11yNoteEl.textContent = '当前色对：前景 ' + pair[0] + ' / 背景 ' + pair[1] + ' · 焦点环：3px solid var(--focus-ring)，外偏移 2px。';
+  }}
+
+  function renderAll() {{
+    document.querySelectorAll('.pg-tree-btn').forEach(function (b) {{
+      b.setAttribute('aria-current', b.getAttribute('data-component') === state.component ? 'true' : 'false');
+    }});
+    document.querySelectorAll('[data-viewport-btn]').forEach(function (b) {{
+      b.setAttribute('aria-pressed', b.getAttribute('data-viewport-btn') === state.viewport ? 'true' : 'false');
+    }});
+    document.querySelectorAll('[data-theme-btn]').forEach(function (b) {{
+      b.setAttribute('aria-pressed', b.getAttribute('data-theme-btn') === state.theme ? 'true' : 'false');
+    }});
+    document.querySelectorAll('[data-dir-btn]').forEach(function (b) {{
+      b.setAttribute('aria-pressed', b.getAttribute('data-dir-btn') === state.dir ? 'true' : 'false');
+    }});
+    document.querySelectorAll('[data-fw-btn]').forEach(function (b) {{
+      b.setAttribute('aria-pressed', b.getAttribute('data-fw-btn') === state.framework ? 'true' : 'false');
+    }});
+    renderStage();
+  }}
+
+  document.querySelectorAll('.pg-tree-btn').forEach(function (btn) {{
+    btn.addEventListener('click', function () {{
+      var cid = btn.getAttribute('data-component');
+      state.component = cid;
+      state.activeTab = 0;
+      var meta = COMPONENTS.find(function (item) {{ return item.id === cid; }});
+      if (meta) {{
+        state.label = meta.default_label;
+        ctrlLabel.value = meta.default_label;
+      }}
+      stageFeedback.textContent = '已切换组件至 ' + cid + '。';
+      renderAll();
+    }});
+  }});
+
+  document.querySelectorAll('[data-viewport-btn]').forEach(function (btn) {{
+    btn.addEventListener('click', function () {{
+      state.viewport = btn.getAttribute('data-viewport-btn') || '1280';
+      renderAll();
+    }});
+  }});
+
+  document.querySelectorAll('[data-theme-btn]').forEach(function (btn) {{
+    btn.addEventListener('click', function () {{
+      state.theme = btn.getAttribute('data-theme-btn') || 'light';
+      root.setAttribute('data-theme', state.theme);
+      renderAll();
+    }});
+  }});
+
+  document.querySelectorAll('[data-dir-btn]').forEach(function (btn) {{
+    btn.addEventListener('click', function () {{
+      state.dir = btn.getAttribute('data-dir-btn') || 'ltr';
+      renderAll();
+    }});
+  }});
+
+  document.querySelectorAll('[data-fw-btn]').forEach(function (btn) {{
+    btn.addEventListener('click', function () {{
+      state.framework = btn.getAttribute('data-fw-btn') || 'react';
+      renderAll();
+    }});
+  }});
+
+  ctrlVariant.addEventListener('change', function () {{ state.variant = ctrlVariant.value; renderAll(); }});
+  ctrlSize.addEventListener('change', function () {{ state.size = ctrlSize.value; renderAll(); }});
+  ctrlRadius.addEventListener('change', function () {{ state.radius = ctrlRadius.value; renderAll(); }});
+  ctrlDisabled.addEventListener('change', function () {{ state.disabled = ctrlDisabled.checked; renderAll(); }});
+  ctrlLoading.addEventListener('change', function () {{ state.loading = ctrlLoading.checked; renderAll(); }});
+  ctrlLabel.addEventListener('input', function () {{ state.label = ctrlLabel.value; renderAll(); }});
+
+  var copyBtn = document.getElementById('pgCopyCode');
+  if (copyBtn) {{
+    copyBtn.addEventListener('click', function () {{
+      var txt = codeOut.textContent || '';
+      if (navigator.clipboard && navigator.clipboard.writeText) {{
+        navigator.clipboard.writeText(txt).catch(function () {{}});
+      }}
+      stageFeedback.textContent = '已复制当前 ' + state.framework.toUpperCase() + ' 组件源码。';
+    }});
+  }}
+
+  renderAll();
+}})();
+"""
+
+    return f"""<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{esc_brand} — 离线交互式组件演练场</title>
+<style>{css_text}</style>
+</head>
+<body>
+<header class="pg-header">
+  <div class="pg-header-inner">
+    <div class="pg-brand">
+      <h1>{esc_brand} 组件演练场</h1>
+      <span class="pg-pill">{esc_source}</span>
+    </div>
+    <div class="pg-toolbar" role="toolbar" aria-label="视口、主题与书写方向工具栏">
+      <div class="pg-btn-group" role="group" aria-label="视口宽度切换">
+        <button type="button" class="pg-tool-btn" data-viewport-btn="320" aria-pressed="false">320px</button>
+        <button type="button" class="pg-tool-btn" data-viewport-btn="768" aria-pressed="false">768px</button>
+        <button type="button" class="pg-tool-btn" data-viewport-btn="1280" aria-pressed="true">1280px</button>
+      </div>
+      <div class="pg-btn-group" role="group" aria-label="主题模式切换">
+        <button type="button" class="pg-tool-btn" data-theme-btn="light" aria-pressed="true">Light</button>
+        <button type="button" class="pg-tool-btn" data-theme-btn="dark" aria-pressed="false">Dark</button>
+        <button type="button" class="pg-tool-btn" data-theme-btn="high-contrast" aria-pressed="false">高对比</button>
+      </div>
+      <div class="pg-btn-group" role="group" aria-label="书写方向切换">
+        <button type="button" class="pg-tool-btn" data-dir-btn="ltr" aria-pressed="true">LTR</button>
+        <button type="button" class="pg-tool-btn" data-dir-btn="rtl" aria-pressed="false">RTL</button>
+      </div>
+    </div>
+  </div>
+</header>
+
+<main class="pg-main">
+  <section class="pg-workbench" aria-label="组件交互演练工作台">
+    <aside class="pg-panel" aria-label="组件目录">
+      <h2>组件目录</h2>
+      <div class="pg-tree-list">
+        {tree_buttons_html}
+      </div>
+    </aside>
+
+    <section class="pg-panel" aria-label="实时预览舞台">
+      <h2>实时预览舞台</h2>
+      <div class="pg-stage-meta">
+        <span id="pgStageRuler">当前组件：button · 视口：1280px 桌面 · 方向：LTR</span>
+      </div>
+      <div class="pg-stage-canvas">
+        <div id="pgStageFrame" class="pg-stage-frame" data-viewport="1280" dir="ltr">
+          <div id="pgStageMount"></div>
+        </div>
+        <div id="pgStageFeedback" class="pg-stage-feedback" role="status" aria-live="polite">点击或调节右侧属性以实时检验组件状态。</div>
+      </div>
+    </section>
+
+    <aside class="pg-panel" aria-label="属性调节台">
+      <h2>属性调节台</h2>
+      <div class="pg-controls-stack">
+        <div class="pg-field">
+          <label for="ctrlVariant">语义变体 Variant</label>
+          <select id="ctrlVariant" class="pg-select">
+            <option value="primary" selected>primary（主强调）</option>
+            <option value="secondary">secondary（次级中性）</option>
+            <option value="outline">outline（描边）</option>
+            <option value="ghost">ghost（幽灵）</option>
+            <option value="danger">danger（危险警示）</option>
+          </select>
+        </div>
+        <div class="pg-field">
+          <label for="ctrlSize">尺寸阶梯 Size</label>
+          <select id="ctrlSize" class="pg-select">
+            <option value="sm">sm（紧凑）</option>
+            <option value="md" selected>md（标准）</option>
+            <option value="lg">lg（宽松）</option>
+          </select>
+        </div>
+        <div class="pg-field">
+          <label for="ctrlRadius">圆角阶梯 Radius</label>
+          <select id="ctrlRadius" class="pg-select">
+            <option value="sharp">sharp（锐角）</option>
+            <option value="rounded" selected>rounded（圆角）</option>
+            <option value="pill">pill（胶囊）</option>
+          </select>
+        </div>
+        <div class="pg-check-row">
+          <input type="checkbox" id="ctrlDisabled">
+          <label for="ctrlDisabled">禁用态（disabled）</label>
+        </div>
+        <div class="pg-check-row">
+          <input type="checkbox" id="ctrlLoading">
+          <label for="ctrlLoading">加载态（loading）</label>
+        </div>
+        <div class="pg-field">
+          <label for="ctrlLabel">组件文案 Label</label>
+          <input type="text" id="ctrlLabel" class="pg-text-input" value="提交设计评审">
+        </div>
+      </div>
+    </aside>
+  </section>
+
+  <section class="pg-panel" aria-label="多框架源码与无障碍检查器">
+    <h2>源码与无障碍检查器</h2>
+    <div class="pg-inspector">
+      <div>
+        <div class="pg-code-head">
+          <h3>实时多框架源码</h3>
+          <div class="pg-btn-group" role="group" aria-label="源码框架切换">
+            <button type="button" class="pg-tool-btn" data-fw-btn="react" aria-pressed="true">React TSX</button>
+            <button type="button" class="pg-tool-btn" data-fw-btn="vue" aria-pressed="false">Vue 3 SFC</button>
+            <button type="button" class="pg-tool-btn" data-fw-btn="html" aria-pressed="false">原生 HTML</button>
+            <button type="button" class="pg-tool-btn" id="pgCopyCode">复制源码</button>
+          </div>
+        </div>
+        <pre class="pg-code-pre"><code id="pgCodeOutput"></code></pre>
+      </div>
+
+      <div id="pgA11yPanel">
+        <h3>实时无障碍对比度仪表盘</h3>
+        <div class="pg-a11y-grid">
+          <div class="pg-metric-box">
+            <div class="pg-metric-lbl">WCAG 2.1 对比度</div>
+            <div class="pg-metric-val" id="pgWcagRatio">7.00:1</div>
+          </div>
+          <div class="pg-metric-box">
+            <div class="pg-metric-lbl">简化 APCA 读数</div>
+            <div class="pg-metric-val" id="pgApcaLc">Lc 75</div>
+          </div>
+        </div>
+        <span id="pgWcagBadge" class="pg-badge-status pg-badge-pass">WCAG AA 达标</span>
+        <p id="pgA11yNote" class="pg-a11y-note">焦点环保持 3px 实线与 2px 外偏移，满足 WCAG 2.2 可见焦点与强制高对比度要求。</p>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="pg-footer">{esc_brand} · Storybook-lite 离线交互式组件演练场（零 CDN · 双模式与强制高对比度达标）</footer>
+<script>{js_text}</script>
+</body>
+</html>
+"""
+
+
+def build_component_playground(
+    out_dir: str | Path,
+    *,
+    palette_name: str = "warm-editorial",
+    brand_name: str = "yf-design",
+    seed: str | None = None,
+) -> dict[str, Any]:
+    """构建零 CDN、双击即用的 Storybook-lite 离线交互式组件演练场（playground.html + playground_manifest.json）。"""
+    target_dir = Path(out_dir)
+    target_dir.mkdir(parents=True, exist_ok=True)
+    bundle = _resolve_dual_theme(
+        palette_name=palette_name,
+        seed_hex=seed,
+    )
+    html_path = target_dir / "playground.html"
+    manifest_path = target_dir / "playground_manifest.json"
+
+    html_path.write_text(_render_playground_html(bundle, brand_name), encoding="utf-8")
+
+    manifest: dict[str, Any] = {
+        "ok": True,
+        "brand": brand_name,
+        "palette": bundle["source"],
+        "seed": bundle["seed_hex"],
+        "components": [c["id"] for c in PLAYGROUND_COMPONENTS],
+        "viewports": [320, 768, 1280],
+        "themes": ["light", "dark", "high-contrast"],
+        "directions": ["ltr", "rtl"],
+        "frameworks": ["react", "vue", "html"],
+        "files": {
+            "playground_html": str(html_path),
+            "manifest": str(manifest_path),
+        },
+    }
+    write_json(manifest_path, manifest)
+    return manifest
+
+
 def main(argv: list[str] | None = None) -> int:
     configure_utf8_stdio()
     parser = argparse.ArgumentParser(
@@ -9730,6 +10820,13 @@ def main(argv: list[str] | None = None) -> int:
     p_st.add_argument("--seed-scheme", default="tonal", choices=palette.SEED_SCHEMES, help="种子色和谐方案")
     p_st.add_argument("--brand", default="Studio", help="品牌名称")
     p_st.add_argument("--json", action="store_true", help="以 JSON 格式输出结果")
+
+    p_pg = sub.add_parser("playground", help="生成离线 Storybook-lite 交互式组件演练场（playground.html）")
+    p_pg.add_argument("--out-dir", type=Path, required=True, help="输出目录")
+    p_pg.add_argument("--palette", default="warm-editorial", help="预设色板名")
+    p_pg.add_argument("--seed", help="单种子色 #RRGGBB（启用动态 OKLCH 主题）")
+    p_pg.add_argument("--brand", default="yf-design", help="品牌或系统名称")
+    p_pg.add_argument("--json", action="store_true", help="以 JSON 格式输出结果")
 
     args = parser.parse_args(argv)
     if args.cmd == "tokens":
@@ -9870,6 +10967,13 @@ def main(argv: list[str] | None = None) -> int:
             seed_hex=args.seed,
             seed_scheme=args.seed_scheme,
             brand_name=args.brand,
+        )
+    elif args.cmd == "playground":
+        res = build_component_playground(
+            args.out_dir,
+            palette_name=args.palette,
+            brand_name=args.brand,
+            seed=args.seed,
         )
     else:
         res = build_redesign_compare(
