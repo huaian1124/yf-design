@@ -143,9 +143,14 @@ class V340LatexVizBrandTests(unittest.TestCase):
                     self.assertIn(r"\begin{lstlisting}[style=yfcode,language=Python,", tex_text)
                     self.assertIn("cfg = {'lr': 0.01, 'mod': 100 % 7}", tex_text)
                     self.assertNotIn("language=unknownlang_xyz", tex_text)
-                    self.assertIn(r"\begin{subfigure}", tex_text)
-                    self.assertIn(r"\label{fig:ab_a}", tex_text)
-                    self.assertIn(r"\label{fig:ab_b}", tex_text)
+                    if tpl == "academic-beamer":
+                        self.assertIn(r"\begin{columns}[T,onlytextwidth]", tex_text)
+                        self.assertIn("fig_a.png", tex_text)
+                        self.assertIn("fig_b.png", tex_text)
+                    else:
+                        self.assertIn(r"\begin{subfigure}", tex_text)
+                        self.assertIn(r"\label{fig:ab_a}", tex_text)
+                        self.assertIn(r"\label{fig:ab_b}", tex_text)
                     if tpl == "ieee":
                         self.assertIn(r"\let\MYcaption\@makecaption", tex_text)
 

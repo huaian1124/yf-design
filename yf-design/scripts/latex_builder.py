@@ -41,6 +41,7 @@ TEMPLATES = (
     "nsfc-proposal",
     "academic-cv",
     "rebuttal",
+    "academic-beamer",
 )
 CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 
@@ -95,6 +96,9 @@ def _spec_feature_flags(spec: dict[str, Any]) -> tuple[bool, bool]:
     for sec in spec.get("sections", []):
         if isinstance(sec, dict):
             _walk(sec)
+    for sl in spec.get("slides", []):
+        if isinstance(sl, dict) and sl.get("code_blocks"):
+            has_code = True
     return has_code, has_subfig
 
 
@@ -634,6 +638,378 @@ def _render_academic_cv_body_tex(
     return out
 
 
+def _stage_beamer_image(raw_path: Any, out_dir: Path) -> str:
+    """将幻灯片引用的本地图片安全复制到工程 figures/ 目录并返回 POSIX 相对路径。"""
+    s = str(raw_path or "").strip()
+    if not s:
+        return ""
+    p = Path(s)
+    if p.is_file():
+        fig_dir = out_dir / "figures"
+        fig_dir.mkdir(parents=True, exist_ok=True)
+        dest = fig_dir / p.name
+        try:
+            if p.resolve() != dest.resolve():
+                shutil.copy2(p, dest)
+        except OSError:
+            return p.as_posix()
+        return f"figures/{p.name}"
+    return s.replace("\\", "/")
+
+
+def _render_beamer_table_tex(tbl: dict[str, Any], inline_fn: Any) -> list[str]:
+    """在 Beamer 帧内渲染清爽学术 booktabs 三线表（兼容 headers+rows 结构）。"""
+    headers = [str(h) for h in (tbl.get("headers") or tbl.get("columns") or [])]
+    rows = tbl.get("rows") or []
+    if not headers and rows:
+        headers = [f"Col {i + 1}" for i in range(len(rows[0]))]
+    if not headers:
+        return []
+    n_cols = len(headers)
+    col_spec = "l" + "c" * max(0, n_cols - 1)
+    lines: list[str] = []
+    cap = str(tbl.get("caption") or tbl.get("title") or "").strip()
+    if cap:
+        lines.append(f"{{\\footnotesize\\bfseries\\color{{yfAccentDark}} {inline_fn(cap)}}}\\par\\vspace{{3pt}}")
+    lines.extend([
+        "{\\footnotesize",
+        f"\\begin{{tabular}}{{{col_spec}}}",
+        "\\toprule",
+        " & ".join(f"\\textbf{{{inline_fn(h)}}}" for h in headers) + " \\\\",
+        "\\midrule",
+    ])
+    for row in rows:
+        if isinstance(row, (list, tuple)):
+            cells = [inline_fn(str(c)) for c in row[:n_cols]]
+            while len(cells) < n_cols:
+                cells.append("")
+            lines.append(" & ".join(cells) + " \\\\")
+    lines.extend([
+        "\\bottomrule",
+        "\\end{tabular}",
+        "}\\par\\vspace{4pt}",
+    ])
+    note = str(tbl.get("note") or "").strip()
+    if note:
+        lines.append(f"{{\\scriptsize\\color{{yfMuted}} {inline_fn(note)}}}\\par")
+    return lines
+
+
+def _render_beamer_column_tex(col: Any, *, out_dir: Path, inline_fn: Any) -> list[str]:
+    """渲染 Beamer 两栏幻灯片中的单栏内容（支持标题、要点、段落、图片、公式、表格与强调块）。"""
+    out: list[str] = []
+    if isinstance(col, str):
+        out.append(inline_fn(col) + "\\par")
+        return out
+    if isinstance(col, list):
+        out.append("\\begin{itemize}")
+        for b in col:
+            out.append(f"  \\item {inline_fn(str(b))}")
+        out.append("\\end{itemize}")
+        return out
+    if not isinstance(col, dict):
+        return out
+
+    if col.get("title") or col.get("heading"):
+        out.append(f"{{\\small\\bfseries\\color{{yfAccentDark}} {inline_fn(str(col.get('title') or col.get('heading')))}}}\\par\\vspace{{4pt}}")
+    for p in col.get("paragraphs") or []:
+        out.append(f"{{\\small {inline_fn(str(p))}}}\\par\\vspace{{3pt}}")
+    bullets = col.get("bullets") or col.get("items") or []
+    if bullets:
+        out.append("\\begin{itemize}\\small")
+        for b in bullets:
+            out.append(f"  \\item {inline_fn(str(b))}")
+        out.append("\\end{itemize}")
+    eq = col.get("equation") or col.get("math")
+    if eq:
+        eq_s = str(eq).strip().strip("$")
+        out.append(f"\\[ {eq_s} \\]")
+    callout = col.get("callout") or col.get("theorem")
+    if callout:
+        if isinstance(callout, dict):
+            ct = str(callout.get("title") or "Key Insight")
+            cb = str(callout.get("body") or callout.get("text") or "")
+        else:
+            ct, cb = "Key Insight", str(callout)
+        out.append(f"\\yfbeamercallout{{{_esc_tex(ct)}}}{{{inline_fn(cb)}}}")
+    tbl = col.get("table")
+    if isinstance(tbl, dict):
+        out.extend(_render_beamer_table_tex(tbl, inline_fn))
+    fig = col.get("figure") or col.get("image")
+    if fig:
+        if isinstance(fig, dict):
+            img_p = _stage_beamer_image(fig.get("path") or fig.get("src"), out_dir)
+            cap = str(fig.get("caption") or "").strip()
+        else:
+            img_p = _stage_beamer_image(fig, out_dir)
+            cap = str(col.get("caption") or "").strip()
+        if img_p:
+            out.append("\\begin{center}")
+            out.append(f"  \\includegraphics[width=0.96\\linewidth,height=0.56\\textheight,keepaspectratio]{{{img_p}}}")
+            if cap:
+                out.append(f"  \\par\\vspace{{2pt}}{{\\scriptsize\\color{{yfMuted}} {inline_fn(cap)}}}")
+            out.append("\\end{center}")
+    return out
+
+
+def _render_academic_beamer_body_tex(
+    spec: dict[str, Any],
+    *,
+    out_dir: Path,
+    has_cjk: bool,
+    inline_fn: Any,
+    title: str,
+    subtitle: str,
+    authors_clean: str,
+    affil: str,
+    date_str: str,
+    abstract: str,
+    keywords: str,
+) -> list[str]:
+    """渲染 Metropolis 极简 16:9 学术答辩 Beamer 帧序列（支持 slides 显式模式与常规论文自动分帧兜底）。"""
+    out: list[str] = ["\\begin{document}"]
+    slides = spec.get("slides")
+
+    def _append_cover_frame(
+        f_title: str,
+        f_sub: str,
+        f_auth: str,
+        f_affil: str,
+        f_date: str,
+        f_kicker: str = "",
+    ) -> None:
+        out.extend([
+            "\\begin{frame}[plain]",
+            "  \\vspace*{0.08\\textheight}",
+            f"  {{\\scriptsize\\bfseries\\color{{yfAccent}} {f_kicker}}}\\par\\vspace{{6pt}}" if f_kicker else "",
+            f"  {{\\LARGE\\bfseries\\color{{yfInk}} {f_title}}}\\par\\vspace{{6pt}}",
+            f"  {{\\normalsize\\color{{yfMuted}} {f_sub}}}\\par\\vspace{{10pt}}" if f_sub else "\\vspace{6pt}",
+            "  {\\color{yfAccent}\\rule{0.28\\textwidth}{1.6pt}}\\par\\vspace{14pt}",
+            f"  {{\\normalsize\\color{{yfInk}} {f_auth}}}\\par\\vspace{{4pt}}" if f_auth else "",
+            f"  {{\\small\\color{{yfMuted}} {f_affil}}}\\par\\vspace{{4pt}}" if f_affil else "",
+            f"  {{\\footnotesize\\color{{yfMuted}} {f_date}}}\\par" if f_date else "",
+            "\\end{frame}",
+        ])
+
+    def _append_section_frame(s_title: str, s_sub: str = "", s_num: str = "") -> None:
+        out.extend([
+            "\\begin{frame}[plain]",
+            "  \\vspace*{0.22\\textheight}",
+            f"  {{\\footnotesize\\bfseries\\color{{yfAccent}} {s_num}}}\\par\\vspace{{4pt}}" if s_num else "",
+            f"  {{\\LARGE\\bfseries\\color{{yfAccentDark}} {s_title}}}\\par\\vspace{{8pt}}",
+            "  {\\color{yfAccent}\\rule{0.22\\textwidth}{1.4pt}}\\par\\vspace{8pt}",
+            f"  {{\\small\\color{{yfMuted}} {s_sub}}}\\par" if s_sub else "",
+            "\\end{frame}",
+        ])
+
+    def _append_refs_frame(refs_list: list[Any], frame_title: str = "") -> None:
+        if not refs_list:
+            return
+        ft = frame_title or ("参考文献" if has_cjk else "References")
+        bib_res = gbt7714.format_bibliography(refs_list, style="numeric")
+        items = bib_res.get("items") or []
+        out.append(f"\\begin{{frame}}{{{_esc_tex(ft)}}}")
+        out.append("  {\\scriptsize\\color{yfInk}")
+        out.append("  \\begin{enumerate}")
+        for it in items[:10]:
+            out.append(f"    \\item {_esc_tex(str(it.get('text') or it.get('full_text') or ''))}")
+        out.append("  \\end{enumerate}")
+        out.append("  }")
+        out.append("\\end{frame}")
+
+    if isinstance(slides, list) and slides:
+        has_title_slide = any(isinstance(s, dict) and str(s.get("type") or "").lower() == "title" for s in slides)
+        if not has_title_slide:
+            kicker = _esc_tex(spec.get("venue") or spec.get("conference") or ("学术报告" if has_cjk else "Academic Presentation"))
+            _append_cover_frame(title, subtitle, authors_clean, affil, date_str, kicker)
+
+        for idx_s, sl in enumerate(slides, start=1):
+            if not isinstance(sl, dict):
+                continue
+            stype = str(sl.get("type") or "content").strip().lower()
+            stitle = _esc_tex(sl.get("title") or sl.get("heading") or "")
+            ssub = _esc_tex(sl.get("subtitle") or "")
+
+            if stype == "title":
+                t_val = stitle or title
+                sub_val = ssub or subtitle
+                au_val = _esc_tex(sl.get("authors") if isinstance(sl.get("authors"), str) else ", ".join(sl["authors"])) if sl.get("authors") else authors_clean
+                af_val = _esc_tex(sl.get("affiliation") or "") or affil
+                dt_val = _esc_tex(sl.get("date") or "") or date_str
+                kicker = _esc_tex(sl.get("kicker") or sl.get("venue") or spec.get("venue") or "")
+                _append_cover_frame(t_val, sub_val, au_val, af_val, dt_val, kicker)
+                continue
+
+            if stype == "section":
+                s_num = _esc_tex(sl.get("number") or sl.get("kicker") or f"SECTION {idx_s:02d}")
+                _append_section_frame(stitle or f"Section {idx_s}", ssub, s_num)
+                continue
+
+            if stype == "references":
+                _append_refs_frame(sl.get("references") or spec.get("references") or [], str(sl.get("title") or ""))
+                continue
+
+            has_code_blk = bool(sl.get("code_blocks"))
+            frag_opt = "[fragile]" if has_code_blk else ""
+            out.append(f"\\begin{{frame}}{frag_opt}{{{stitle or f'Slide {idx_s}'}}}")
+            if ssub:
+                out.append(f"  \\framesubtitle{{{ssub}}}")
+
+            if stype == "two-column":
+                left_w = float(sl.get("left_width", 0.48))
+                right_w = float(sl.get("right_width", max(0.25, 0.96 - left_w)))
+                out.append("  \\begin{columns}[T,onlytextwidth]")
+                out.append(f"    \\begin{{column}}{{{left_w:.2f}\\textwidth}}")
+                out.extend("      " + ln for ln in _render_beamer_column_tex(sl.get("left"), out_dir=out_dir, inline_fn=inline_fn))
+                out.append("    \\end{column}")
+                out.append(f"    \\begin{{column}}{{{right_w:.2f}\\textwidth}}")
+                out.extend("      " + ln for ln in _render_beamer_column_tex(sl.get("right"), out_dir=out_dir, inline_fn=inline_fn))
+                out.append("    \\end{column}")
+                out.append("  \\end{columns}")
+            elif stype == "table":
+                tbl_obj = sl.get("table") if isinstance(sl.get("table"), dict) else sl
+                out.append("  \\begin{center}")
+                out.extend("    " + ln for ln in _render_beamer_table_tex(tbl_obj, inline_fn))
+                out.append("  \\end{center}")
+                for b in sl.get("bullets") or []:
+                    out.append(f"  {{\\footnotesize\\color{{yfMuted}} $\\bullet$ {inline_fn(str(b))}}}\\par")
+            elif stype == "figure":
+                fig_obj = sl.get("figure") if isinstance(sl.get("figure"), dict) else sl
+                img_p = _stage_beamer_image(fig_obj.get("path") or fig_obj.get("src") or sl.get("image"), out_dir)
+                cap = str(fig_obj.get("caption") or sl.get("caption") or "").strip()
+                if img_p:
+                    out.append("  \\begin{center}")
+                    out.append(f"    \\includegraphics[width=0.86\\textwidth,height=0.62\\textheight,keepaspectratio]{{{img_p}}}")
+                    if cap:
+                        out.append(f"    \\par\\vspace{{4pt}}{{\\footnotesize\\color{{yfMuted}} {inline_fn(cap)}}}")
+                    out.append("  \\end{center}")
+                for b in sl.get("bullets") or []:
+                    out.append(f"  {{\\footnotesize\\color{{yfInk}} $\\bullet$ {inline_fn(str(b))}}}\\par")
+            else:
+                # content 默认帧
+                for p in sl.get("paragraphs") or []:
+                    out.append(f"  {inline_fn(str(p))}\\par\\vspace{{4pt}}")
+                bullets = sl.get("bullets") or sl.get("items") or []
+                if bullets:
+                    out.append("  \\begin{itemize}")
+                    for b in bullets:
+                        out.append(f"    \\item {inline_fn(str(b))}")
+                    out.append("  \\end{itemize}")
+                for eq in sl.get("equations") or ([] if not sl.get("equation") else [sl["equation"]]):
+                    eq_s = str(eq.get("latex") if isinstance(eq, dict) else eq).strip().strip("$")
+                    if eq_s:
+                        out.append(f"  \\[ {eq_s} \\]")
+                callout = sl.get("callout") or sl.get("theorem")
+                if callout:
+                    if isinstance(callout, dict):
+                        ct = str(callout.get("title") or ("核心结论" if has_cjk else "Key Insight"))
+                        cb = str(callout.get("body") or callout.get("text") or "")
+                    else:
+                        ct = "核心结论" if has_cjk else "Key Insight"
+                        cb = str(callout)
+                    out.append(f"  \\yfbeamercallout{{{_esc_tex(ct)}}}{{{inline_fn(cb)}}}")
+                if isinstance(sl.get("table"), dict):
+                    out.append("  \\begin{center}")
+                    out.extend("    " + ln for ln in _render_beamer_table_tex(sl["table"], inline_fn))
+                    out.append("  \\end{center}")
+                for cb in sl.get("code_blocks") or []:
+                    if isinstance(cb, dict) and cb.get("code"):
+                        lang = _LISTINGS_LANG_MAP.get(str(cb.get("lang") or cb.get("language") or "").lower(), "")
+                        opts = ["style=yfcode"]
+                        if lang:
+                            opts.append(f"language={lang}")
+                        if cb.get("caption"):
+                            opts.append(f"caption={{{_esc_tex(str(cb['caption']))}}}")
+                        if cb.get("label"):
+                            opts.append(f"label={{{str(cb['label']).strip()}}}")
+                        out.append(f"  \\begin{{lstlisting}}[{','.join(opts)}]")
+                        out.append(str(cb["code"]).rstrip("\n"))
+                        out.append("  \\end{lstlisting}")
+
+            out.append("\\end{frame}")
+    else:
+        # 兜底模式：由常规学术论文 spec 自动生成封面帧、摘要帧、章节内容帧与参考文献帧
+        kicker = _esc_tex(spec.get("journal") or spec.get("venue") or ("学术论文报告" if has_cjk else "Research Presentation"))
+        _append_cover_frame(title, subtitle, authors_clean, affil, date_str, kicker)
+
+        if abstract:
+            abs_title = "研究摘要与核心贡献" if has_cjk else "Abstract & Core Contributions"
+            out.append(f"\\begin{{frame}}{{{_esc_tex(abs_title)}}}")
+            out.append(f"  \\yfbeamercallout{{{_esc_tex('摘要' if has_cjk else 'Overview')}}}{{{abstract}}}")
+            if keywords:
+                kw_lbl = "关键词：" if has_cjk else "Keywords: "
+                out.append(f"  \\vspace{{6pt}}{{\\footnotesize\\color{{yfMuted}}\\textbf{{{_esc_tex(kw_lbl)}}} {keywords}}}\\par")
+            out.append("\\end{frame}")
+
+        for sec in spec.get("sections") or []:
+            if not isinstance(sec, dict):
+                continue
+            sec_h = _esc_tex(str(sec.get("heading") or "Section"))
+            sec_has_code = bool(sec.get("code_blocks"))
+            frag_opt = "[fragile]" if sec_has_code else ""
+            out.append(f"\\begin{{frame}}{frag_opt}{{{sec_h}}}")
+            paras = [str(p).strip() for p in (sec.get("paragraphs") or []) if str(p).strip()]
+            if paras:
+                out.append("  \\begin{itemize}")
+                for p in paras[:4]:
+                    out.append(f"    \\item {inline_fn(p)}")
+                out.append("  \\end{itemize}")
+            for eq in (sec.get("equations") or [])[:2]:
+                eq_s = str(eq.get("latex") if isinstance(eq, dict) else eq).strip().strip("$")
+                if eq_s:
+                    out.append(f"  \\[ {eq_s} \\]")
+            for tbl in (sec.get("tables") or [])[:1]:
+                if isinstance(tbl, dict):
+                    out.append("  \\begin{center}")
+                    out.extend("    " + ln for ln in _render_beamer_table_tex(tbl, inline_fn))
+                    out.append("  \\end{center}")
+            for fig in (sec.get("figures") or [])[:1]:
+                if not isinstance(fig, dict):
+                    continue
+                subfigs = fig.get("subfigures") or []
+                if subfigs:
+                    out.append("  \\begin{columns}[T,onlytextwidth]")
+                    col_w = round(0.94 / max(len(subfigs), 1), 2)
+                    for sf in subfigs[:3]:
+                        sf_p = _stage_beamer_image(sf.get("path"), out_dir)
+                        sf_cap = str(sf.get("caption") or "")
+                        out.append(f"    \\begin{{column}}{{{col_w:.2f}\\textwidth}}")
+                        out.append("      \\centering")
+                        if sf_p:
+                            out.append(f"      \\includegraphics[width=0.94\\linewidth,height=0.38\\textheight,keepaspectratio]{{{sf_p}}}")
+                        if sf_cap:
+                            out.append(f"      \\par{{\\scriptsize\\color{{yfMuted}} {inline_fn(sf_cap)}}}")
+                        out.append("    \\end{column}")
+                    out.append("  \\end{columns}")
+                else:
+                    fp = _stage_beamer_image(fig.get("path"), out_dir)
+                    if fp:
+                        out.append("  \\begin{center}")
+                        out.append(f"    \\includegraphics[width=0.72\\textwidth,height=0.42\\textheight,keepaspectratio]{{{fp}}}")
+                        if fig.get("caption"):
+                            out.append(f"    \\par{{\\scriptsize\\color{{yfMuted}} {inline_fn(str(fig['caption']))}}}")
+                        out.append("  \\end{center}")
+            for cb in (sec.get("code_blocks") or [])[:1]:
+                if isinstance(cb, dict) and cb.get("code"):
+                    lang = _LISTINGS_LANG_MAP.get(str(cb.get("lang") or cb.get("language") or "").lower(), "")
+                    opts = ["style=yfcode"]
+                    if lang:
+                        opts.append(f"language={lang}")
+                    if cb.get("caption"):
+                        opts.append(f"caption={{{_esc_tex(str(cb['caption']))}}}")
+                    if cb.get("label"):
+                        opts.append(f"label={{{str(cb['label']).strip()}}}")
+                    out.append(f"  \\begin{{lstlisting}}[{','.join(opts)}]")
+                    out.append(str(cb["code"]).rstrip("\n"))
+                    out.append("  \\end{lstlisting}")
+            out.append("\\end{frame}")
+
+        if spec.get("references"):
+            _append_refs_frame(spec["references"])
+
+    return out
+
+
 def generate_latex_project(
     spec: dict[str, Any],
     out_dir: Path,
@@ -1027,6 +1403,68 @@ def generate_latex_project(
             + "  }\\par\\vspace{5pt}%\n"
             + "}\n"
         )
+    elif tpl == "academic-beamer":
+        beamer_cjk = (
+            "\\usepackage{xeCJK}\n"
+            "\\IfFontExistsTF{Microsoft YaHei}{\\setCJKsansfont{Microsoft YaHei}\\setCJKmainfont{Microsoft YaHei}}{%\n"
+            "  \\IfFontExistsTF{SimHei}{\\setCJKsansfont{SimHei}\\setCJKmainfont{SimHei}}{%\n"
+            "    \\IfFontExistsTF{Noto Sans CJK SC}{\\setCJKsansfont{Noto Sans CJK SC}\\setCJKmainfont{Noto Sans CJK SC}}{}%\n"
+            "  }%\n"
+            "}\n"
+            if has_cjk
+            else ""
+        )
+        beamer_short = _esc_tex(_smart_short_title(str(spec.get("title") or "Academic Presentation"), max_len=46))
+        preamble = (
+            "\\documentclass[aspectratio=169,11pt]{beamer}\n"
+            + beamer_cjk
+            + "\\usepackage{amsmath,amssymb,booktabs,tikz}\n"
+            + "\\input{yf-colors.tex}\n"
+            + "\\setbeamertemplate{navigation symbols}{}\n"
+            + "\\setbeamercolor{normal text}{fg=yfInk,bg=white}\n"
+            + "\\setbeamercolor{structure}{fg=yfAccentDark}\n"
+            + "\\setbeamercolor{frametitle}{fg=yfInk,bg=white}\n"
+            + "\\setbeamercolor{framesubtitle}{fg=yfMuted}\n"
+            + "\\setbeamercolor{item}{fg=yfAccent}\n"
+            + "\\setbeamercolor{block title}{fg=yfAccentDark,bg=yfBg}\n"
+            + "\\setbeamercolor{block body}{fg=yfInk,bg=yfBg}\n"
+            + "\\setbeamertemplate{itemize item}{\\color{yfAccent}\\scriptsize$\\blacktriangleright$}\n"
+            + "\\setbeamertemplate{frametitle}{%\n"
+            + "  \\nointerlineskip%\n"
+            + "  \\begin{beamercolorbox}[wd=\\paperwidth,ht=1.05cm,dp=0.22cm,leftskip=0.7cm,rightskip=0.7cm]{frametitle}%\n"
+            + "    {\\large\\bfseries\\color{yfInk}\\insertframetitle}%\n"
+            + "    \\ifx\\insertframesubtitle\\@empty\\else\\par\\vspace{1pt}{\\scriptsize\\color{yfMuted}\\insertframesubtitle}\\fi%\n"
+            + "  \\end{beamercolorbox}%\n"
+            + "  \\nointerlineskip%\n"
+            + "  \\begin{tikzpicture}[remember picture,overlay]\n"
+            + "    \\pgfmathsetmacro{\\yfprog}{min(1,max(0.05,\\insertframenumber/max(1,\\inserttotalframenumber)))}\n"
+            + "    \\fill[yfBorder] (0,0) rectangle (\\paperwidth,1.6pt);\n"
+            + "    \\fill[yfAccent] (0,0) rectangle (\\yfprog*\\paperwidth,1.6pt);\n"
+            + "  \\end{tikzpicture}%\n"
+            + "  \\vspace{4pt}%\n"
+            + "}\n"
+            + "\\setbeamertemplate{footline}{%\n"
+            + "  \\leavevmode%\n"
+            + "  \\hbox{%\n"
+            + "    \\begin{beamercolorbox}[wd=0.78\\paperwidth,ht=0.55cm,dp=0.22cm,leftskip=0.7cm]{normal text}%\n"
+            + f"      {{\\scriptsize\\color{{yfMuted}}{beamer_short}}}%\n"
+            + "    \\end{beamercolorbox}%\n"
+            + "    \\begin{beamercolorbox}[wd=0.22\\paperwidth,ht=0.55cm,dp=0.22cm,rightskip=0.7cm]{normal text}%\n"
+            + "      \\hfill{\\scriptsize\\bfseries\\color{yfAccentDark}\\insertframenumber\\,/\\,\\inserttotalframenumber}%\n"
+            + "    \\end{beamercolorbox}%\n"
+            + "  }%\n"
+            + "}\n"
+            + "\\newcommand{\\yfbeamercallout}[2]{%\n"
+            + "  \\par\\vspace{4pt}\\noindent\n"
+            + "  {\\color{yfAccent}\\vrule width 2.6pt}%\n"
+            + "  \\colorbox{yfBg}{%\n"
+            + "    \\parbox{\\dimexpr\\linewidth-2.6pt-2\\fboxsep\\relax}{%\n"
+            + "      {\\footnotesize\\bfseries\\color{yfAccentDark}#1}\\par\\vspace{2pt}%\n"
+            + "      {\\small\\color{yfInk}#2}%\n"
+            + "    }%\n"
+            + "  }\\par\\vspace{4pt}%\n"
+            + "}\n"
+        )
     else:  # arxiv
         preamble = (
             "\\documentclass[11pt,a4paper]{article}\n"
@@ -1036,7 +1474,7 @@ def generate_latex_project(
             + "\\input{yf-colors.tex}\n"
             + "\\hypersetup{colorlinks=true,linkcolor=yfAccent,citecolor=yfAccentDark,urlcolor=yfAccent}\n"
         )
-    if subcap_pkg:
+    if subcap_pkg and tpl != "academic-beamer":
         preamble += subcap_pkg
     if listings_block:
         preamble += listings_block
@@ -1050,7 +1488,7 @@ def generate_latex_project(
                 f"  \\renewcommand{{\\thelstlisting}}{{\\arabic{{section}}{sep}\\arabic{{lstlisting}}}}%\n"
                 "}\n"
             )
-    if has_callout:
+    if has_callout and tpl != "academic-beamer":
         if thesis_meta and thesis_meta.get("chapter_numbering"):
             sep = thesis_meta["number_sep"]
             callout_counters = (
@@ -1818,6 +2256,23 @@ def generate_latex_project(
                 if rev_txt:
                     rev_hdr = f"Revised Manuscript Excerpt ({loc})" if loc else "Revised Manuscript Excerpt"
                     doc_lines.append(f"\\rebrevision{{{_esc_tex(rev_hdr)}}}{{{_inline(rev_txt)}}}")
+    elif tpl == "academic-beamer":
+        beamer_author_clean = re.sub(r"\s*\\and\s*", ", ", authors_tex)
+        doc_lines.extend(
+            _render_academic_beamer_body_tex(
+                spec,
+                out_dir=out_dir,
+                has_cjk=has_cjk,
+                inline_fn=_inline,
+                title=title,
+                subtitle=_esc_tex(spec.get("subtitle") or ""),
+                authors_clean=beamer_author_clean,
+                affil=affil,
+                date_str=date_str,
+                abstract=abstract,
+                keywords=keywords,
+            )
+        )
     else:
         doc_lines.extend([
             f"\\title{{{title}}}",
@@ -1836,18 +2291,19 @@ def generate_latex_project(
             if keywords_en:
                 doc_lines.append(f"\\noindent\\textbf{{Keywords: }}{keywords_en}\\par\\medskip")
 
-    doc_lines.append("\n".join(sections_tex))
-    if cite_block:
-        if is_thesis and thesis_meta and thesis_meta["formal_thesis_mode"]:
-            doc_lines.append("\\clearpage")
-        doc_lines.append(cite_block)
-    if thesis_meta and thesis_meta.get("acknowledgements"):
-        ack_paras = [ln.strip() for ln in str(thesis_meta["acknowledgements"]).splitlines() if ln.strip()]
-        doc_lines.extend([
-            "\\clearpage",
-            "\\section*{致\\quad 谢}",
-            "\\addcontentsline{toc}{section}{致谢}",
-        ] + [_inline(p) for p in ack_paras])
+    if tpl != "academic-beamer":
+        doc_lines.append("\n".join(sections_tex))
+        if cite_block:
+            if is_thesis and thesis_meta and thesis_meta["formal_thesis_mode"]:
+                doc_lines.append("\\clearpage")
+            doc_lines.append(cite_block)
+        if thesis_meta and thesis_meta.get("acknowledgements"):
+            ack_paras = [ln.strip() for ln in str(thesis_meta["acknowledgements"]).splitlines() if ln.strip()]
+            doc_lines.extend([
+                "\\clearpage",
+                "\\section*{致\\quad 谢}",
+                "\\addcontentsline{toc}{section}{致谢}",
+            ] + [_inline(p) for p in ack_paras])
     doc_lines.append("\\end{document}\n")
 
     tex_path = out_dir / "main.tex"

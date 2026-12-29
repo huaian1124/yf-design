@@ -1,6 +1,6 @@
-# LaTeX 论文（17 模板含国内 6 校、国际 3 顶刊、国自然、简历与审稿回复信）编译规范（v5.23.0）
+# LaTeX 论文（18 模板含国内 6 校、国际 3 顶刊、国自然、简历、回复信与答辩 Beamer）编译规范（v5.27.0）
 
-## 17 套内置零 Tailwind OKLCH 模板（100% 离线兼容 Tectonic）
+## 18 套内置零 Tailwind OKLCH 模板（100% 离线兼容 Tectonic）
 
 | 模板名 | 适用场景 | 特性说明 |
 | --- | --- | --- |
@@ -21,6 +21,7 @@
 | `nsfc-proposal` | 国家自然科学基金正文参考版式 | 借鉴 `NSFC-LaTex`：`ctexart`、浅蓝层级标题 `（一）`/`1.`/`(1)`、楷体填写提纲提示、三线表与 GB/T 7714（正式申报前请核对当年官方 Word 模板） |
 | `academic-cv` | 单源中英双语学术简历 | 借鉴 `rendercv`/`Awesome-CV`：模块化教育/任职/基金/论文自动加粗本人姓名、联络栏，同步兼容 `pdf_builder.py` 导出 HTML/PDF |
 | `rebuttal` | 审稿意见逐条回复信 | 借鉴 `ReplyTeX`/`latex-rebuttal`：支持 `double-blind`/`single-blind` 切换、首页修改索引三线表、审稿/回复/修改摘录色条框，纯原生离线 Tectonic 编译并同步兼容 `pdf_builder.py` |
+| `academic-beamer` | 16:9 学术答辩/顶会幻灯片 | 借鉴 Metropolis 极简风格：原生 `beamer` 16:9 宽屏进度条、封面/章节/两栏/公式/三线表/文献帧，自动兼容常规论文 `sections` 分帧，离线 Tectonic 真编译并同步兼容 `pdf_builder.py` |
 
 > 高校模板均由 `scripts/thesis_presets.py` + `scripts/gbt7714.py` 驱动，基于离线缓存完备的 `ctexart`+`\ctexset`+`amsmath`+零宏包依赖 `thebibliography`（同时写出 `references.bib` 备份），无需额外宏包即可通过 Tectonic 纯离线真编译；XeLaTeX 分支自动按需执行 `bibtex` + 多遍编译。
 
@@ -28,7 +29,7 @@
 
 1. **代码块、学术高频块、多子图、交叉引用与表注**：存在 `code_blocks` 时自动加载 `listings` 并定义与 `yf-colors.tex` 一致的 `yfcode` 样式，代码正文原样输出不转义（未识别语言省略 `language=` 防 TeX 报错）；支持 `ordered_bullets` 有序列表、`callouts`（`theorem`/`lemma`/`algorithm`/`note` 五模板全兼容环境与 `@thm:`/`@lem:`/`@alg:`/`@note:` 交叉引用）、`figures[].subfigures` 按需加载 `subcaption` 输出 `(a)(b)` 子图题注与 `\label`、`@fig:`/`@tab:`/`@eq:` → `\ref`/`\eqref`、`[^1]` → `\footnote{}` 及表格 `header_groups`（`\multicolumn` + `\cmidrule(lr)`）与表底 `note` 注脚。
 2. **静态 Linter（`lint`）**：自动跳过 `\begin{lstlisting}...\end{lstlisting}` 正文防止代码 `{}`/`%` 误报，拦截花括号失衡、`\begin`/`\end` 错配、`.bib` 未定义 `\cite`、缺失 `\includegraphics`、占位符残留，并预警表格竖线 `|` 与未定义 `\ref`/`\eqref`（第 7 项非阻塞 `undefined-ref` 预警）。
-3. **文内引用 ↔ 参考文献双向交叉核对（`gbt7714.py cross-check`）**：自动剥离 Markdown 代码块、行内代码、LaTeX `lstlisting`/`verbatim` 与注释后提取 `[@key]`/`[cite:key]`/`\cite{...}`/`\citep`/`\citet`，精准检出缺失引用条目（`missing_in_bib`）、未被引幽灵文献（`uncited_in_bib`）与 `.bib` 重复键（`duplicate_bib_keys`），支持 `--strict` 门禁。
+3. **文内引用 ↔ 参考文献双向核对与多格式互转去重（`gbt7714.py cross-check / convert / dedupe`）**：`cross-check` 自动剥离代码块与注释后提取引文键并检出缺失/未被引/重复键；**`convert`** 纯标准库实现 BibTeX ↔ RIS ↔ CSL-JSON 六向无损互转；**`dedupe`** 跨异构文件按 DOI/arXiv 与归一化标题+首作者+年份两级智能去重并自动补全最全字段。
 4. **日志诊断 + 视觉审计（`--visual-audit`）**：调用 Tectonic `--keep-logs` / XeLaTeX 真编译后解析 `.log`（`Overfull \hbox`、未定义引用与致命错误）；开启 `--visual-audit` 时自动执行 `inspect_pdf` + 逐页栅格化 + 灰度对照图（白底页沿用 `(dark_pct + mid_pct) > 0.05` 墨色判定）；无 TeX 编译器时 `--fallback-pdf --spec paper.json` 透传视觉审计。
 
 ## 常用命令
@@ -36,6 +37,8 @@
 ```powershell
 python -X utf8 "<技能目录>/scripts/latex_builder.py" generate paper.json --out-dir dist/tex --template neurips --palette academic-paper
 python -X utf8 "<技能目录>/scripts/gbt7714.py" cross-check --text paper.md --bib refs.bib --strict
+python -X utf8 "<技能目录>/scripts/gbt7714.py" convert refs.bib --out dist/refs.ris --json
+python -X utf8 "<技能目录>/scripts/gbt7714.py" dedupe refs_a.bib refs_b.ris refs_c.json --out dist/merged.bib --json
 python -X utf8 "<技能目录>/scripts/latex_builder.py" lint dist/tex/main.tex
 python -X utf8 "<技能目录>/scripts/latex_builder.py" build dist/tex/main.tex --spec paper.json --fallback-pdf --visual-audit --out dist/tex/main.pdf
 ```

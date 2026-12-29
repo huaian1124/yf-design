@@ -1093,8 +1093,720 @@ def cross_check_citations(
     }
 
 
+_RIS_TO_BIB_TYPE: dict[str, str] = {
+    "JOUR": "article",
+    "EJOUR": "article",
+    "BOOK": "book",
+    "EBOOK": "book",
+    "CHAP": "inbook",
+    "CONF": "inproceedings",
+    "CPAPER": "inproceedings",
+    "THES": "phdthesis",
+    "RPRT": "techreport",
+    "STAND": "standard",
+    "STD": "standard",
+    "PAT": "patent",
+    "NEWS": "newspaper",
+    "DATA": "dataset",
+    "COMP": "software",
+    "ELEC": "online",
+    "GEN": "misc",
+}
+
+_BIB_TO_RIS_TYPE: dict[str, str] = {
+    "article": "JOUR",
+    "book": "BOOK",
+    "inbook": "CHAP",
+    "inproceedings": "CONF",
+    "conference": "CONF",
+    "incollection": "CHAP",
+    "phdthesis": "THES",
+    "mastersthesis": "THES",
+    "thesis": "THES",
+    "techreport": "RPRT",
+    "report": "RPRT",
+    "standard": "STAND",
+    "patent": "PAT",
+    "newspaper": "NEWS",
+    "dataset": "DATA",
+    "software": "COMP",
+    "online": "ELEC",
+    "electronic": "ELEC",
+    "misc": "GEN",
+}
+
+_CSL_TO_BIB_TYPE: dict[str, str] = {
+    "article-journal": "article",
+    "article": "article",
+    "book": "book",
+    "chapter": "inbook",
+    "paper-conference": "inproceedings",
+    "thesis": "phdthesis",
+    "report": "techreport",
+    "standard": "standard",
+    "patent": "patent",
+    "article-newspaper": "newspaper",
+    "dataset": "dataset",
+    "software": "software",
+    "webpage": "online",
+    "document": "misc",
+}
+
+_BIB_TO_CSL_TYPE: dict[str, str] = {
+    "article": "article-journal",
+    "book": "book",
+    "inbook": "chapter",
+    "inproceedings": "paper-conference",
+    "conference": "paper-conference",
+    "incollection": "chapter",
+    "phdthesis": "thesis",
+    "mastersthesis": "thesis",
+    "thesis": "thesis",
+    "techreport": "report",
+    "report": "report",
+    "standard": "standard",
+    "patent": "patent",
+    "newspaper": "article-newspaper",
+    "dataset": "dataset",
+    "software": "software",
+    "online": "webpage",
+    "electronic": "webpage",
+    "misc": "document",
+}
+
+
+def _generate_cite_key(entry: dict[str, Any], index: int = 1) -> str:
+    """为缺少引用键的文献条目生成确定性可读 citation key。"""
+    authors = _split_authors(entry.get("author"))
+    first_tok = "ref"
+    if authors:
+        a0 = authors[0].strip()
+        if CJK_RE.search(a0):
+            first_tok = re.sub(r"[^A-Za-z0-9\u4e00-\u9fff]", "", a0)[:4] or "ref"
+        else:
+            last, _ = _parse_en_author(a0)
+            first_tok = re.sub(r"[^a-z0-9]", "", last.lower()) or "ref"
+    yr = re.sub(r"[^0-9]", "", str(entry.get("year") or ""))[:4] or "nd"
+    title_words = re.findall(r"[A-Za-z0-9]+|[\u4e00-\u9fff]{1,2}", str(entry.get("title") or ""))
+    tw = title_words[0].lower() if title_words else f"item{index}"
+    return f"{first_tok}{yr}{tw}"
+
+
+def parse_ris(text: str) -> list[dict[str, Any]]:
+    """纯标准库 RIS 文献解析器：支持多作者 AU/A1、起止页码 SP/EP、DOI、URL 与中英文条目。"""
+    entries: list[dict[str, Any]] = []
+    cur: dict[str, Any] | None = None
+    cur_authors: list[str] = []
+    last_tag: str | None = None
+    tag_re = re.compile(r"^([A-Z0-9]{2})\s{1,2}-\s?(.*)$")
+
+    def _flush(idx_num: int) -> None:
+        nonlocal cur, cur_authors, last_tag
+        if not cur:
+            return
+        if cur_authors:
+            cur["author"] = " and ".join(cur_authors)
+        sp = str(cur.pop("_sp", "") or "").strip()
+        ep = str(cur.pop("_ep", "") or "").strip()
+        if sp and ep:
+            cur["pages"] = f"{sp}-{ep}"
+        elif sp:
+            cur["pages"] = sp
+        t2 = str(cur.pop("_t2", "") or "").strip()
+        if t2:
+            if cur.get("entry_type") in ("inproceedings", "inbook", "incollection"):
+                cur.setdefault("booktitle", t2)
+            else:
+                cur.setdefault("journal", t2)
+        if not cur.get("key"):
+            cur["key"] = _generate_cite_key(cur, idx_num)
+        entries.append(normalize_entry(cur))
+        cur = None
+        cur_authors = []
+        last_tag = None
+
+    for raw_line in text.splitlines():
+        line = raw_line.rstrip("\r\n")
+        m = tag_re.match(line)
+        if m:
+            tag, val = m.group(1), m.group(2).strip()
+            if tag == "TY":
+                if cur is not None:
+                    _flush(len(entries) + 1)
+                etype = _RIS_TO_BIB_TYPE.get(val.upper(), "misc")
+                cur = {"entry_type": etype, "type": etype}
+                cur_authors = []
+                last_tag = tag
+                continue
+            if tag == "ER":
+                _flush(len(entries) + 1)
+                continue
+            if cur is None:
+                continue
+            last_tag = tag
+            if not val:
+                continue
+            if tag in ("AU", "A1"):
+                cur_authors.append(val)
+            elif tag in ("TI", "T1"):
+                cur["title"] = val
+            elif tag in ("JO", "JF", "J2"):
+                cur["journal"] = val
+            elif tag == "T2":
+                cur["_t2"] = val
+            elif tag in ("PY", "Y1"):
+                m_yr = re.search(r"(\d{4})", val)
+                if m_yr:
+                    cur["year"] = m_yr.group(1)
+                cur["date"] = val
+            elif tag == "VL":
+                cur["volume"] = val
+            elif tag == "IS":
+                cur["number"] = val
+            elif tag == "SP":
+                cur["_sp"] = val
+            elif tag == "EP":
+                cur["_ep"] = val
+            elif tag == "PB":
+                cur["publisher"] = val
+            elif tag == "CY":
+                cur["address"] = val
+            elif tag == "DO":
+                cur["doi"] = val
+            elif tag == "UR":
+                cur["url"] = val
+            elif tag == "ID":
+                cur["key"] = val
+            elif tag == "AB":
+                cur["abstract"] = val
+            elif tag in ("N1", "M1", "M3"):
+                m_ax = re.search(r"arxiv\s*:\s*([A-Za-z0-9.\-/]+)", val, re.IGNORECASE)
+                if m_ax:
+                    cur["eprint"] = m_ax.group(1)
+                    cur["archiveprefix"] = "arXiv"
+                elif tag == "N1" and "note" not in cur:
+                    cur["note"] = val
+        elif cur is not None and last_tag in ("TI", "T1", "AB") and line.strip():
+            key_map = {"TI": "title", "T1": "title", "AB": "abstract"}
+            target = key_map[last_tag]
+            cur[target] = (str(cur.get(target, "")) + " " + line.strip()).strip()
+
+    if cur is not None:
+        _flush(len(entries) + 1)
+    return entries
+
+
+def export_ris(entries: list[dict[str, Any]]) -> str:
+    """将标准化文献列表导出为标准 RIS 格式文本。"""
+    blocks: list[str] = []
+    for idx, raw in enumerate(entries, start=1):
+        e = normalize_entry(raw, fallback_key=f"ref{idx}")
+        etype = str(e.get("entry_type") or e.get("type") or "misc").lower()
+        ris_ty = _BIB_TO_RIS_TYPE.get(etype, "GEN")
+        lines = [f"TY  - {ris_ty}"]
+        if e.get("key"):
+            lines.append(f"ID  - {e['key']}")
+        for au in _split_authors(e.get("author")):
+            lines.append(f"AU  - {au}")
+        if e.get("title"):
+            lines.append(f"TI  - {e['title']}")
+        if e.get("journal"):
+            lines.append(f"JO  - {e['journal']}")
+        elif e.get("booktitle"):
+            lines.append(f"T2  - {e['booktitle']}")
+        if e.get("year"):
+            lines.append(f"PY  - {e['year']}")
+        if e.get("volume"):
+            lines.append(f"VL  - {e['volume']}")
+        if e.get("number"):
+            lines.append(f"IS  - {e['number']}")
+        pages = str(e.get("pages") or "").strip()
+        if pages:
+            m_pg = re.match(r"^([^\-\u2013\u2014]+?)\s*[\-\u2013\u2014]+\s*(.+)$", pages)
+            if m_pg:
+                lines.append(f"SP  - {m_pg.group(1).strip()}")
+                lines.append(f"EP  - {m_pg.group(2).strip()}")
+            else:
+                lines.append(f"SP  - {pages}")
+        if e.get("publisher"):
+            lines.append(f"PB  - {e['publisher']}")
+        if e.get("address"):
+            lines.append(f"CY  - {e['address']}")
+        if e.get("doi"):
+            lines.append(f"DO  - {e['doi']}")
+        if e.get("url"):
+            lines.append(f"UR  - {e['url']}")
+        if e.get("eprint"):
+            prefix = str(e.get("archiveprefix") or "arXiv")
+            lines.append(f"N1  - {prefix}:{e['eprint']}")
+        elif e.get("note"):
+            lines.append(f"N1  - {e['note']}")
+        if e.get("abstract"):
+            lines.append(f"AB  - {e['abstract']}")
+        lines.append("ER  - ")
+        blocks.append("\n".join(lines))
+    return "\n\n".join(blocks) + ("\n" if blocks else "")
+
+
+def parse_csl_json(text_or_obj: str | list[Any] | dict[str, Any]) -> list[dict[str, Any]]:
+    """纯标准库 CSL-JSON 文献解析器：支持字符串、列表或含 items/references 的 JSON 对象。"""
+    if isinstance(text_or_obj, str):
+        obj = json.loads(text_or_obj)
+    else:
+        obj = text_or_obj
+    if isinstance(obj, dict):
+        items = obj.get("items") or obj.get("references") or [obj]
+    elif isinstance(obj, list):
+        items = obj
+    else:
+        raise ValueError("CSL-JSON 输入必须为数组或包含 items/references 的对象")
+
+    entries: list[dict[str, Any]] = []
+    for idx, item in enumerate(items, start=1):
+        if not isinstance(item, dict):
+            continue
+        csl_ty = str(item.get("type") or "document").strip().lower()
+        etype = _CSL_TO_BIB_TYPE.get(csl_ty, "misc")
+        raw: dict[str, Any] = {"entry_type": etype, "type": etype}
+        if item.get("id"):
+            raw["key"] = str(item["id"]).strip()
+
+        # 解析作者数组
+        au_list = item.get("author")
+        if isinstance(au_list, list):
+            parsed_aus: list[str] = []
+            for a in au_list:
+                if isinstance(a, dict):
+                    if a.get("literal"):
+                        parsed_aus.append(str(a["literal"]).strip())
+                    else:
+                        fam = str(a.get("family") or "").strip()
+                        giv = str(a.get("given") or "").strip()
+                        if CJK_RE.search(fam + giv):
+                            parsed_aus.append(f"{fam}{giv}".strip())
+                        elif fam and giv:
+                            parsed_aus.append(f"{fam}, {giv}")
+                        elif fam or giv:
+                            parsed_aus.append(fam or giv)
+                elif isinstance(a, str) and a.strip():
+                    parsed_aus.append(a.strip())
+            if parsed_aus:
+                raw["author"] = " and ".join(parsed_aus)
+        elif isinstance(au_list, str) and au_list.strip():
+            raw["author"] = au_list.strip()
+
+        if item.get("title"):
+            raw["title"] = str(item["title"]).strip()
+        container = str(item.get("container-title") or "").strip()
+        if container:
+            if etype in ("inproceedings", "inbook", "incollection"):
+                raw["booktitle"] = container
+            else:
+                raw["journal"] = container
+        if item.get("publisher"):
+            raw["publisher"] = str(item["publisher"]).strip()
+        if item.get("publisher-place"):
+            raw["address"] = str(item["publisher-place"]).strip()
+        if item.get("volume"):
+            raw["volume"] = str(item["volume"]).strip()
+        if item.get("issue"):
+            raw["number"] = str(item["issue"]).strip()
+        if item.get("page"):
+            raw["pages"] = str(item["page"]).strip()
+        if item.get("DOI") or item.get("doi"):
+            raw["doi"] = str(item.get("DOI") or item.get("doi")).strip()
+        if item.get("URL") or item.get("url"):
+            raw["url"] = str(item.get("URL") or item.get("url")).strip()
+        if item.get("abstract"):
+            raw["abstract"] = str(item["abstract"]).strip()
+        if item.get("note"):
+            note_s = str(item["note"]).strip()
+            m_ax = re.search(r"arxiv\s*:\s*([A-Za-z0-9.\-/]+)", note_s, re.IGNORECASE)
+            if m_ax:
+                raw["eprint"] = m_ax.group(1)
+                raw["archiveprefix"] = "arXiv"
+            else:
+                raw["note"] = note_s
+
+        issued = item.get("issued")
+        if isinstance(issued, dict):
+            dp = issued.get("date-parts")
+            if isinstance(dp, list) and dp and isinstance(dp[0], list) and dp[0]:
+                raw["year"] = str(dp[0][0])
+            elif issued.get("raw"):
+                m_yr = re.search(r"(\d{4})", str(issued["raw"]))
+                if m_yr:
+                    raw["year"] = m_yr.group(1)
+        elif item.get("year"):
+            raw["year"] = str(item["year"]).strip()
+
+        if not raw.get("key"):
+            raw["key"] = _generate_cite_key(raw, idx)
+        entries.append(normalize_entry(raw))
+    return entries
+
+
+def export_csl_json(entries: list[dict[str, Any]]) -> str:
+    """将标准化文献列表导出为标准 CSL-JSON 字符串。"""
+    out_items: list[dict[str, Any]] = []
+    for idx, raw in enumerate(entries, start=1):
+        e = normalize_entry(raw, fallback_key=f"ref{idx}")
+        etype = str(e.get("entry_type") or e.get("type") or "misc").lower()
+        csl: dict[str, Any] = {
+            "id": str(e.get("key") or _generate_cite_key(e, idx)),
+            "type": _BIB_TO_CSL_TYPE.get(etype, "document"),
+        }
+        if e.get("title"):
+            csl["title"] = e["title"]
+        authors = _split_authors(e.get("author"))
+        if authors:
+            csl_aus: list[dict[str, str]] = []
+            for a in authors:
+                a_clean = a.strip()
+                if CJK_RE.search(a_clean):
+                    if len(a_clean) in (2, 3, 4) and not _CORPORATE_WORD_RE.search(a_clean):
+                        csl_aus.append({"family": a_clean[:1], "given": a_clean[1:]})
+                    else:
+                        csl_aus.append({"literal": a_clean})
+                elif "," in a_clean:
+                    fam, giv = [p.strip() for p in a_clean.split(",", 1)]
+                    csl_aus.append({"family": fam, "given": giv} if giv else {"family": fam})
+                else:
+                    toks = a_clean.split()
+                    if len(toks) >= 2:
+                        csl_aus.append({"family": toks[-1], "given": " ".join(toks[:-1])})
+                    else:
+                        csl_aus.append({"literal": a_clean})
+            csl["author"] = csl_aus
+        container = e.get("journal") or e.get("booktitle") or e.get("newspaper")
+        if container:
+            csl["container-title"] = container
+        if e.get("publisher"):
+            csl["publisher"] = e["publisher"]
+        if e.get("address"):
+            csl["publisher-place"] = e["address"]
+        if e.get("year"):
+            m_yr = re.search(r"(\d{4})", str(e["year"]))
+            if m_yr:
+                csl["issued"] = {"date-parts": [[int(m_yr.group(1))]]}
+        if e.get("volume"):
+            csl["volume"] = str(e["volume"])
+        if e.get("number"):
+            csl["issue"] = str(e["number"])
+        if e.get("pages"):
+            csl["page"] = str(e["pages"])
+        if e.get("doi"):
+            csl["DOI"] = str(e["doi"])
+        if e.get("url"):
+            csl["URL"] = str(e["url"])
+        if e.get("eprint"):
+            prefix = str(e.get("archiveprefix") or "arXiv")
+            csl["note"] = f"{prefix}:{e['eprint']}"
+        elif e.get("note"):
+            csl["note"] = str(e["note"])
+        if e.get("abstract"):
+            csl["abstract"] = str(e["abstract"])
+        out_items.append(csl)
+    return json.dumps(out_items, ensure_ascii=False, indent=2) + "\n"
+
+
+def export_bibtex(entries: list[dict[str, Any]]) -> str:
+    """将标准化文献列表导出为规范 BibTeX 文本（确保引用键唯一且字段有序）。"""
+    field_order = (
+        "author", "title", "journal", "booktitle", "publisher", "address",
+        "school", "institution", "year", "volume", "number", "pages",
+        "doi", "url", "urldate", "eprint", "archiveprefix", "note", "abstract",
+    )
+    used_keys: set[str] = set()
+    blocks: list[str] = []
+    for idx, raw in enumerate(entries, start=1):
+        e = normalize_entry(raw, fallback_key=f"ref{idx}")
+        etype = str(e.get("entry_type") or e.get("type") or "misc").lower()
+        base_key = str(e.get("key") or _generate_cite_key(e, idx)).strip() or f"ref{idx}"
+        key = base_key
+        suffix = 2
+        while key in used_keys:
+            key = f"{base_key}_{suffix}"
+            suffix += 1
+        used_keys.add(key)
+
+        lines = [f"@{etype}{{{key},"]
+        for fname in field_order:
+            val = e.get(fname)
+            if val is None or val == "" or val == []:
+                continue
+            if fname == "author" and isinstance(val, list):
+                val_str = " and ".join(str(x).strip() for x in val if str(x).strip())
+            else:
+                val_str = str(val).strip()
+            if val_str:
+                lines.append(f"  {fname} = {{{val_str}}},")
+        lines.append("}")
+        blocks.append("\n".join(lines))
+    return "\n\n".join(blocks) + ("\n" if blocks else "")
+
+
+def _detect_ref_format(path: Path | None, text: str | None = None, explicit: str = "auto") -> str:
+    """自动推断参考文献格式（bibtex / ris / csl-json）。"""
+    fmt = str(explicit or "auto").strip().lower()
+    if fmt in ("bib", "bibtex"):
+        return "bibtex"
+    if fmt == "ris":
+        return "ris"
+    if fmt in ("csl", "csl-json", "csl_json", "json"):
+        return "csl-json"
+    if path is not None:
+        suf = path.suffix.lower()
+        if suf == ".bib":
+            return "bibtex"
+        if suf == ".ris":
+            return "ris"
+        if suf in (".json", ".csljson"):
+            return "csl-json"
+    if text is not None:
+        s = text.lstrip()
+        if s.startswith("[") or s.startswith("{"):
+            return "csl-json"
+        if re.search(r"^TY\s{1,2}-", s, re.MULTILINE):
+            return "ris"
+        if "@" in s:
+            return "bibtex"
+    return "bibtex"
+
+
+def _parse_by_format(text: str, fmt: str) -> list[dict[str, Any]]:
+    if fmt == "bibtex":
+        return parse_bibtex_entries(text)
+    if fmt == "ris":
+        return parse_ris(text)
+    if fmt == "csl-json":
+        return parse_csl_json(text)
+    raise ValueError(f"不支持的文献格式: {fmt}")
+
+
+def _export_by_format(entries: list[dict[str, Any]], fmt: str) -> str:
+    if fmt == "bibtex":
+        return export_bibtex(entries)
+    if fmt == "ris":
+        return export_ris(entries)
+    if fmt == "csl-json":
+        return export_csl_json(entries)
+    raise ValueError(f"不支持的导出格式: {fmt}")
+
+
+def convert_references(
+    input_path: str | Path,
+    output_path: str | Path,
+    *,
+    from_format: str = "auto",
+    to_format: str = "auto",
+) -> dict[str, Any]:
+    """执行 BibTeX ↔ RIS ↔ CSL-JSON 六向文献格式互转并写出目标文件。"""
+    in_p = Path(input_path)
+    out_p = Path(output_path)
+    raw_text = in_p.read_text(encoding="utf-8-sig")
+    src_fmt = _detect_ref_format(in_p, raw_text, from_format)
+    dst_fmt = _detect_ref_format(out_p, None, to_format)
+
+    entries = _parse_by_format(raw_text, src_fmt)
+    exported = _export_by_format(entries, dst_fmt)
+    out_p.parent.mkdir(parents=True, exist_ok=True)
+    out_p.write_text(exported, encoding="utf-8")
+
+    return {
+        "ok": True,
+        "from_format": src_fmt,
+        "to_format": dst_fmt,
+        "count": len(entries),
+        "input": str(in_p),
+        "output": str(out_p),
+    }
+
+
+def _norm_doi(entry: dict[str, Any]) -> str:
+    raw = str(entry.get("doi") or "").strip().lower()
+    if not raw:
+        return ""
+    raw = re.sub(r"^https?://(?:dx\.)?doi\.org/", "", raw)
+    raw = re.sub(r"^doi\s*:\s*", "", raw)
+    return raw.strip().rstrip(".")
+
+
+def _norm_arxiv(entry: dict[str, Any]) -> str:
+    cand = str(entry.get("eprint") or "").strip()
+    if not cand:
+        for fld in ("url", "note", "doi"):
+            m = re.search(r"arxiv(?:\.org/abs/|\s*:\s*)([0-9]{4}\.[0-9]{4,5}|[a-z\-]+/[0-9]{7})", str(entry.get(fld) or ""), re.IGNORECASE)
+            if m:
+                cand = m.group(1)
+                break
+    if not cand:
+        return ""
+    cand = re.sub(r"^arxiv\s*:\s*", "", cand, flags=re.IGNORECASE).strip().lower()
+    cand = re.sub(r"v\d+$", "", cand)
+    return cand
+
+
+def _norm_title_author_year(entry: dict[str, Any]) -> str:
+    title = str(entry.get("title") or "").strip().lower()
+    title_norm = re.sub(r"[^\w\u4e00-\u9fff]+", "", title)
+    year = re.sub(r"[^0-9]", "", str(entry.get("year") or ""))[:4]
+    authors = _split_authors(entry.get("author"))
+    first_surname = ""
+    if authors:
+        a0 = authors[0].strip()
+        if CJK_RE.search(a0):
+            first_surname = re.sub(r"\s+", "", a0)
+        else:
+            last, _ = _parse_en_author(a0)
+            first_surname = re.sub(r"[^a-z0-9]", "", last.lower())
+    if not title_norm or not year:
+        return ""
+    return f"{title_norm}|{first_surname}|{year}"
+
+
+def _entry_richness(entry: dict[str, Any]) -> tuple[int, int]:
+    """评估文献记录字段完整度，用于在重复合并时自动选取主记录。"""
+    score_fields = (
+        "author", "title", "journal", "booktitle", "publisher", "address",
+        "year", "volume", "number", "pages", "doi", "url", "eprint", "abstract",
+    )
+    filled = 0
+    total_len = 0
+    for f in score_fields:
+        v = entry.get(f)
+        if v:
+            filled += 1
+            total_len += len(str(v))
+    return filled, total_len
+
+
+def dedupe_references(
+    input_paths: list[str | Path],
+    output_path: str | Path,
+    *,
+    to_format: str = "auto",
+    report_out: str | Path | None = None,
+) -> dict[str, Any]:
+    """多源异构文献（.bib/.ris/.json）两级确定性去重与智能字段补全合并。"""
+    all_records: list[tuple[dict[str, Any], str]] = []
+    for p in input_paths:
+        ip = Path(p)
+        txt = ip.read_text(encoding="utf-8-sig")
+        fmt = _detect_ref_format(ip, txt, "auto")
+        for ent in _parse_by_format(txt, fmt):
+            all_records.append((ent, str(ip)))
+
+    groups: list[dict[str, Any]] = []
+    doi_idx: dict[str, int] = {}
+    arxiv_idx: dict[str, int] = {}
+    tay_idx: dict[str, int] = {}
+
+    for ent, src in all_records:
+        d_key = _norm_doi(ent)
+        a_key = _norm_arxiv(ent)
+        t_key = _norm_title_author_year(ent)
+
+        matched_gid: int | None = None
+        match_level = ""
+        match_val = ""
+        if d_key and d_key in doi_idx:
+            matched_gid = doi_idx[d_key]
+            match_level = "doi"
+            match_val = d_key
+        elif a_key and a_key in arxiv_idx:
+            matched_gid = arxiv_idx[a_key]
+            match_level = "arxiv"
+            match_val = a_key
+        elif t_key and t_key in tay_idx:
+            matched_gid = tay_idx[t_key]
+            match_level = "title_author_year"
+            match_val = t_key
+
+        if matched_gid is None:
+            gid = len(groups)
+            groups.append({
+                "records": [(ent, src)],
+                "match_level": "",
+                "match_key": "",
+            })
+            if d_key:
+                doi_idx[d_key] = gid
+            if a_key:
+                arxiv_idx[a_key] = gid
+            if t_key:
+                tay_idx[t_key] = gid
+        else:
+            grp = groups[matched_gid]
+            grp["records"].append((ent, src))
+            if not grp["match_level"]:
+                grp["match_level"] = match_level
+                grp["match_key"] = match_val
+            if d_key and d_key not in doi_idx:
+                doi_idx[d_key] = matched_gid
+            if a_key and a_key not in arxiv_idx:
+                arxiv_idx[a_key] = matched_gid
+            if t_key and t_key not in tay_idx:
+                tay_idx[t_key] = matched_gid
+
+    unique_entries: list[dict[str, Any]] = []
+    merged_groups: list[dict[str, Any]] = []
+    merge_fields = (
+        "author", "title", "journal", "booktitle", "publisher", "address",
+        "school", "institution", "year", "volume", "number", "pages",
+        "doi", "url", "urldate", "eprint", "archiveprefix", "note", "abstract",
+    )
+
+    for grp in groups:
+        recs = grp["records"]
+        if len(recs) == 1:
+            unique_entries.append(recs[0][0])
+            continue
+        # 按字段完整度降序选主记录，并从其余重复项补全缺失字段
+        ranked = sorted(recs, key=lambda pair: _entry_richness(pair[0]), reverse=True)
+        base = dict(ranked[0][0])
+        filled_fields: list[str] = []
+        for other, _ in ranked[1:]:
+            for f in merge_fields:
+                if not base.get(f) and other.get(f):
+                    base[f] = other[f]
+                    if f not in filled_fields:
+                        filled_fields.append(f)
+        unique_entries.append(normalize_entry(base))
+        merged_groups.append({
+            "match_level": grp["match_level"],
+            "match_key": grp["match_key"],
+            "kept_key": str(base.get("key") or ""),
+            "merged_keys": [str(r[0].get("key") or "") for r in recs],
+            "sources": [r[1] for r in recs],
+            "filled_fields": filled_fields,
+        })
+
+    out_p = Path(output_path)
+    dst_fmt = _detect_ref_format(out_p, None, to_format)
+    exported = _export_by_format(unique_entries, dst_fmt)
+    out_p.parent.mkdir(parents=True, exist_ok=True)
+    out_p.write_text(exported, encoding="utf-8")
+
+    result: dict[str, Any] = {
+        "ok": True,
+        "input_count": len(all_records),
+        "unique_count": len(unique_entries),
+        "removed_duplicates": len(all_records) - len(unique_entries),
+        "merged_groups": merged_groups,
+        "to_format": dst_fmt,
+        "output": str(out_p),
+    }
+    if report_out is not None:
+        rep_p = Path(report_out)
+        rep_p.parent.mkdir(parents=True, exist_ok=True)
+        rep_p.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        result["report"] = str(rep_p)
+    return result
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="GB/T 7714-2015 参考文献解析、格式化与字段审计工具")
+    parser = argparse.ArgumentParser(description="GB/T 7714-2015 参考文献解析、格式化、互转去重与字段审计工具")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     p_fmt = sub.add_parser("format", help="格式化 BibTeX/JSON 为 GB/T 7714-2015 参考文献")
@@ -1115,7 +1827,39 @@ def main(argv: list[str] | None = None) -> int:
     p_cc.add_argument("--json", type=Path, help="输入 .json 文件（含 references 或数组）")
     p_cc.add_argument("--strict", action="store_true", help="存在未引用幽灵文献（uncited_in_bib）时也返回非零退出码")
 
+    p_conv = sub.add_parser("convert", help="BibTeX ↔ RIS ↔ CSL-JSON 六向参考文献格式互转")
+    p_conv.add_argument("input", type=Path, help="输入文献文件（.bib / .ris / .json）")
+    p_conv.add_argument("--out", "-o", type=Path, required=True, help="输出文件路径")
+    p_conv.add_argument("--from", dest="from_format", default="auto", choices=("auto", "bibtex", "ris", "csl-json"))
+    p_conv.add_argument("--to", dest="to_format", default="auto", choices=("auto", "bibtex", "ris", "csl-json"))
+
+    p_dedupe = sub.add_parser("dedupe", help="多源异构文献（.bib/.ris/.json）两级智能去重与字段补全")
+    p_dedupe.add_argument("inputs", nargs="+", type=Path, help="一个或多个输入文献文件")
+    p_dedupe.add_argument("--out", "-o", type=Path, required=True, help="去重合并后输出路径")
+    p_dedupe.add_argument("--to", dest="to_format", default="auto", choices=("auto", "bibtex", "ris", "csl-json"))
+    p_dedupe.add_argument("--report", type=Path, help="可选：输出去重合并 JSON 报告路径")
+
     args = parser.parse_args(argv)
+    if args.cmd == "convert":
+        res = convert_references(
+            args.input,
+            args.out,
+            from_format=args.from_format,
+            to_format=args.to_format,
+        )
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0 if res["ok"] else 1
+
+    if args.cmd == "dedupe":
+        res = dedupe_references(
+            args.inputs,
+            args.out,
+            to_format=args.to_format,
+            report_out=args.report,
+        )
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0 if res["ok"] else 1
+
     if args.cmd == "cross-check":
         source_text = args.text.read_text(encoding="utf-8-sig")
         if args.bib is not None:

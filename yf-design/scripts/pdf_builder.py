@@ -1460,6 +1460,324 @@ body {{
 </html>"""
 
 
+def build_beamer_html(
+    spec: dict[str, Any],
+    *,
+    palette_name: str | None = None,
+    base_dir: Path | None = None,
+) -> str:
+    """将学术答辩 Beamer 规范渲染为 16:9 宽屏离线 HTML（@page 254mm × 142.875mm，支持封面/章节/两栏/公式/三线表）。"""
+    pal_name = palette_name or spec.get("palette") or "academic-paper"
+    theme = resolve_theme(palette_name=pal_name)
+    assert theme is not None
+
+    ink = theme["ink"]
+    bg = theme["bg"]
+    accent = theme["accent"]
+    accent_dark = theme["semantic"].get("accent_dark", accent)
+    muted = theme["semantic"].get("text_secondary", "#475569")
+    border = theme["semantic"].get("border_subtle", "#CBD5E1")
+    root_dir = base_dir or Path.cwd()
+
+    def _resolve_img_src(raw_p: Any) -> str:
+        s = str(raw_p or "").strip()
+        if not s:
+            return ""
+        cand = Path(s)
+        if not cand.is_absolute():
+            cand = root_dir / cand
+        if cand.is_file():
+            return _inline_image_data_uri(cand)
+        return html.escape(s)
+
+    def _fmt_inline(text: Any) -> str:
+        return _render_inline_html(str(text or ""))
+
+    def _fmt_table_html(tbl: dict[str, Any]) -> str:
+        headers = [str(h) for h in (tbl.get("headers") or tbl.get("columns") or [])]
+        rows = tbl.get("rows") or []
+        if not headers and rows:
+            headers = [f"Col {i + 1}" for i in range(len(rows[0]))]
+        if not headers:
+            return ""
+        cap = str(tbl.get("caption") or tbl.get("title") or "").strip()
+        parts: list[str] = []
+        if cap:
+            parts.append(f'<div class="tbl-cap">{_fmt_inline(cap)}</div>')
+        parts.append('<table class="academic-tbl"><thead><tr>')
+        for h in headers:
+            parts.append(f"<th>{_fmt_inline(h)}</th>")
+        parts.append("</tr></thead><tbody>")
+        for row in rows:
+            if isinstance(row, (list, tuple)):
+                parts.append("<tr>" + "".join(f"<td>{_fmt_inline(c)}</td>" for c in row[: len(headers)]) + "</tr>")
+        parts.append("</tbody></table>")
+        note = str(tbl.get("note") or "").strip()
+        if note:
+            parts.append(f'<div class="tbl-note">{_fmt_inline(note)}</div>')
+        return "".join(parts)
+
+    def _fmt_col_html(col: Any) -> str:
+        if isinstance(col, str):
+            return f"<p>{_fmt_inline(col)}</p>"
+        if isinstance(col, list):
+            return "<ul>" + "".join(f"<li>{_fmt_inline(b)}</li>" for b in col) + "</ul>"
+        if not isinstance(col, dict):
+            return ""
+        parts: list[str] = []
+        if col.get("title") or col.get("heading"):
+            parts.append(f'<h3>{_fmt_inline(col.get("title") or col.get("heading"))}</h3>')
+        for p in col.get("paragraphs") or []:
+            parts.append(f"<p>{_fmt_inline(p)}</p>")
+        bullets = col.get("bullets") or col.get("items") or []
+        if bullets:
+            parts.append("<ul>" + "".join(f"<li>{_fmt_inline(b)}</li>" for b in bullets) + "</ul>")
+        eq = col.get("equation") or col.get("math")
+        if eq:
+            parts.append(f'<div class="eq-box">{_latex_to_math_html(str(eq).strip().strip("$"))}</div>')
+        callout = col.get("callout") or col.get("theorem")
+        if callout:
+            if isinstance(callout, dict):
+                ct = str(callout.get("title") or "Key Insight")
+                cb = str(callout.get("body") or callout.get("text") or "")
+            else:
+                ct, cb = "Key Insight", str(callout)
+            parts.append(f'<div class="callout"><div class="callout-title">{html.escape(ct)}</div><div>{_fmt_inline(cb)}</div></div>')
+        if isinstance(col.get("table"), dict):
+            parts.append(_fmt_table_html(col["table"]))
+        fig = col.get("figure") or col.get("image")
+        if fig:
+            if isinstance(fig, dict):
+                src = _resolve_img_src(fig.get("path") or fig.get("src"))
+                cap = str(fig.get("caption") or "")
+            else:
+                src = _resolve_img_src(fig)
+                cap = str(col.get("caption") or "")
+            if src:
+                parts.append(f'<figure class="slide-fig"><img src="{src}" alt="" />' + (f"<figcaption>{_fmt_inline(cap)}</figcaption>" if cap else "") + "</figure>")
+        return "".join(parts)
+
+    title_str = str(spec.get("title") or "Academic Presentation")
+    subtitle_str = str(spec.get("subtitle") or "")
+    authors_raw = spec.get("authors") or spec.get("author") or []
+    authors_str = ", ".join(str(a).strip() for a in authors_raw if str(a).strip()) if isinstance(authors_raw, list) else str(authors_raw or "").strip()
+    affil_str = str(spec.get("affiliation") or "")
+    date_str = str(spec.get("date") or "")
+    short_title = title_str if len(title_str) <= 48 else title_str[:45] + "..."
+
+    # 归一化幻灯片列表（支持显式 slides 或由论文结构自动分帧）
+    raw_slides = spec.get("slides")
+    norm_slides: list[dict[str, Any]] = []
+    if isinstance(raw_slides, list) and raw_slides:
+        has_title = any(isinstance(s, dict) and str(s.get("type") or "").lower() == "title" for s in raw_slides)
+        if not has_title:
+            norm_slides.append({
+                "type": "title",
+                "title": title_str,
+                "subtitle": subtitle_str,
+                "authors": authors_str,
+                "affiliation": affil_str,
+                "date": date_str,
+                "kicker": str(spec.get("venue") or spec.get("conference") or ""),
+            })
+        for s in raw_slides:
+            if isinstance(s, dict):
+                norm_slides.append(s)
+    else:
+        norm_slides.append({
+            "type": "title",
+            "title": title_str,
+            "subtitle": subtitle_str,
+            "authors": authors_str,
+            "affiliation": affil_str,
+            "date": date_str,
+            "kicker": str(spec.get("journal") or spec.get("venue") or "Research Presentation"),
+        })
+        if spec.get("abstract"):
+            norm_slides.append({
+                "type": "content",
+                "title": "Abstract & Contributions",
+                "callout": {"title": "Overview", "body": str(spec["abstract"])},
+            })
+        for sec in spec.get("sections") or []:
+            if isinstance(sec, dict):
+                norm_slides.append({
+                    "type": "content",
+                    "title": str(sec.get("heading") or "Section"),
+                    "bullets": list(sec.get("paragraphs") or [])[:4],
+                    "equations": list(sec.get("equations") or [])[:2],
+                    "table": (sec.get("tables") or [None])[0],
+                })
+        if spec.get("references"):
+            norm_slides.append({"type": "references", "title": "References", "references": spec["references"]})
+
+    total_n = max(len(norm_slides), 1)
+    slide_html_blocks: list[str] = []
+
+    for idx_s, sl in enumerate(norm_slides, start=1):
+        stype = str(sl.get("type") or "content").strip().lower()
+        pct = max(5.0, min(100.0, 100.0 * idx_s / total_n))
+        stitle = str(sl.get("title") or sl.get("heading") or "")
+        ssub = str(sl.get("subtitle") or "")
+
+        if stype == "title":
+            t_val = stitle or title_str
+            sub_val = ssub or subtitle_str
+            au_raw = sl.get("authors")
+            au_val = (", ".join(au_raw) if isinstance(au_raw, list) else str(au_raw)) if au_raw else authors_str
+            af_val = str(sl.get("affiliation") or affil_str)
+            dt_val = str(sl.get("date") or date_str)
+            kicker = str(sl.get("kicker") or sl.get("venue") or "")
+            slide_html_blocks.append(
+                '<section class="slide slide-cover">'
+                + (f'<div class="cover-kicker">{html.escape(kicker)}</div>' if kicker else "")
+                + f'<h1 class="cover-title">{_fmt_inline(t_val)}</h1>'
+                + (f'<div class="cover-sub">{_fmt_inline(sub_val)}</div>' if sub_val else "")
+                + '<div class="cover-rule"></div>'
+                + (f'<div class="cover-meta">{html.escape(au_val)}</div>' if au_val else "")
+                + (f'<div class="cover-affil">{html.escape(af_val)}</div>' if af_val else "")
+                + (f'<div class="cover-date">{html.escape(dt_val)}</div>' if dt_val else "")
+                + "</section>"
+            )
+            continue
+
+        if stype == "section":
+            kicker = str(sl.get("number") or sl.get("kicker") or f"SECTION {idx_s:02d}")
+            slide_html_blocks.append(
+                '<section class="slide slide-section">'
+                + f'<div class="sec-kicker">{html.escape(kicker)}</div>'
+                + f'<h2 class="sec-title">{_fmt_inline(stitle or f"Section {idx_s}")}</h2>'
+                + '<div class="cover-rule"></div>'
+                + (f'<div class="sec-sub">{_fmt_inline(ssub)}</div>' if ssub else "")
+                + "</section>"
+            )
+            continue
+
+        body_html_parts: list[str] = []
+        if stype == "two-column":
+            lw = float(sl.get("left_width", 0.48)) * 100.0
+            rw = max(25.0, 96.0 - lw)
+            body_html_parts.append(
+                f'<div class="two-col" style="grid-template-columns:{lw:.1f}fr {rw:.1f}fr;">'
+                f'<div class="col">{_fmt_col_html(sl.get("left"))}</div>'
+                f'<div class="col">{_fmt_col_html(sl.get("right"))}</div>'
+                "</div>"
+            )
+        elif stype == "table":
+            tbl_obj = sl.get("table") if isinstance(sl.get("table"), dict) else sl
+            body_html_parts.append(_fmt_table_html(tbl_obj))
+            if sl.get("bullets"):
+                body_html_parts.append('<ul class="compact-list">' + "".join(f"<li>{_fmt_inline(b)}</li>" for b in sl["bullets"]) + "</ul>")
+        elif stype == "figure":
+            fig_obj = sl.get("figure") if isinstance(sl.get("figure"), dict) else sl
+            src = _resolve_img_src(fig_obj.get("path") or fig_obj.get("src") or sl.get("image"))
+            cap = str(fig_obj.get("caption") or sl.get("caption") or "")
+            if src:
+                body_html_parts.append(f'<figure class="slide-fig slide-fig-full"><img src="{src}" alt="" />' + (f"<figcaption>{_fmt_inline(cap)}</figcaption>" if cap else "") + "</figure>")
+        elif stype == "references":
+            refs = sl.get("references") or spec.get("references") or []
+            bib_res = gbt7714.format_bibliography(refs, style="numeric")
+            body_html_parts.append('<ol class="ref-list">' + "".join(f"<li>{html.escape(str(it.get('text') or it.get('full_text') or ''))}</li>" for it in (bib_res.get("items") or [])[:12]) + "</ol>")
+        else:
+            for p in sl.get("paragraphs") or []:
+                body_html_parts.append(f"<p>{_fmt_inline(p)}</p>")
+            bullets = sl.get("bullets") or sl.get("items") or []
+            if bullets:
+                body_html_parts.append("<ul>" + "".join(f"<li>{_fmt_inline(b)}</li>" for b in bullets) + "</ul>")
+            for eq in sl.get("equations") or ([] if not sl.get("equation") else [sl["equation"]]):
+                eq_s = str(eq.get("latex") if isinstance(eq, dict) else eq).strip().strip("$")
+                if eq_s:
+                    body_html_parts.append(f'<div class="eq-box">{_latex_to_math_html(eq_s)}</div>')
+            callout = sl.get("callout") or sl.get("theorem")
+            if callout:
+                if isinstance(callout, dict):
+                    ct = str(callout.get("title") or "Key Insight")
+                    cb = str(callout.get("body") or callout.get("text") or "")
+                else:
+                    ct, cb = "Key Insight", str(callout)
+                body_html_parts.append(f'<div class="callout"><div class="callout-title">{html.escape(ct)}</div><div>{_fmt_inline(cb)}</div></div>')
+            if isinstance(sl.get("table"), dict):
+                body_html_parts.append(_fmt_table_html(sl["table"]))
+
+        slide_html_blocks.append(
+            '<section class="slide">'
+            '<header class="slide-hdr">'
+            f'<div class="slide-title">{_fmt_inline(stitle or f"Slide {idx_s}")}</div>'
+            + (f'<div class="slide-sub">{_fmt_inline(ssub)}</div>' if ssub else "")
+            + f'<div class="progress-track"><div class="progress-fill" style="width:{pct:.1f}%"></div></div>'
+            "</header>"
+            f'<main class="slide-body">{"".join(body_html_parts)}</main>'
+            '<footer class="slide-ftr">'
+            f'<span>{html.escape(short_title)}</span>'
+            f'<span class="slide-num">{idx_s} / {total_n}</span>'
+            "</footer>"
+            "</section>"
+        )
+
+    return f"""<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>{html.escape(title_str)}</title>
+<style>
+@page {{ size: 254mm 142.875mm; margin: 0; }}
+* {{ box-sizing: border-box; }}
+html, body {{ margin: 0; padding: 0; background: #FFFFFF; color: {ink}; font-family: "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", "Segoe UI", Arial, sans-serif; -webkit-print-color-adjust: exact; print-color-adjust: exact; }}
+.slide {{ position: relative; width: 254mm; height: 142.875mm; padding: 11mm 15mm 10mm 15mm; display: flex; flex-direction: column; justify-content: space-between; overflow: hidden; page-break-after: always; break-after: page; background: #FFFFFF; }}
+.slide:last-child {{ page-break-after: auto; break-after: auto; }}
+.slide-cover, .slide-section {{ justify-content: center; padding: 18mm 22mm; background: linear-gradient(135deg, #FFFFFF 0%, {bg} 100%); }}
+.cover-kicker, .sec-kicker {{ font-size: 9pt; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; color: {accent}; margin-bottom: 6pt; }}
+.cover-title {{ font-size: 24pt; font-weight: 700; line-height: 1.22; color: {ink}; margin: 0 0 8pt 0; }}
+.cover-sub, .sec-sub {{ font-size: 13pt; color: {muted}; margin: 0 0 12pt 0; }}
+.cover-rule {{ width: 58mm; height: 2.2pt; background: {accent}; margin: 10pt 0 14pt 0; }}
+.cover-meta {{ font-size: 12pt; font-weight: 600; color: {ink}; margin-bottom: 4pt; }}
+.cover-affil, .cover-date {{ font-size: 10pt; color: {muted}; margin-bottom: 3pt; }}
+.sec-title {{ font-size: 22pt; font-weight: 700; color: {accent_dark}; margin: 0; }}
+.slide-hdr {{ flex: 0 0 auto; margin-bottom: 7mm; }}
+.slide-title {{ font-size: 17pt; font-weight: 700; color: {ink}; line-height: 1.2; }}
+.slide-sub {{ font-size: 9.5pt; color: {muted}; margin-top: 2pt; }}
+.progress-track {{ width: 100%; height: 2.8pt; background: #D7DCE3; margin-top: 6pt; border-radius: 2pt; overflow: hidden; }}
+.progress-fill {{ height: 100%; background: {accent}; }}
+.slide-body {{ flex: 1 1 auto; font-size: 11pt; line-height: 1.52; overflow: hidden; }}
+.slide-body p {{ margin: 0 0 7pt 0; }}
+.slide-body ul {{ margin: 4pt 0 8pt 16pt; padding: 0; }}
+.slide-body li {{ margin-bottom: 5.5pt; line-break: strict; }}
+.slide-body h3 {{ font-size: 11.5pt; color: {accent_dark}; margin: 0 0 6pt 0; }}
+.two-col {{ display: grid; gap: 10mm; align-items: start; }}
+.callout {{ border-left: 3pt solid {accent}; background: {bg}; padding: 8pt 11pt; margin: 7pt 0; border-radius: 0 4pt 4pt 0; }}
+.callout-title {{ font-size: 9.5pt; font-weight: 700; color: {accent_dark}; margin-bottom: 3pt; }}
+.eq-box {{ text-align: center; font-family: "Cambria Math", "STIX Two Math", Georgia, "Times New Roman", serif; font-size: 12.5pt; line-height: 1.9; margin: 9pt 0; padding: 9pt 12pt; background: {bg}; border-radius: 4pt; }}
+.math-frac {{ display: inline-flex; flex-direction: column; align-items: stretch; vertical-align: middle; margin: 0 0.18em; font-size: 0.88em; line-height: 1.15; text-align: center; }}
+.math-frac .math-num {{ border-bottom: 1.1px solid currentColor; padding: 0 0.28em 0.12em; width: 100%; }}
+.math-frac .math-den {{ padding: 0.12em 0.28em 0; width: 100%; }}
+.math-bigop {{ display: inline-flex; flex-direction: column; align-items: center; vertical-align: middle; margin: 0 0.14em; line-height: 1.0; }}
+.math-bigop .math-op-sym {{ font-size: 1.38em; line-height: 1.0; }}
+.math-bigop .math-op-sub {{ font-size: 0.62em; line-height: 1.1; margin-top: 0.1em; }}
+.math-delim {{ font-size: 1.45em; vertical-align: middle; font-weight: 300; margin: 0 0.08em; }}
+.math-rm {{ font-style: normal; }}
+.eq-box sub, .eq-box sup {{ font-size: 0.72em; line-height: 0; }}
+.tbl-cap {{ font-size: 10pt; font-weight: 700; color: {accent_dark}; text-align: center; margin: 4pt 0 8pt 0; }}
+.academic-tbl {{ width: auto; min-width: 76%; max-width: 96%; margin: 4pt auto 8pt; border-collapse: collapse; font-size: 10pt; border-top: 1.8pt solid {ink}; border-bottom: 1.8pt solid {ink}; font-variant-numeric: tabular-nums; }}
+.academic-tbl th {{ text-align: left; padding: 6.5pt 14pt; border-bottom: 0.9pt solid {ink}; font-weight: 700; color: {ink}; }}
+.academic-tbl td {{ padding: 6pt 14pt; color: {ink}; }}
+.academic-tbl th:not(:first-child), .academic-tbl td:not(:first-child) {{ text-align: center; }}
+.tbl-note {{ font-size: 8.5pt; color: {muted}; text-align: center; margin-top: 4pt; }}
+.slide-fig {{ margin: 4pt 0; text-align: center; }}
+.slide-fig img {{ max-width: 100%; max-height: 74mm; object-fit: contain; }}
+.slide-fig-full img {{ max-height: 86mm; }}
+.slide-fig figcaption {{ font-size: 8.5pt; color: {muted}; margin-top: 4pt; }}
+.ref-list {{ font-size: 8.5pt; line-height: 1.42; margin: 0 0 0 16pt; padding: 0; }}
+.ref-list li {{ margin-bottom: 4pt; }}
+.slide-ftr {{ flex: 0 0 auto; display: flex; justify-content: space-between; align-items: center; font-size: 8pt; color: {muted}; border-top: 0.5pt solid {border}; padding-top: 4pt; }}
+.slide-num {{ font-weight: 700; color: {accent_dark}; }}
+</style>
+</head>
+<body>
+{"".join(slide_html_blocks)}
+</body>
+</html>"""
+
+
 def render_paper_html(
     spec: dict[str, Any],
     *,
@@ -1477,6 +1795,8 @@ def render_paper_html(
         return build_academic_cv_html(spec, palette_name=pal_name)
     if tpl_name == "rebuttal":
         return build_rebuttal_html(spec, palette_name=pal_name)
+    if tpl_name == "academic-beamer":
+        return build_beamer_html(spec, palette_name=pal_name, base_dir=base_dir)
     is_thesis = is_thesis_template(tpl_name)
     thesis_meta = resolve_thesis_meta(spec, template_name=tpl_name) if is_thesis else None
     formal_thesis = bool(thesis_meta["formal_thesis_mode"]) if thesis_meta else False
