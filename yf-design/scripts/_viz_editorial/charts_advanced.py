@@ -35,7 +35,7 @@ def _draw_fan_forecast(
     plot_h: float,
     pad_x: float,
 ) -> tuple[str, str]:
-    x_labels = [str(v) for v in (spec.get("x") or [])]
+    x_labels = [str(v) for v in (spec.get("x") or spec.get("x_labels") or [])]
     raw_actual = spec.get("actual") or []
     raw_forecast = spec.get("forecast") or []
     raw_bands = spec.get("bands") or []
@@ -87,7 +87,7 @@ def _draw_fan_forecast(
     if end_f_val is not None:
         corridor_entries.append({
             "val": end_f_val,
-            "text": f"基准预测 {_fmt_num(end_f_val, unit, decimals=val_dec)}",
+            "text": f"基准预测 {_fmt_num(end_f_val, unit, decimals=val_dec)}", "series": "基准预测",
             "color": ensure_contrast(tokens["accent"], tokens["bg"], dark_bg=tokens["is_dark"], min_ratio=4.5),
             "bold": True,
         })
@@ -99,13 +99,13 @@ def _draw_fan_forecast(
             assert hi_v is not None and lo_v is not None
             corridor_entries.append({
                 "val": hi_v,
-                "text": f"{outer['label']} 上界 {_fmt_num(hi_v, unit, decimals=val_dec)}",
+                "text": f"{outer['label']} 上界 {_fmt_num(hi_v, unit, decimals=val_dec)}", "series": outer["label"],
                 "color": tokens["ink_sec"],
                 "bold": False,
             })
             corridor_entries.append({
                 "val": lo_v,
-                "text": f"{outer['label']} 下界 {_fmt_num(lo_v, unit, decimals=val_dec)}",
+                "text": f"{outer['label']} 下界 {_fmt_num(lo_v, unit, decimals=val_dec)}", "series": outer["label"],
                 "color": tokens["ink_muted"],
                 "bold": False,
             })
@@ -179,7 +179,7 @@ def _draw_fan_forecast(
             f"{_fmt_num(float(b['high'][valid_idxs[-1]]), unit, decimals=val_dec)}"
         )
         parts.append(
-            f'<path class="ed-mark fan-band" d="{poly_d}" fill="{fan_col}" fill-opacity="{op:.2f}" '
+            f'<path class="ed-mark fan-band" data-series="{escape(b["label"])}" d="{poly_d}" fill="{fan_col}" fill-opacity="{op:.2f}" '
             f'data-tip="{tip}" tabindex="0" />'
         )
 
@@ -209,13 +209,13 @@ def _draw_fan_forecast(
     if len(act_pts) >= 2:
         act_d = "M " + " L ".join(f"{px:.1f},{py:.1f}" for _, px, py in act_pts)
         parts.append(
-            f'<path class="fan-actual" d="{act_d}" fill="none" stroke="{tokens["ink"]}" stroke-width="2.8" '
+            f'<path class="fan-actual" data-series="历史实测" d="{act_d}" fill="none" stroke="{tokens["ink"]}" stroke-width="2.8" '
             f'stroke-linecap="round" stroke-linejoin="round" />'
         )
     for i, px, py in act_pts:
         tip = escape(f"历史实测 · {x_labels[i]}：{_fmt_num(float(actual[i]), unit, decimals=val_dec)}")  # type: ignore[arg-type]
         parts.append(
-            f'<circle class="ed-mark" cx="{px:.1f}" cy="{py:.1f}" r="3.2" fill="{tokens["bg"]}" '
+            f'<circle class="ed-mark" data-series="历史实测" cx="{px:.1f}" cy="{py:.1f}" r="3.2" fill="{tokens["bg"]}" '
             f'stroke="{tokens["ink"]}" stroke-width="2" data-tip="{tip}" tabindex="0" />'
         )
 
@@ -224,14 +224,14 @@ def _draw_fan_forecast(
     if len(fc_pts) >= 2:
         fc_d = "M " + " L ".join(f"{px:.1f},{py:.1f}" for _, px, py in fc_pts)
         parts.append(
-            f'<path class="fan-forecast" d="{fc_d}" fill="none" stroke="{fan_col}" stroke-width="2.6" '
+            f'<path class="fan-forecast" data-series="基准预测" d="{fc_d}" fill="none" stroke="{fan_col}" stroke-width="2.6" '
             f'stroke-dasharray="6 4" stroke-linecap="round" stroke-linejoin="round" />'
         )
     for i, px, py in fc_pts:
         is_end = i == fc_pts[-1][0]
         tip = escape(f"基准预测 · {x_labels[i]}：{_fmt_num(float(forecast[i]), unit, decimals=val_dec)}")  # type: ignore[arg-type]
         parts.append(
-            f'<circle class="ed-mark" cx="{px:.1f}" cy="{py:.1f}" r="{"4.2" if is_end else "2.8"}" '
+            f'<circle class="ed-mark" data-series="基准预测" cx="{px:.1f}" cy="{py:.1f}" r="{"4.2" if is_end else "2.8"}" '
             f'fill="{fan_col if is_end else tokens["bg"]}" stroke="{fan_col}" stroke-width="2" '
             f'data-tip="{tip}" tabindex="0" />'
         )
@@ -244,11 +244,11 @@ def _draw_fan_forecast(
         end_x = x_at(end_f_idx)
         for entry, ey, sy in zip(corridor_entries, raw_ys, solved_ys):
             parts.append(
-                f'<path d="M {end_x + 4.0:.1f},{ey:.1f} L {(end_x + lbl_x) * 0.5:.1f},{ey:.1f} L {lbl_x - 4.0:.1f},{sy:.1f}" '
+                f'<path class="ed-series-line" data-series="{escape(str(entry.get("series") or "基准预测"))}" d="M {end_x + 4.0:.1f},{ey:.1f} L {(end_x + lbl_x) * 0.5:.1f},{ey:.1f} L {lbl_x - 4.0:.1f},{sy:.1f}" '
                 f'fill="none" stroke="{tokens["axis"]}" stroke-width="1" opacity="0.6" />'
             )
             parts.append(
-                f'<text x="{lbl_x:.1f}" y="{sy + 4.0:.1f}" fill="{entry["color"]}" '
+                f'<text class="ed-mark" data-series="{escape(str(entry.get("series") or "基准预测"))}" tabindex="0" x="{lbl_x:.1f}" y="{sy + 4.0:.1f}" fill="{entry["color"]}" '
                 f'font-family="{tokens["font_sans"]}" font-size="11.5" font-weight="{"700" if entry["bold"] else "600"}">'
                 f'{escape(entry["text"])}</text>'
             )
@@ -593,7 +593,29 @@ def _draw_stacked_bar_100(
         width - 2 * pad_x,
         tokens,
     )
-    parts.append(leg_svg)
+    # 可点击/键盘聚焦的自动换行图例（与 _render_wrapped_legend 几何一致）
+    cur_lx = pad_x
+    cur_ly = plot_top + 14.0
+    leg_row_h = 20.0
+    leg_rows = 1 if series_list else 0
+    for s in series_list:
+        name = s["name"]
+        color = s["color"]
+        ser_attr = escape(name)
+        item_w = 14.0 + _estimate_text_width(name, 11.5) + 18.0
+        if cur_lx > pad_x and (cur_lx - pad_x) + item_w > (width - 2 * pad_x):
+            cur_lx = pad_x
+            cur_ly += leg_row_h
+            leg_rows += 1
+        parts.append(
+            f'<rect class="ed-mark" data-series="{ser_attr}" tabindex="0" x="{cur_lx:.1f}" y="{cur_ly - 9.0:.1f}" width="10" height="10" rx="2.5" fill="{color}" />'
+        )
+        parts.append(
+            f'<text class="ed-mark" data-series="{ser_attr}" tabindex="0" x="{cur_lx + 14.0:.1f}" y="{cur_ly:.1f}" fill="{tokens["ink_sec"]}" '
+            f'font-family="{tokens["font_sans"]}" font-size="11.5" font-weight="600">{escape(name)}</text>'
+        )
+        cur_lx += item_w
+    leg_h = (leg_rows * leg_row_h + 6.0) if leg_rows else 0.0
 
     if orientation == "vertical":
         left_w = 46.0
@@ -627,7 +649,7 @@ def _draw_stacked_bar_100(
                 pct_txt = f"{pct:.0f}%" if pct >= 9.5 or abs(pct - round(pct)) < 0.05 else f"{pct:.1f}%"
                 tip = escape(f"{cat} · {s['name']}：{pct_txt}（原始值 {_fmt_num(s['values'][ci])}）")
                 parts.append(
-                    f'<rect class="ed-mark stacked-seg" x="{bx:.1f}" y="{sy:.2f}" width="{bar_w:.1f}" height="{max(0.8, sh):.2f}" '
+                    f'<rect class="ed-mark stacked-seg" data-series="{escape(s["name"])}" x="{bx:.1f}" y="{sy:.2f}" width="{bar_w:.1f}" height="{max(0.8, sh):.2f}" '
                     f'fill="{s["color"]}" stroke="{tokens["bg"]}" stroke-width="1" data-tip="{tip}" tabindex="0" />'
                 )
                 if sh >= 22.0 and bar_w >= 38.0:
@@ -688,7 +710,7 @@ def _draw_stacked_bar_100(
             pct_txt = f"{int_pcts[si]}%"
             tip = escape(f"{cat} · {s['name']}：{pct:.1f}%（原始值 {_fmt_num(s['values'][ci])}）")
             parts.append(
-                f'<rect class="ed-mark stacked-seg" x="{cur_x:.2f}" y="{by:.1f}" width="{max(0.8, sw):.2f}" height="{bar_h:.1f}" '
+                f'<rect class="ed-mark stacked-seg" data-series="{escape(s["name"])}" x="{cur_x:.2f}" y="{by:.1f}" width="{max(0.8, sw):.2f}" height="{bar_h:.1f}" '
                 f'fill="{s["color"]}" stroke="{tokens["bg"]}" stroke-width="1.2" data-tip="{tip}" tabindex="0" />'
             )
             lbl_w = _estimate_text_width(pct_txt, 11.5)
@@ -1901,23 +1923,23 @@ def _draw_ridgeline(
         tip = escape(f"{item['name']}：均值 {mean_txt}")
 
         parts.append(
-            f'<path class="ed-mark ridge-path" d="{area_d}" fill="{col}" fill-opacity="{fill_op}" '
+            f'<path class="ed-mark ridge-path" data-series="{escape(item["name"])}" d="{area_d}" fill="{col}" fill-opacity="{fill_op}" '
             f'data-tip="{tip}" tabindex="0" />'
         )
         parts.append(
-            f'<path d="{curve_d}" fill="none" stroke="{tokens["bg"]}" stroke-width="2.6" stroke-linejoin="round" />'
+            f'<path class="ed-series-line" data-series="{escape(item["name"])}" d="{curve_d}" fill="none" stroke="{tokens["bg"]}" stroke-width="2.6" stroke-linejoin="round" />'
         )
         parts.append(
-            f'<path d="{curve_d}" fill="none" stroke="{col}" stroke-width="1.8" stroke-linejoin="round" />'
+            f'<path class="ed-series-line" data-series="{escape(item["name"])}" d="{curve_d}" fill="none" stroke="{col}" stroke-width="1.8" stroke-linejoin="round" />'
         )
         parts.append(
-            f'<line x1="{px_left:.1f}" y1="{base_y:.1f}" x2="{px_right:.1f}" y2="{base_y:.1f}" '
+            f'<line data-series="{escape(item["name"])}" x1="{px_left:.1f}" y1="{base_y:.1f}" x2="{px_right:.1f}" y2="{base_y:.1f}" '
             f'stroke="{tokens["axis"]}" stroke-width="0.9" />'
         )
 
         # 左侧清晰右对齐组名
         parts.append(
-            f'<text x="{px_left - 12.0:.1f}" y="{base_y - 3.0:.1f}" text-anchor="end" fill="{tokens["ink"]}" '
+            f'<text class="ed-mark" data-series="{escape(item["name"])}" tabindex="0" x="{px_left - 12.0:.1f}" y="{base_y - 3.0:.1f}" text-anchor="end" fill="{tokens["ink"]}" '
             f'font-family="{tokens["font_sans"]}" font-size="12.5" font-weight="{"700" if item["highlight"] else "600"}">'
             f'{escape(item["name"])}</text>'
         )
@@ -1928,7 +1950,7 @@ def _draw_ridgeline(
             my_top = base_y - m_dens * ridge_h
             line_ink = _best_ink_on_bg(col)
             parts.append(
-                f'<line class="ridge-mean-line" x1="{mx:.1f}" y1="{my_top:.1f}" x2="{mx:.1f}" y2="{base_y:.1f}" '
+                f'<line class="ridge-mean-line" data-series="{escape(item["name"])}" x1="{mx:.1f}" y1="{my_top:.1f}" x2="{mx:.1f}" y2="{base_y:.1f}" '
                 f'stroke="{line_ink}" stroke-width="1.5" stroke-dasharray="3 2.5" />'
             )
             pill_txt = f"均值 {mean_txt}"
@@ -1937,11 +1959,11 @@ def _draw_ridgeline(
             pill_y = base_y - 16.0
             pill_col = ensure_contrast(col, tokens["pill_bg"], dark_bg=tokens["is_dark"], min_ratio=4.5)
             parts.append(
-                f'<rect class="ridge-mean-pill" x="{pill_x:.1f}" y="{pill_y:.1f}" width="{pill_w:.1f}" height="18" '
+                f'<rect class="ridge-mean-pill" data-series="{escape(item["name"])}" x="{pill_x:.1f}" y="{pill_y:.1f}" width="{pill_w:.1f}" height="18" '
                 f'rx="9" fill="{tokens["pill_bg"]}" stroke="{tokens["pill_border"]}" stroke-width="0.9" />'
             )
             parts.append(
-                f'<text x="{pill_x + pill_w * 0.5:.1f}" y="{pill_y + 12.6:.1f}" text-anchor="middle" fill="{pill_col}" '
+                f'<text data-series="{escape(item["name"])}" x="{pill_x + pill_w * 0.5:.1f}" y="{pill_y + 12.6:.1f}" text-anchor="middle" fill="{pill_col}" '
                 f'font-family="{tokens["font_num"]}" font-size="10.5" font-weight="700">{escape(pill_txt)}</text>'
             )
 

@@ -1,4 +1,4 @@
-# LaTeX 论文（25 模板含国内 10 校 C9+武大、国际 3 顶刊 + 3 顶会 ACL/CVPR/ICLR、国自然、简历、回复信与答辩 Beamer）编译规范（v5.35.0）
+# LaTeX 论文（25 模板含国内 10 校 C9+武大、国际 3 顶刊 + 3 顶会 ACL/CVPR/ICLR、国自然、简历、回复信与答辩 Beamer）编译规范（v5.36.0）
 
 ## 25 套内置零 Tailwind OKLCH 模板（100% 离线兼容 Tectonic）
 
@@ -31,6 +31,7 @@
 | `academic-beamer` | 16:9 学术答辩/顶会幻灯片 | 借鉴 Metropolis 极简风格：原生 `beamer` 16:9 宽屏进度条、封面/章节/两栏/公式/三线表/文献帧，自动兼容常规论文 `sections` 分帧，离线 Tectonic 真编译并同步兼容 `pdf_builder.py` |
 
 > 高校模板均由 `scripts/thesis_presets.py` + `scripts/gbt7714.py` 驱动，基于离线缓存完备的 `ctexart`+`\ctexset`+`amsmath`+零宏包依赖 `thebibliography`（同时写出 `references.bib` 备份），无需额外宏包即可通过 Tectonic 纯离线真编译；XeLaTeX 分支自动按需执行 `bibtex` + 多遍编译。
+> 国际顶刊/顶会（`springer-nature`/`elsevier`/`neurips`/`acl`/`cvpr`/`iclr`）默认由 `scripts/_intl_bib.py` 按 CSL 风格自动输出纯英文原生参考文献（`ieee` / `acl` / `nature` / `acm`，不含 `[J]`/`[C]//`），可通过 `bib_style` 覆盖或显式设为 `"gbt7714"` 回退国标；章节/公式/表头兼容别名 `title` / `tex` / `columns`。
 
 ## 代码块、交叉引用、分组表头与质量闭环
 

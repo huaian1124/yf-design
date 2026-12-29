@@ -17,6 +17,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+import _intl_bib
 import gbt7714
 from palette import ALL_PALETTES, export_latex_xcolor, resolve_theme
 from table_builder import export_academic_table
@@ -1081,6 +1082,8 @@ def generate_latex_project(
     )
     if bib_style_mode == "author-year":
         cite_superscript = False
+    explicit_gbt = raw_bib_style == "gbt7714" or str(spec.get("bib_format") or "").strip().lower() == "gbt7714"
+    intl_bib_style_override = raw_bib_style if raw_bib_style in _intl_bib.INTL_BIB_STYLES else ""
     use_gbt_bib = bool(spec.get("references")) and (
         is_thesis
         or tpl == "nsfc-proposal"
@@ -1704,7 +1707,7 @@ def generate_latex_project(
         )
 
     def _emit_equation(eq: Any) -> None:
-        expr = eq["expr"] if isinstance(eq, dict) else str(eq)
+        expr = (eq.get("expr") or eq.get("tex") or eq.get("latex") or "") if isinstance(eq, dict) else str(eq)
         lbl = eq.get("label") if isinstance(eq, dict) else None
         lbl_tex = f"\n  \\label{{{lbl}}}" if lbl else ""
         sections_tex.append(f"\\begin{{equation}}\n  {expr}{lbl_tex}\n\\end{{equation}}\n")
@@ -1723,7 +1726,7 @@ def generate_latex_project(
         if _table_supports_header_groups and tbl.get("header_groups"):
             tbl_kwargs["header_groups"] = tbl["header_groups"]
         raw_tbl_tex = export_academic_table(
-            tbl.get("headers", []),
+            tbl.get("headers") or tbl.get("columns") or [],
             tbl.get("rows", []),
             **tbl_kwargs,
         )
@@ -1809,8 +1812,8 @@ def generate_latex_project(
         cmd = {1: "section", 2: "subsection", 3: "subsubsection"}.get(level, "paragraph")
         if level == 1:
             chapter_idx += 1
-        if sec.get("heading"):
-            raw_heading = str(sec["heading"])
+        if sec.get("heading") or sec.get("title"):
+            raw_heading = str(sec.get("heading") or sec.get("title"))
             orig_heading = raw_heading
             if level == 1 and thesis_meta and thesis_meta["formal_thesis_mode"]:
                 raw_heading = strip_chapter_prefix(raw_heading)
@@ -1960,7 +1963,12 @@ def generate_latex_project(
         if not intl_entries and isinstance(spec.get("bibtex"), str) and spec["bibtex"].strip():
             intl_entries = gbt7714.parse_bibtex_entries(spec["bibtex"])
         if intl_entries:
-            intl_bib = bib_info if (use_gbt_bib and bib_info is not None) else gbt7714.format_bibliography(intl_entries, style="numeric")
+            resolved_intl_style = _intl_bib.resolve_bib_style(tpl, spec)
+            if resolved_intl_style != "gbt7714" and (intl_bib_style_override or not explicit_gbt):
+                cite_block = _intl_bib.render_intl_thebibliography(intl_entries, style=resolved_intl_style)
+                intl_bib = None
+            else:
+                intl_bib = bib_info if (use_gbt_bib and bib_info is not None) else gbt7714.format_bibliography(intl_entries, style="numeric")
             if intl_bib and intl_bib.get("items"):
                 bib_lines = [
                     "{\\raggedright\\sloppy\\emergencystretch=3em",
@@ -1972,6 +1980,12 @@ def generate_latex_project(
                     bib_lines.append(f"  \\bibitem{{{safe_k}}} {gbt7714._format_latex_bib_text(it['text'])}")
                 bib_lines.append("\\end{thebibliography}}")
                 cite_block = "\n".join(bib_lines) + "\n"
+    elif tpl in ("ieee", "acm", "arxiv") and intl_bib_style_override and not use_gbt_bib:
+        intl_entries = list(spec.get("references") or [])
+        if not intl_entries and isinstance(spec.get("bibtex"), str) and spec["bibtex"].strip():
+            intl_entries = gbt7714.parse_bibtex_entries(spec["bibtex"])
+        if intl_entries:
+            cite_block = _intl_bib.render_intl_thebibliography(intl_entries, style=intl_bib_style_override)
     elif use_gbt_bib and bib_info is not None and bib_info.get("items"):
         cite_block = gbt7714.format_latex_bibliography(bib_info, page_break=(tpl != "nsfc-proposal"))
     elif bib_keys:

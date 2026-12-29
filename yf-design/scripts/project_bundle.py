@@ -2264,16 +2264,19 @@ def preflight_bundle(
     pdf_min_dpi: float = 150.0,
     pdf_margin_mm: float = 8.0,
     signoff_out_dir: str | Path | None = None,
+    sarif_out: Path | str | None = None,
 ) -> dict[str, Any]:
-    """企业级交付前门禁：Brand DNA、占位符泄漏、UI 静态+APCA Lc、PDF 完整性与位图分辨率，并可选接入真渲染、品牌合规、视觉回归与 7 维 PDF 出版预检（--audit-pdf-pub）。"""
+    """企业级交付前门禁：Brand DNA、占位符泄漏、UI 静态+APCA Lc、PDF 完整性与位图分辨率，并可选接入真渲染、品牌合规、视觉回归、7 维 PDF 出版预检（--audit-pdf-pub）与 OASIS SARIF 2.1.0 导出（--sarif）。"""
     import os
     from PIL import Image
     import _common
     import palette as palette_mod
+    import _diagnostics
     import ui_audit
 
     root = Path(out_dir).resolve()
     blocking_errors: list[str] = []
+    unified_findings: list[dict[str, Any]] = []
     warnings: list[str] = []
 
     # 1. Brand DNA & Tailwind 泄漏门禁
@@ -2285,6 +2288,20 @@ def preflight_bundle(
     for leak in brand_dna.get("tailwind_leaks") or []:
         blocking_errors.append(
             f"[brand_dna] {leak['file']}: 检测到禁止 Tailwind 默认色值 {', '.join(leak['hexes'])}"
+        )
+        unified_findings.append(
+            _diagnostics.normalize_finding(
+                {
+                    "code": "BRAND_TAILWIND_LEAK",
+                    "severity": "error",
+                    "file": leak.get("file", ""),
+                    "title": "检测到禁止 Tailwind 默认色值",
+                    "detail": ", ".join(leak["hexes"]),
+                    "fix": "替换为项目 OKLCH 语义令牌或品牌色板变量。",
+                },
+                source="brand_dna",
+            )
+        # closed by existing )
         )
     for issue in brand_dna.get("issues") or []:
         if str(issue).startswith("[WARN]"):
@@ -2350,6 +2367,20 @@ def preflight_bundle(
                         blocking_errors.append(
                             f"[placeholder_leaks] {rel}: 检测到占位符/草稿文本泄漏 {', '.join(matched)}"
                         )
+                        unified_findings.append(
+                            _diagnostics.normalize_finding(
+                                {
+                                    "code": "PLACEHOLDER_LEAK",
+                                    "severity": "error",
+                                    "file": rel,
+                                    "title": "检测到占位符/草稿文本泄漏",
+                                    "detail": ", ".join(matched),
+                                    "fix": "替换为真实交付文案或正式域名，清除 TODO/FIXME/占位标记。",
+                                },
+                                source="placeholder_leaks",
+                            )
+                        # closed by existing )
+                        )
 
     placeholder_check: dict[str, Any] = {
         "ok": len(placeholder_hits) == 0,
@@ -2365,13 +2396,22 @@ def preflight_bundle(
         ui_res = {"files_scanned": 0, "error_count": 0, "warning_count": 0, "ok": True, "findings": []}
 
     for finding in ui_res.get("findings") or []:
-        sev = finding.get("severity")
-        rel_f = finding.get("file", "")
-        msg = finding.get("message", "")
+        norm_f = _diagnostics.normalize_finding(
+            finding,
+            source="ui_apca",
+            default_file=str(finding.get("file") or ""),
+        )
+        unified_findings.append(norm_f)
+        sev = norm_f["severity"]
+        rel_f = str(norm_f.get("file") or "").strip()
+        f_code = str(norm_f.get("code") or "").strip()
+        f_msg = str(norm_f.get("message") or "").strip()
+        f_desc = f"[{f_code}] {f_msg}" if f_code and f_code != "YF000" else f_msg
+        loc_prefix = f" {rel_f}:" if rel_f else ""
         if sev == "error":
-            blocking_errors.append(f"[ui_apca] {rel_f}: {msg}")
-        elif sev == "warn":
-            warnings.append(f"[ui_apca] {rel_f}: {msg}")
+            blocking_errors.append(f"[ui_apca]{loc_prefix} {f_desc}")
+        elif sev == "warning":
+            warnings.append(f"[ui_apca]{loc_prefix} {f_desc}")
 
     theme = palette_mod.resolve_theme(palette_name=palette_name) or palette_mod.build_poster_palette()
     acc_hex = expected_accent or str(theme.get("accent") or "#B84A27")
@@ -2382,8 +2422,30 @@ def preflight_bundle(
     apca_dark = palette_mod.check_apca_contrast(dark_vars["--fg"], dark_vars["--bg"], min_lc=60.0)
     if not apca_light["ok"]:
         blocking_errors.append(f"[ui_apca] 浅色主题正文 APCA |Lc|={apca_light['abs_lc']} 未达 60 阈值")
+        unified_findings.append(
+            _diagnostics.normalize_finding(
+                {
+                    "code": "APCA_CONTRAST_LIGHT",
+                    "severity": "error",
+                    "title": f"浅色主题正文 APCA |Lc|={apca_light['abs_lc']} 未达 60 阈值",
+                    "fix": "提升浅色模式正文与背景亮度对比，确保 |Lc| >= 60。",
+                },
+                source="ui_apca",
+            )
+        )
     if not apca_dark["ok"]:
         blocking_errors.append(f"[ui_apca] 深色主题正文 APCA |Lc|={apca_dark['abs_lc']} 未达 60 阈值")
+        unified_findings.append(
+            _diagnostics.normalize_finding(
+                {
+                    "code": "APCA_CONTRAST_DARK",
+                    "severity": "error",
+                    "title": f"深色主题正文 APCA |Lc|={apca_dark['abs_lc']} 未达 60 阈值",
+                    "fix": "提升深色模式正文与背景亮度对比，确保 |Lc| >= 60。",
+                },
+                source="ui_apca",
+            )
+        )
 
     ui_apca_check: dict[str, Any] = {
         "ok": bool(ui_res.get("ok")) and bool(apca_light["ok"]) and bool(apca_dark["ok"]),
@@ -2412,6 +2474,19 @@ def preflight_bundle(
             err_msg = f"{type(exc).__name__}: {exc}"
             pdf_errors.append({"file": rel, "error": err_msg})
             blocking_errors.append(f"[pdf_integrity] {rel}: PDF 损坏或不可读取（{err_msg}）")
+            unified_findings.append(
+                _diagnostics.normalize_finding(
+                    {
+                        "code": "PDF_INTEGRITY_ERROR",
+                        "severity": "error",
+                        "file": rel,
+                        "title": "PDF 损坏或不可读取",
+                        "detail": err_msg,
+                        "fix": "重新导出有效 PDF 并确保页数 >= 1 且物理尺寸大于 0。",
+                    },
+                    source="pdf_integrity",
+                )
+            )
 
     pdf_check: dict[str, Any] = {
         "ok": len(pdf_errors) == 0,
@@ -2438,10 +2513,37 @@ def preflight_bundle(
                     warnings.append(
                         f"[image_resolution] {rel}: 位图短边 {min(w, h)}px 低于建议阈值 {min_image_dim}px"
                     )
+                    unified_findings.append(
+                        _diagnostics.normalize_finding(
+                            {
+                                "code": "IMAGE_LOW_RESOLUTION",
+                                "severity": "warning",
+                                "file": rel,
+                                "title": f"位图短边低于建议阈值 {min_image_dim}px",
+                                "detail": f"实际尺寸 {w}x{h}px（短边 {min(w, h)}px）",
+                                "fix": f"替换为短边 >= {min_image_dim}px 的高清位图素材。",
+                            },
+                            source="image_resolution",
+                        )
+                    # closed by existing )
+                    )
         except Exception as exc:
             err_msg = f"{type(exc).__name__}: {exc}"
             img_errors.append({"file": rel, "error": err_msg})
             blocking_errors.append(f"[image_resolution] {rel}: 位图损坏或无法解码（{err_msg}）")
+            unified_findings.append(
+                _diagnostics.normalize_finding(
+                    {
+                        "code": "IMAGE_CORRUPT",
+                        "severity": "error",
+                        "file": rel,
+                        "title": "位图损坏或无法解码",
+                        "detail": err_msg,
+                        "fix": "重新导出合法 PNG/JPEG/WebP 图像文件。",
+                    },
+                    source="image_resolution",
+                )
+            )
 
     image_check: dict[str, Any] = {
         "ok": len(img_errors) == 0,
@@ -2479,6 +2581,16 @@ def preflight_bundle(
         if not render_targets:
             render_incomplete = True
             inc_msg = "[ui_render] 启用了真渲染门禁，但交付目录中无可供渲染的 HTML 页面"
+            unified_findings.append(
+                _diagnostics.normalize_finding(
+                    {
+                        "code": "UI_RENDER_INCOMPLETE",
+                        "severity": "error",
+                        "title": "启用了真渲染门禁，但交付目录中无可供渲染的 HTML 页面",
+                    },
+                    source="ui_render",
+                )
+            )
             blocking_errors.append(inc_msg)
             incomplete_blocking_msgs.add(inc_msg)
         else:
@@ -2508,6 +2620,7 @@ def preflight_bundle(
                         "screenshots": p_shots,
                     })
                     for rf in rr.get("findings") or []:
+                        unified_findings.append(_diagnostics.normalize_finding(rf, source="ui_render", default_file=rel_hp))
                         r_sev = rf.get("severity")
                         r_code = str(rf.get("code") or "").strip()
                         r_body = str(rf.get("evidence") or rf.get("message") or "").strip()
@@ -2528,6 +2641,18 @@ def preflight_bundle(
                         "screenshots": [],
                     })
                     inc_msg = f"[ui_render] {rel_hp}: 真渲染执行失败（{err_msg}）"
+                    unified_findings.append(
+                        _diagnostics.normalize_finding(
+                            {
+                                "code": "UI_RENDER_EXEC_ERROR",
+                                "severity": "error",
+                                "file": rel_hp,
+                                "title": "真渲染执行失败",
+                                "detail": err_msg,
+                            },
+                            source="ui_render",
+                        )
+                    )
                     blocking_errors.append(inc_msg)
                     incomplete_blocking_msgs.add(inc_msg)
 
@@ -2582,6 +2707,17 @@ def preflight_bundle(
                     f"[brand_compliance] 多媒介品牌合规巡检存在 P0 阻断 {bc_summary['p0_count']} 项"
                     f"（评分 {bc_summary['score']} / {bc_summary['grade']}）"
                 )
+                unified_findings.append(
+                    _diagnostics.normalize_finding(
+                        {
+                            "code": "BRAND_COMPLIANCE_P0",
+                            "severity": "error",
+                            "title": f"多媒介品牌合规巡检存在 P0 阻断 {bc_summary['p0_count']} 项（评分 {bc_summary['score']} / {bc_summary['grade']}）",
+                            "fix": "运行 brand_guide.py compliance 排查并修复全部 P0 违规项。",
+                        },
+                        source="brand_compliance",
+                    )
+                )
             if bc_summary["incomplete"]:
                 brand_comp_incomplete = True
                 bc_inc_msg = (
@@ -2590,6 +2726,17 @@ def preflight_bundle(
                 )
                 blocking_errors.append(bc_inc_msg)
                 incomplete_blocking_msgs.add(bc_inc_msg)
+                unified_findings.append(
+                    _diagnostics.normalize_finding(
+                        {
+                            "code": "BRAND_COMPLIANCE_INCOMPLETE",
+                            "severity": "error",
+                            "title": "多媒介品牌合规巡检不完整",
+                            "detail": f"成功 {bc_summary['succeeded_files']}，失败 {bc_summary['failed_files']}",
+                        },
+                        source="brand_compliance",
+                    )
+                )
         else:
             checks["brand_compliance"] = {
                 "enabled": True,
@@ -2626,10 +2773,37 @@ def preflight_bundle(
             blocking_errors.append(
                 f"[visual_regression] 检测到全遮罩无效比较区（no_effective_region）：{', '.join(no_eff_items)}"
             )
+            for ne_file in no_eff_items:
+                unified_findings.append(
+                    _diagnostics.normalize_finding(
+                        {
+                            "code": "VISUAL_DIFF_NO_EFFECTIVE_REGION",
+                            "severity": "error",
+                            "file": ne_file,
+                            "title": "检测到全遮罩无效比较区（no_effective_region）",
+                            "fix": "缩减忽略遮罩范围，确保存在有效像素比对区域。",
+                        },
+                        source="visual_regression",
+                    )
+                # closed by existing )
+            )
         vr_missing = int(vr_sum.get("missing", 0))
         if vr_failed > 0 or vr_missing > 0:
             blocking_errors.append(
                 f"[visual_regression] 目录级视觉回归门禁未通过：FAIL={vr_failed}，MISSING={vr_missing}（报告：{vr_res.get('report_html', '')}）"
+            )
+            unified_findings.append(
+                _diagnostics.normalize_finding(
+                    {
+                        "code": "VISUAL_REGRESSION_FAILED",
+                        "severity": "error",
+                        "file": str(vr_res.get("report_html") or ""),
+                        "title": f"目录级视觉回归门禁未通过：FAIL={vr_failed}，MISSING={vr_missing}",
+                        "fix": "审阅视觉回归热力图报告，修复非预期差异或经评审后更新黄金基线。",
+                    },
+                    source="visual_regression",
+                )
+            # closed by existing )
             )
 
     # 7. 可选：7 维 PDF 出版质量预检（默认关闭，保持既有 5 维门禁与旧测试零变化）
@@ -2647,6 +2821,16 @@ def preflight_bundle(
         if not pdf_targets:
             pdf_pub_incomplete = True
             inc_msg = "[pdf_pub_audit] 启用了 7 维 PDF 出版预检，但交付目录中无可供检验的 PDF 文件"
+            unified_findings.append(
+                _diagnostics.normalize_finding(
+                    {
+                        "code": "PDF_PUB_AUDIT_INCOMPLETE",
+                        "severity": "error",
+                        "title": "启用了 7 维 PDF 出版预检，但交付目录中无可供检验的 PDF 文件",
+                    },
+                    source="pdf_pub_audit",
+                )
+            )
             blocking_errors.append(inc_msg)
             incomplete_blocking_msgs.add(inc_msg)
         else:
@@ -2701,16 +2885,25 @@ def preflight_bundle(
                     if p_incomplete:
                         pdf_pub_incomplete = True
                         inc_msg = f"[pdf_pub_audit] {rel}: 7 维 PDF 出版预检不完整"
+                        unified_findings.append(
+                            _diagnostics.normalize_finding(
+                                {
+                                    "code": "PDF_PUB_AUDIT_INCOMPLETE",
+                                    "severity": "error",
+                                    "file": rel,
+                                    "title": "7 维 PDF 出版预检不完整",
+                                },
+                                source="pdf_pub_audit",
+                            )
+                        )
                         blocking_errors.append(inc_msg)
                         incomplete_blocking_msgs.add(inc_msg)
                     for pf in pr.get("findings") or []:
-                        f_sev = pf.get("severity")
-                        f_code = str(pf.get("code") or "").strip()
-                        f_title = str(pf.get("title") or "").strip()
-                        f_detail = str(pf.get("detail") or "").strip()
-                        f_fallback = str(pf.get("message") or pf.get("evidence") or "").strip()
-                        f_parts = [p for p in (f_title, f_detail) if p]
-                        f_msg = " — ".join(f_parts) if f_parts else f_fallback
+                        norm_pf = _diagnostics.normalize_finding(pf, source="pdf_pub_audit", default_file=rel)
+                        unified_findings.append(norm_pf)
+                        f_sev = norm_pf["severity"]
+                        f_code = str(norm_pf["code"]).strip()
+                        f_msg = str(norm_pf["message"]).strip()
                         f_desc = f"[{f_code}] {f_msg}".strip() if f_code else f_msg
                         if f_sev == "error":
                             blocking_errors.append(f"[pdf_pub_audit] {rel}: {f_desc}")
@@ -2735,6 +2928,18 @@ def preflight_bundle(
                         "error": err_msg,
                     })
                     inc_msg = f"[pdf_pub_audit] {rel}: 7 维 PDF 出版预检执行失败（{err_msg}）"
+                    unified_findings.append(
+                        _diagnostics.normalize_finding(
+                            {
+                                "code": "PDF_PUB_AUDIT_EXEC_ERROR",
+                                "severity": "error",
+                                "file": rel,
+                                "title": "7 维 PDF 出版预检执行失败",
+                                "detail": err_msg,
+                            },
+                            source="pdf_pub_audit",
+                        )
+                    )
                     blocking_errors.append(inc_msg)
                     incomplete_blocking_msgs.add(inc_msg)
 
@@ -2762,6 +2967,15 @@ def preflight_bundle(
     else:
         signoff_status = "APPROVED"
 
+    sarif_path: str | None = None
+    if sarif_out is not None:
+        sp = _diagnostics.write_sarif_log(
+            sarif_out,
+            unified_findings,
+            tool_name="yf-design-preflight",
+            tool_version=_SIGNOFF_VERSION,
+        )
+        sarif_path = str(sp)
     report_path: str | None = None
     result: dict[str, Any] = {
         "ok": ok,
@@ -2776,6 +2990,8 @@ def preflight_bundle(
         "signoff_json": None,
         "signoff_html": None,
         "artifact_manifest_count": 0,
+        "diagnostics_count": len(unified_findings),
+        "sarif_path": sarif_path,
     }
     if write_report:
         artifact_manifest = _compute_artifact_manifest(root)
@@ -3624,6 +3840,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_pre.add_argument("--pdf-min-dpi", type=float, default=150.0, help="7 维 PDF 出版预检位图最低有效 DPI（默认 150）")
     p_pre.add_argument("--pdf-margin-mm", type=float, default=8.0, help="7 维 PDF 出版预检最小安全页边距 mm（默认 8）")
     p_pre.add_argument("--signoff-dir", type=Path, default=None, help="指定交付签发证明输出目录（默认写入 out_dir）")
+    p_pre.add_argument("--sarif", type=Path, default=None, help="可选：导出标准 OASIS SARIF 2.1.0 诊断报告路径")
     p_pre.add_argument("--strict", action="store_true", help="严格模式：存在阻断项（ok=False）时返回退出码 1")
     p_pre.add_argument("--json", dest="as_json", action="store_true", help="以 JSON 格式输出结构化结果")
 
@@ -3707,6 +3924,7 @@ def main(argv: list[str] | None = None) -> int:
             pdf_min_dpi=args.pdf_min_dpi,
             pdf_margin_mm=args.pdf_margin_mm,
             signoff_out_dir=args.signoff_dir,
+            sarif_out=args.sarif,
         )
         if args.as_json:
             print(json.dumps(result, ensure_ascii=False, indent=2))

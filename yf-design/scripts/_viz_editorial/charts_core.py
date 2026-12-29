@@ -26,7 +26,7 @@ def _draw_story_line(
     plot_h: float,
     pad_x: float,
 ) -> tuple[str, str]:
-    x_labels = [str(v) for v in (spec.get("x") or [])]
+    x_labels = [str(v) for v in (spec.get("x") or spec.get("x_labels") or spec.get("labels") or [])]
     raw_series = spec.get("series") or []
     if not x_labels or not raw_series:
         raise ValueError("story_line 需要非空的 x 与 series。")
@@ -778,7 +778,7 @@ def _draw_bump(
     plot_h: float,
     pad_x: float,
 ) -> tuple[str, str]:
-    periods = [str(p) for p in (spec.get("periods") or [])]
+    periods = [str(p) for p in (spec.get("periods") or spec.get("x") or spec.get("x_labels") or spec.get("labels") or [])]
     raw_series = spec.get("series") or []
     if len(periods) < 2 or not raw_series:
         raise ValueError("bump 需要至少 2 个 periods 与非空 series。")
@@ -836,7 +836,7 @@ def _draw_bump(
             cx = (x0 + x1) * 0.5
             segs.append(f"C {cx:.1f},{y0:.1f} {cx:.1f},{y1:.1f} {x1:.1f},{y1:.1f}")
         parts.append(
-            f'<path d="{" ".join(segs)}" fill="none" stroke="{col}" stroke-width="{sw}" '
+            f'<path class="ed-series-line" data-series="{escape(s["name"])}" d="{" ".join(segs)}" fill="none" stroke="{col}" stroke-width="{sw}" '
             f'stroke-linecap="round" opacity="{op}" />'
         )
         for pi, (px, py) in enumerate(pts):
@@ -852,11 +852,11 @@ def _draw_bump(
                 num_c = tokens["ink_sec"]
             r_rad = "11" if s["highlight"] else "9.5"
             parts.append(
-                f'<circle class="ed-mark" cx="{px:.1f}" cy="{py:.1f}" r="{r_rad}" fill="{fill_c}" '
+                f'<circle class="ed-mark" data-series="{escape(s["name"])}" cx="{px:.1f}" cy="{py:.1f}" r="{r_rad}" fill="{fill_c}" '
                 f'stroke="{col}" stroke-width="2" data-tip="{tip}" tabindex="0" />'
             )
             parts.append(
-                f'<text x="{px:.1f}" y="{py + 4:.1f}" text-anchor="middle" fill="{num_c}" '
+                f'<text data-series="{escape(s["name"])}" x="{px:.1f}" y="{py + 4:.1f}" text-anchor="middle" fill="{num_c}" '
                 f'font-family="{tokens["font_num"]}" font-size="11" font-weight="700" pointer-events="none">{rk}</text>'
             )
 
@@ -871,11 +871,11 @@ def _draw_bump(
         )
         fw = "700" if s["highlight"] else "500"
         parts.append(
-            f'<text x="{px_left - 18:.1f}" y="{left_ys[idx] + 4.5:.1f}" text-anchor="end" fill="{txt_col}" '
+            f'<text class="ed-mark" data-series="{escape(s["name"])}" tabindex="0" x="{px_left - 18:.1f}" y="{left_ys[idx] + 4.5:.1f}" text-anchor="end" fill="{txt_col}" '
             f'font-family="{tokens["font_sans"]}" font-size="12.5" font-weight="{fw}">{escape(s["name"])}</text>'
         )
         parts.append(
-            f'<text x="{px_right + 18:.1f}" y="{right_ys[idx] + 4.5:.1f}" text-anchor="start" fill="{txt_col}" '
+            f'<text class="ed-mark" data-series="{escape(s["name"])}" tabindex="0" x="{px_right + 18:.1f}" y="{right_ys[idx] + 4.5:.1f}" text-anchor="start" fill="{txt_col}" '
             f'font-family="{tokens["font_sans"]}" font-size="12.5" font-weight="{fw}">{escape(s["name"])}</text>'
         )
 
@@ -946,30 +946,30 @@ def _draw_slope_story(
         )
         sw = "3.2" if is_hl else "1.8"
         parts.append(
-            f'<line class="ed-mark" x1="{x_l:.1f}" y1="{ly:.1f}" x2="{x_r:.1f}" y2="{ry:.1f}" '
+            f'<line class="ed-mark ed-series-line" data-series="{escape(str(it["label"]))}" x1="{x_l:.1f}" y1="{ly:.1f}" x2="{x_r:.1f}" y2="{ry:.1f}" '
             f'stroke="{col}" stroke-width="{sw}" stroke-linecap="round" data-tip="{tip}" tabindex="0" />'
         )
-        parts.append(f'<circle cx="{x_l:.1f}" cy="{ly:.1f}" r="{"5" if is_hl else "3.8"}" fill="{col}" />')
-        parts.append(f'<circle cx="{x_r:.1f}" cy="{ry:.1f}" r="{"5" if is_hl else "3.8"}" fill="{col}" />')
+        parts.append(f'<circle class="ed-mark" data-series="{escape(str(it["label"]))}" cx="{x_l:.1f}" cy="{ly:.1f}" r="{"5" if is_hl else "3.8"}" fill="{col}" />')
+        parts.append(f'<circle class="ed-mark" data-series="{escape(str(it["label"]))}" cx="{x_r:.1f}" cy="{ry:.1f}" r="{"5" if is_hl else "3.8"}" fill="{col}" />')
 
         if abs(sly - ly) > 1.5:
             parts.append(
-                f'<line x1="{x_l - 6:.1f}" y1="{ly:.1f}" x2="{x_l - 14:.1f}" y2="{sly:.1f}" '
+                f'<line class="ed-series-line" data-series="{escape(str(it["label"]))}" x1="{x_l - 6:.1f}" y1="{ly:.1f}" x2="{x_l - 14:.1f}" y2="{sly:.1f}" '
                 f'stroke="{col}" stroke-width="1" opacity="0.6" />'
             )
         if abs(sry - ry) > 1.5:
             parts.append(
-                f'<line x1="{x_r + 6:.1f}" y1="{ry:.1f}" x2="{x_r + 14:.1f}" y2="{sry:.1f}" '
+                f'<line class="ed-series-line" data-series="{escape(str(it["label"]))}" x1="{x_r + 6:.1f}" y1="{ry:.1f}" x2="{x_r + 14:.1f}" y2="{sry:.1f}" '
                 f'stroke="{col}" stroke-width="1" opacity="0.6" />'
             )
         fw = "700" if is_hl else "500"
         parts.append(
-            f'<text x="{x_l - 16:.1f}" y="{sly + 4.2:.1f}" text-anchor="end" fill="{txt_col}" '
+            f'<text class="ed-mark" data-series="{escape(str(it["label"]))}" tabindex="0" x="{x_l - 16:.1f}" y="{sly + 4.2:.1f}" text-anchor="end" fill="{txt_col}" '
             f'font-family="{tokens["font_sans"]}" font-size="12.5" font-weight="{fw}">'
             f'{escape(str(it["label"]))}  <tspan font-family="{tokens["font_num"]}" font-weight="700">{escape(_fmt_num(lv, unit, decimals=val_dec))}</tspan></text>'
         )
         parts.append(
-            f'<text x="{x_r + 16:.1f}" y="{sry + 4.2:.1f}" text-anchor="start" fill="{txt_col}" '
+            f'<text class="ed-mark" data-series="{escape(str(it["label"]))}" tabindex="0" x="{x_r + 16:.1f}" y="{sry + 4.2:.1f}" text-anchor="start" fill="{txt_col}" '
             f'font-family="{tokens["font_sans"]}" font-size="12.5" font-weight="{fw}">'
             f'<tspan font-family="{tokens["font_num"]}" font-weight="700">{escape(_fmt_num(rv, unit, decimals=val_dec))}</tspan>  {escape(str(it["label"]))}</text>'
         )
@@ -1095,7 +1095,7 @@ def _draw_small_multiples(
     plot_h: float,
     pad_x: float,
 ) -> tuple[str, str]:
-    x_labels = [str(v) for v in (spec.get("x") or [])]
+    x_labels = [str(v) for v in (spec.get("x") or spec.get("x_labels") or spec.get("labels") or [])]
     raw_series = spec.get("series") or []
     if not x_labels or not raw_series:
         raise ValueError("small_multiples 需要非空的 x 与 series。")
@@ -1146,7 +1146,7 @@ def _draw_small_multiples(
         border_w = "1.6" if s["highlight"] else "1"
 
         parts.append(
-            f'<rect class="sm-panel" x="{cx:.1f}" y="{cy:.1f}" width="{card_w:.1f}" height="{card_h:.1f}" '
+            f'<rect class="sm-panel" data-series="{escape(s["name"])}" x="{cx:.1f}" y="{cy:.1f}" width="{card_w:.1f}" height="{card_h:.1f}" '
             f'rx="8" fill="{tokens["surface"]}" stroke="{border_col}" stroke-width="{border_w}" />'
         )
         # 面板顶栏：左置系列名，右置期末值与较期初变化
@@ -1163,11 +1163,11 @@ def _draw_small_multiples(
             min_ratio=4.5,
         )
         parts.append(
-            f'<text x="{cx + 12.0:.1f}" y="{cy + 21.0:.1f}" fill="{tokens["ink"]}" '
+            f'<text class="ed-mark" data-series="{escape(s["name"])}" tabindex="0" x="{cx + 12.0:.1f}" y="{cy + 21.0:.1f}" fill="{tokens["ink"]}" '
             f'font-family="{tokens["font_sans"]}" font-size="12.5" font-weight="700">{escape(s["name"])}</text>'
         )
         parts.append(
-            f'<text x="{cx + card_w - 12.0:.1f}" y="{cy + 21.0:.1f}" text-anchor="end" fill="{col_txt}" '
+            f'<text class="ed-mark" data-series="{escape(s["name"])}" x="{cx + card_w - 12.0:.1f}" y="{cy + 21.0:.1f}" text-anchor="end" fill="{col_txt}" '
             f'font-family="{tokens["font_num"]}" font-size="12.5" font-weight="700">{escape(end_txt)} '
             f'<tspan fill="{delta_col}" font-size="10.5" font-weight="600">({escape(delta_txt)})</tspan></text>'
         )
@@ -1216,7 +1216,7 @@ def _draw_small_multiples(
                 g_pts = [(x_at(i), y_at(v)) for i, v in enumerate(gs["values"])]
                 g_d = "M " + " L ".join(f"{gx:.1f},{gy:.1f}" for gx, gy in g_pts)
                 parts.append(
-                    f'<path class="sm-ghost" d="{g_d}" fill="none" stroke="{tokens["axis"]}" '
+                    f'<path class="sm-ghost" data-series="{escape(gs["name"])}" d="{g_d}" fill="none" stroke="{tokens["axis"]}" '
                     f'stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round" opacity="0.28" />'
                 )
 
@@ -1231,9 +1231,9 @@ def _draw_small_multiples(
             f"</linearGradient>"
         )
         area_d = f"{path_d} L {pts[-1][0]:.1f},{py1:.1f} L {pts[0][0]:.1f},{py1:.1f} Z"
-        parts.append(f'<path d="{area_d}" fill="url(#{gid})" />')
+        parts.append(f'<path data-series="{escape(s["name"])}" d="{area_d}" fill="url(#{gid})" />')
         parts.append(
-            f'<path d="{path_d}" fill="none" stroke="{col}" stroke-width="2.6" '
+            f'<path class="ed-series-line" data-series="{escape(s["name"])}" d="{path_d}" fill="none" stroke="{col}" stroke-width="2.6" '
             f'stroke-linecap="round" stroke-linejoin="round" />'
         )
         for i, (px, py) in enumerate(pts):
@@ -1242,7 +1242,7 @@ def _draw_small_multiples(
             r_pt = "3.8" if is_end else "2.2"
             fill_pt = col if is_end else tokens["surface"]
             parts.append(
-                f'<circle class="ed-mark" cx="{px:.1f}" cy="{py:.1f}" r="{r_pt}" fill="{fill_pt}" '
+                f'<circle class="ed-mark" data-series="{escape(s["name"])}" cx="{px:.1f}" cy="{py:.1f}" r="{r_pt}" fill="{fill_pt}" '
                 f'stroke="{col}" stroke-width="1.6" data-tip="{tip}" tabindex="0" />'
             )
 
@@ -1307,7 +1307,28 @@ def _draw_marimekko(
         width - 2 * pad_x,
         tokens,
     )
-    parts.append(leg_svg)
+    # 可点击/键盘聚焦的自动换行图例（与 _render_wrapped_legend 几何一致）
+    cur_lx = pad_x
+    cur_ly = plot_top + 14.0
+    leg_row_h = 20.0
+    leg_rows = 1 if seg_order else 0
+    for name in seg_order:
+        color = seg_colors[name]
+        ser_attr = escape(name)
+        item_w = 14.0 + _estimate_text_width(name, 11.5) + 18.0
+        if cur_lx > pad_x and (cur_lx - pad_x) + item_w > (width - 2 * pad_x):
+            cur_lx = pad_x
+            cur_ly += leg_row_h
+            leg_rows += 1
+        parts.append(
+            f'<rect class="ed-mark" data-series="{ser_attr}" tabindex="0" x="{cur_lx:.1f}" y="{cur_ly - 9.0:.1f}" width="10" height="10" rx="2.5" fill="{color}" />'
+        )
+        parts.append(
+            f'<text class="ed-mark" data-series="{ser_attr}" tabindex="0" x="{cur_lx + 14.0:.1f}" y="{cur_ly:.1f}" fill="{tokens["ink_sec"]}" '
+            f'font-family="{tokens["font_sans"]}" font-size="11.5" font-weight="600">{escape(name)}</text>'
+        )
+        cur_lx += item_w
+    leg_h = (leg_rows * leg_row_h + 6.0) if leg_rows else 0.0
 
     left_w = 46.0
     px_left = pad_x + left_w
@@ -1367,7 +1388,7 @@ def _draw_marimekko(
             tip_size = f"（规模 {_fmt_num(c_item['total'], size_unit)}，列占比 {col_pct_str}）" if size_unit else f"（列占比 {col_pct_str}）"
             tip = escape(f"{c_item['label']} · {seg['name']}：{pct_txt}{tip_size}")
             parts.append(
-                f'<rect class="ed-mark marimekko-cell" x="{cur_x:.2f}" y="{sy:.2f}" width="{cw:.2f}" height="{max(0.8, sh):.2f}" '
+                f'<rect class="ed-mark marimekko-cell" data-series="{escape(seg["name"])}" x="{cur_x:.2f}" y="{sy:.2f}" width="{cw:.2f}" height="{max(0.8, sh):.2f}" '
                 f'fill="{scol}" stroke="{tokens["bg"]}" stroke-width="0.9" data-tip="{tip}" tabindex="0" />'
             )
 

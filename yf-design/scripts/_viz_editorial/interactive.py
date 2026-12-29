@@ -151,7 +151,8 @@ html, body {{
   outline-offset: 2px;
 }}
 svg.has-focus .ed-mark.ed-dimmed,
-svg.has-focus .ed-series-line.ed-dimmed {{
+svg.has-focus .ed-series-line.ed-dimmed,
+svg.has-focus [data-series].ed-dimmed {{
   opacity: 0.2 !important;
 }}
 svg.has-focus .ed-mark.ed-selected {{

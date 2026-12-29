@@ -19,7 +19,7 @@
 4. **感知像素/目录/多页 PDF 视觉回归（`scripts/visual_diff.py`）、图钉批注审阅看板 v4（`scripts/review_board.py`）与 11 阶段编排+门禁（`scripts/project_bundle.py`）**：
    - `visual_diff.py`（`yf_design.py visual-diff`）提供单图 `compare`、目录回归套件 `suite`（均支持 **Argos 级动态忽略区域遮罩 `--ignore-regions` / `--ignore-file`** 并在热力图标注半透明蓝色斜线 `IGNORED` 防盲区框与有效区占比，全图 100% 遮罩强制报错拦截，以及 **v2 颜色+形状+基准摘要连通域指纹精准静默 `--ignore-fingerprints`**，同位置换色必拦截并拒绝旧版无颜色指纹静默放行）、**多页 PDF 视觉+文本双层回归 `pdf-diff`**、**跨版本趋势治理面板 `history`** 与**原子基线审批 `approve`**（拒绝同目录覆写、自动备份至 `.baseline_archive/<UTC>/` 并追加 `baseline_audit_log.json`）。
    - `review_board.py` v4 在三视图对比与 6 领域筛选基础上，升级为**交互式图钉批注审阅看板（对标 `reviewjs/annotate`）**：支持 `--annotations` 预加载、灯箱内点击落针记录精确百分比坐标 `(x_pct, y_pct)` 与 `P0/P1/P2` 严重度、勾选已解决、导入/导出标准 `review_annotations.json` 与一键复制 AI 返工摘要，浅/深/320px 严格过 `ui_audit --render` 0E/0W + R17–R20。
-   - `project_bundle.py` 串联四大模块 **11 个阶段**并在收尾自动执行企业级 **5 维交付前门禁 `preflight_bundle`**（Brand DNA 与 Tailwind 拦截、`example.org`/`TODO` 占位符泄漏拦截、UI 静态+APCA `Lc` 核验、PyMuPDF 全 PDF 页数完整性、位图分辨率下限），并支持 `preflight --baseline-dir <dir> --strict` 接入第 6 维视觉回归门禁及 `--audit-pdf-pub`（可选 `--pdf-min-dpi` / `--pdf-margin-mm`）接入 **7 维 PDF 出版质量预检**（生成 `audits/pdf_pub/*_audit.html` 并在 `delivery_signoff.html` 渲染独立签发卡片）。
+   - `project_bundle.py` 串联四大模块 **11 个阶段**并在收尾自动执行企业级 **5 维交付前门禁 `preflight_bundle`**（Brand DNA 与 Tailwind 拦截、`example.org`/`TODO` 占位符泄漏拦截、UI 静态+APCA `Lc` 核验、PyMuPDF 全 PDF 页数完整性、位图分辨率下限），并支持 `preflight --baseline-dir <dir> --strict` 接入第 6 维视觉回归门禁、`--audit-pdf-pub`（可选 `--pdf-min-dpi` / `--pdf-margin-mm`）接入 **7 维 PDF 出版质量预检**（生成 `audits/pdf_pub/*_audit.html` 并在 `delivery_signoff.html` 渲染独立签发卡片），以及 `--sarif <path>` 经纯标准库 `_diagnostics.py` 导出 **OASIS SARIF 2.1.0** 统一诊断报告。
 5. **AI Logo 与多平台 Banner**：AI 生图要求纯白底（`#FFFFFF`）、居中留白 20%、无样机透视；多平台 Banner 可用 `poster_factory.py build --template social-cover --platforms wechat,xiaohongshu,github` 或 `brand_guide.py collateral`。
 
 ## 常用命令
@@ -45,7 +45,7 @@ python -X utf8 "<技能目录>/scripts/brand_guide.py" package --brand "青瓷�
 # 11 阶段全栈编排与企业级交付前门禁（含可选 --baseline-dir 视觉回归）
 python -X utf8 "<技能目录>/scripts/project_bundle.py" init ./flagship-proj --mode flagship --brand-name "青瓷工坊"
 python -X utf8 "<技能目录>/scripts/project_bundle.py" run ./flagship-proj --json
-python -X utf8 "<技能目录>/scripts/project_bundle.py" preflight ./flagship-proj/dist --palette celadon-craft --render-ui --audit-pdf-pub --baseline-dir ./golden-baseline --strict --json
+python -X utf8 "<技能目录>/scripts/project_bundle.py" preflight ./flagship-proj/dist --palette celadon-craft --render-ui --audit-pdf-pub --baseline-dir ./golden-baseline --sarif ./flagship-proj/dist/preflight.sarif --strict --json
 
 # 目录/多页 PDF 视觉回归（suite / pdf-diff）、EC-H 嵌标 QR 与图钉批注审阅看板 v4
 python -X utf8 "<技能目录>/scripts/visual_diff.py" suite ./baseline-shots ./current-shots --ignore-file ./ignore_rules.json --out-dir dist/vdiff-report --fail-on-diff --json

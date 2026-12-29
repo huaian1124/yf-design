@@ -3,12 +3,12 @@ name: yf-design
 description: 统一视觉设计与学术文档出版技能：覆盖网页与应用 UI 设计系统及 23 条审美无障碍门禁、商业海报/印前/3D 样机与原生 ONNX 抠图转 PSD、品牌徽标/VI 规范/合规巡检/压测与视觉回归比对、以及论文 DOCX/PDF/LaTeX 排版、表格与 35 类顶刊科研商业图表。支持已有作品的检查、修复、导出与版本对比（不含通用 PPT 制作）。按任务选择对应手册并验证最终产物。
 license: MIT
 metadata:
-  version: "5.35.0"
+  version: "5.36.0"
 ---
 
-# yf-design v5.35.0
+# yf-design v5.36.0
 
-> **统一总入口**：所有能力均可通过 `scripts/yf_design.py <子命令>` 统一调用（39 项：`paper`/`docx`/`pdf`/`latex`/`bib`/`paper-audit`/`paper-fix`/`conference-poster`/`graphical-abstract`/`table`/`figure`/`stats`/`compose`/`editorial-chart`/`from-data`/`storyboard`/`pgfplots`/`arch-diagram`/`poster`/`factory`/`studio`/`cards`/`cutout`/`mockup`/`brand`/`brand-guide`/`qr`/`image-gen`/`palette`/`extract-palette`/`audit-image`/`visual-diff`/`ui-audit`/`ui-kit`/`ui-fix`/`review`/`bundle`/`doctor`/`showcase`），亦 100% 兼容各子脚本直调。
+> **统一总入口**：所有能力均可通过 `scripts/yf_design.py <子命令>` 统一调用（39 项：`paper`/`docx`/`pdf`/`latex`/`bib`/`paper-audit`/`paper-fix`/`conference-poster`/`graphical-abstract`/`table`/`figure`/`stats`/`compose`/`editorial-chart`/`from-data`/`storyboard`/`pgfplots`/`arch-diagram`/`poster`/`factory`/`studio`/`cards`/`cutout`/`mockup`/`brand`/`brand-guide`/`qr`/`image-gen`/`palette`/`extract-palette`/`audit-image`/`visual-diff`/`ui-audit`/`ui-kit`/`ui-fix`/`review`/`bundle`/`doctor`/`showcase`），亦支持 `--schema`/`--example`/`--validate` 自省校验及各子脚本直调。
 
 ## 全局铁律（所有媒介通用）
 
@@ -24,7 +24,7 @@ metadata:
 | 商业海报（5 模板/实拍直出/6 渠道/数据合并印前 `vdp-merge`/3mm 出血/N-up 拼版/CMYK 分色/挂网半调 `halftone`/PDF 印前体检 `preflight-pdf`/分组 PSD）、7 套 3D 曲面样机/无缝底纹 `pattern`/5 套 FEFCO 刀版/条码（`mockup`）与学术展板 | [视觉与文案](references/poster-design.md)、[构建与导出](references/poster-build.md) | `scripts/mockup_engine.py`、`scripts/social_cards.py`、`scripts/poster_factory.py`、`scripts/poster_studio.py`、`scripts/academic_poster.py`、`scripts/poster.py`、`scripts/extract_palette.py`、`scripts/aesthetic_audit.py` |
 | 已有 PNG/JPG 原生 ONNX 深度抠图（BiRefNet/ISNet/U2Netp）、Reinhard Lab 光影融合（`harmonize`）与去色溢合成、分层矢量化转 SVG（`vectorize`）、智能裁切、调色与 16 位蒙版转 PSD | [位图转 PSD](references/image-to-psd.md) | `scripts/image_to_psd.py` |
 | 品牌徽标、SVG 图标工程（`icon-pipeline`）、EC-Q/H 嵌标 QR、动态微标、VI 规范书、物料包、8 页 PPTX、6 大触点墙（`touchpoints`）、合规巡检（`compliance`）、6 维压力测试（`stress-test`）、门户（`portal`）与打包（`package`） | [品牌视觉与多端物料](references/brand-identity.md) | `scripts/brand_kit.py`、`scripts/brand_guide.py`、`scripts/qr_svg.py`、`scripts/image_gen.py` |
-| 像素比对与遮罩/指纹静默、目录/多页 PDF 回归、趋势与基线审批（`visual-diff compare/suite/pdf-diff/history/approve`）、图钉批注审阅看板 v4（`review`）与 11 阶段门禁（`bundle`/`preflight --audit-pdf-pub`） | [品牌视觉与多端物料](references/brand-identity.md) | `scripts/visual_diff.py`、`scripts/review_board.py`、`scripts/project_bundle.py`、`scripts/ui_audit.py` |
+| 像素比对与遮罩/指纹静默、目录/多页 PDF 回归、趋势与基线审批（`visual-diff compare/suite/pdf-diff/history/approve`）、图钉批注审阅看板 v4（`review`）与 11 阶段门禁（`bundle --sarif`/`preflight --audit-pdf-pub`） | [品牌视觉与多端物料](references/brand-identity.md) | `scripts/visual_diff.py`、`scripts/review_board.py`、`scripts/project_bundle.py`、`scripts/ui_audit.py` |
 | 存量 Word/PDF 反向导入、10 校（C9+武大）学位论文 + GB/T 7714 编排、形式审查、双盲脱敏审计（`blind-audit`/`anonymize`）与一键无损修复 | [论文与 DOCX 排版](references/docx-paper.md) | `scripts/paper_ingest.py`、`scripts/docx_builder.py`、`scripts/gbt7714.py`、`scripts/thesis_presets.py`、`scripts/thesis_audit.py`、`scripts/thesis_fixer.py` |
 | 专业 Excel（`.xlsx`）公式/三线表、原始 CSV/Excel 智能一键成图与存量 Word/Excel 丑图高清替换（`from-data`） | [表格与三线表](references/tables-xlsx.md) | `scripts/table_builder.py`、`scripts/data_to_chart.py` |
 | 出版级 PDF 排版（离线公式/代码块）、Distill.pub 交互式网页论文（`web-paper`）、7 维出版预检（`audit-pub`）、拆合转图、抽取、水印与视觉审计 | [出版级 PDF](references/pdf-publish.md) | `scripts/pdf_builder.py`、`scripts/aesthetic_audit.py` |

@@ -112,6 +112,7 @@ def format_help() -> str:
             suffix = "" if script == "__builtin__" else f" ({script})"
             lines.append(f"    {cmd:<16} {desc}{suffix}")
     lines.append("")
+    lines.append("契约查询：python yf_design.py --schema <target|list> | --example <target> | --validate <target> <spec.json> [--strict]")
     lines.append("提示：对任意子命令追加 -h / --help 可查看该子命令的完整参数说明。")
     return "\n".join(lines)
 
@@ -531,6 +532,54 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     cmd, rest = args[0], args[1:]
+    if cmd in ("--schema", "--example", "--validate"):
+        from _spec_schema import (
+            SUPPORTED_TARGETS,
+            get_spec_example,
+            get_spec_schema,
+            normalize_and_validate_spec,
+        )
+
+        if cmd == "--schema":
+            if not rest:
+                print("用法：python yf_design.py --schema <target|list>", file=sys.stderr)
+                return 2
+            target = rest[0].strip().lower()
+            if target == "list":
+                print(json.dumps({"supported_targets": list(SUPPORTED_TARGETS)}, ensure_ascii=False, indent=2))
+                return 0
+            try:
+                print(json.dumps(get_spec_schema(target), ensure_ascii=False, indent=2))
+                return 0
+            except ValueError as exc:
+                print(str(exc), file=sys.stderr)
+                return 1
+
+        if cmd == "--example":
+            if not rest:
+                print("用法：python yf_design.py --example <target>", file=sys.stderr)
+                return 2
+            try:
+                print(json.dumps(get_spec_example(rest[0]), ensure_ascii=False, indent=2))
+                return 0
+            except ValueError as exc:
+                print(str(exc), file=sys.stderr)
+                return 1
+
+        # --validate <target> <json_path> [--strict]
+        if len(rest) < 2:
+            print("用法：python yf_design.py --validate <target> <spec.json> [--strict]", file=sys.stderr)
+            return 2
+        target, json_path = rest[0], Path(rest[1])
+        strict_mode = "--strict" in rest[2:]
+        try:
+            raw_data = json.loads(json_path.read_text(encoding="utf-8"))
+            result = normalize_and_validate_spec(target, raw_data, strict=strict_mode)
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            print(json.dumps({"ok": False, "target": target, "errors": [str(exc)]}, ensure_ascii=False, indent=2))
+            return 1
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0 if result["ok"] else 1
     if cmd == "showcase":
         return _run_showcase_cli(rest)
 
