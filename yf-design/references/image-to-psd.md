@@ -1,4 +1,4 @@
-# 位图转分层 PSD、原生 ONNX 深度抠图、分层矢量化转 SVG、智能裁切与商业调色（v5.20.0）
+# 位图转分层 PSD、原生 ONNX 深度抠图、Reinhard Lab 光影融合、分层矢量化与调色（v5.26.0）
 
 原图、背景、蒙版和方案与导出结果分开存放。批量导出前核对同名文件，核验图另选独立目录。
 
@@ -27,6 +27,8 @@ python -X utf8 "<技能目录>/scripts/image_to_psd.py" "产品照.jpg" --out "�
 python -X utf8 "<技能目录>/scripts/image_to_psd.py" "实拍图.jpg" --smart-crop 1080x1080 --out-crop "方图裁切.png" --json
 python -X utf8 "<技能目录>/scripts/image_to_psd.py" "暗灰照片.jpg" --grade editorial-film --palette warm-editorial --out-graded "杂志调色.png" --json
 python -X utf8 "<技能目录>/scripts/image_to_psd.py" vectorize "标志位图.png" --out "矢量标志.svg" --colors 6 --mode color --smooth 0.25 --json
+# Reinhard 2001 CIE Lab 色彩迁移 + 3-8px 边缘环境光包裹 + 双层物理阴影实景融合（可选左右对比图与多图层 PSD）：
+python -X utf8 "<技能目录>/scripts/image_to_psd.py" harmonize "透明前景.png" "棚拍背景.jpg" --out "光影融合.png" --strength 0.6 --rim-light 0.35 --comparison "融合对比.png" --psd "光影融合.psd" --json
 ```
 
 `--decontaminate` 基于 `PyMatting` 抠图方程（$I = \alpha F + (1-\alpha)B$）用纯 NumPy/OpenCV 执行多尺度前景去色溢；`--composite-bg` 自动叠加近地接触影、环境投影与边缘光回渗；`--smart-crop WxH` 对标 `smartcrop.js` 智能裁切；`--grade` 支持 5 套工作室离线调色；`vectorize` 子命令融合 `vtracer` 分层堆叠策略（CIE Lab K-Means 量化 + `RETR_CCOMP` 镂空 `evenodd` 保留 + 按面积排序保角三次贝塞尔拟合 + SSIM 自检），专注标志、图标、印章与扁平插画矢量化（不替代写实人像摄影）。

@@ -1110,6 +1110,317 @@ def composite_subject_on_scene(
     return Image.alpha_composite(canvas, fg_layer)
 
 
+def _load_harmonize_font(size: int):
+    """加载中文字体用于光影融合对比图标题条，缺失时回退默认字体。"""
+    from PIL import ImageFont
+    from _common import find_system_font
+
+    font_path = find_system_font(cjk=True) or find_system_font(cjk=False)
+    if font_path is not None:
+        try:
+            return ImageFont.truetype(str(font_path), size=size)
+        except Exception:
+            pass
+    return ImageFont.load_default()
+
+
+def harmonize_composite(
+    foreground_path: str | Path,
+    background_path: str | Path,
+    out_path: str | Path,
+    *,
+    strength: float = 0.55,
+    rim_light: float = 0.35,
+    scale: float = 0.62,
+    anchor_y: float = 0.88,
+    add_shadow: bool = True,
+    comparison_out: str | Path | None = None,
+    psd_out: str | Path | None = None,
+) -> dict[str, Any]:
+    """Reinhard 2001 CIE Lab 光影色彩融合 + 边缘环境光包裹 + 物理接触阴影合成引擎。"""
+    import cv2
+
+    fg_p = Path(foreground_path)
+    bg_p = Path(background_path)
+    if not fg_p.is_file():
+        raise FileNotFoundError(f"找不到前景图文件：{fg_p}")
+    if not bg_p.is_file():
+        raise FileNotFoundError(f"找不到背景图文件：{bg_p}")
+
+    # 1. 读取前景（带 Alpha 直接保留，否则自动调用本模块抠图逻辑）
+    with Image.open(fg_p) as raw_fg:
+        raw_fg.load()
+        has_real_alpha = False
+        if "A" in raw_fg.getbands():
+            a_min, a_max = raw_fg.getchannel("A").getextrema()
+            has_real_alpha = (a_min < 250) and (a_max > 0)
+        if has_real_alpha:
+            subj_rgba = raw_fg.convert("RGBA")
+        else:
+            try:
+                subj_rgba = extract_subject_rgba(raw_fg.convert("RGB"), engine="auto", decontaminate=True)
+                if subj_rgba.getchannel("A").getbbox() is None:
+                    subj_rgba = raw_fg.convert("RGBA")
+            except Exception:
+                subj_rgba = raw_fg.convert("RGBA")
+
+    with Image.open(bg_p) as raw_bg:
+        bg_rgba = raw_bg.convert("RGBA")
+    bg_w, bg_h = bg_rgba.size
+
+    bbox = subj_rgba.getchannel("A").getbbox()
+    trimmed = subj_rgba.crop(bbox) if bbox is not None else subj_rgba
+
+    s_scale = float(np.clip(scale, 0.1, 0.98))
+    max_w = max(1, int(round(bg_w * s_scale)))
+    max_h = max(1, int(round(bg_h * s_scale)))
+    ratio = min(max_w / max(1, trimmed.width), max_h / max(1, trimmed.height))
+    new_w = max(1, int(round(trimmed.width * ratio)))
+    new_h = max(1, int(round(trimmed.height * ratio)))
+    resized_fg = trimmed.resize((new_w, new_h), Image.Resampling.LANCZOS)
+
+    paste_x = (bg_w - new_w) // 2
+    paste_y = int(round(bg_h * float(np.clip(anchor_y, 0.2, 1.0)))) - new_h
+    paste_y = max(0, min(max(0, bg_h - new_h), paste_y))
+
+    # 2. 构造未融合的直接贴图基准（用于前后定量对比与双联对比图）
+    naive_fg_layer = Image.new("RGBA", (bg_w, bg_h), (0, 0, 0, 0))
+    naive_fg_layer.paste(resized_fg, (paste_x, paste_y))
+    naive_composite = Image.alpha_composite(bg_rgba, naive_fg_layer).convert("RGB")
+
+    # 3. 提取核心前景统计区（Alpha >= 200 并形态学腐蚀避免半透明边缘串色）
+    fg_arr = np.asarray(resized_fg, dtype=np.float32)
+    fg_rgb_01 = np.clip(fg_arr[..., :3] / 255.0, 0.0, 1.0)
+    fg_alpha_u8 = np.clip(np.rint(fg_arr[..., 3]), 0, 255).astype(np.uint8)
+
+    core_bin = (fg_alpha_u8 >= 200).astype(np.uint8) * 255
+    erode_k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+    eroded_core = cv2.erode(core_bin, erode_k, iterations=1)
+    core_mask = eroded_core > 0 if np.count_nonzero(eroded_core) >= 16 else (core_bin > 0)
+    if not np.any(core_mask):
+        core_mask = fg_alpha_u8 > 0
+    if not np.any(core_mask):
+        core_mask = np.ones((new_h, new_w), dtype=bool)
+
+    # 4. 在背景目标放置局部包围盒采样环境光 CIE Lab 统计量
+    pad_x = max(8, int(round(new_w * 0.25)))
+    pad_y = max(8, int(round(new_h * 0.25)))
+    bx0 = max(0, paste_x - pad_x)
+    by0 = max(0, paste_y - pad_y)
+    bx1 = min(bg_w, paste_x + new_w + pad_x)
+    by1 = min(bg_h, paste_y + new_h + pad_y)
+    bg_rgb_full = np.asarray(bg_rgba.convert("RGB"), dtype=np.float32)
+    bg_roi_01 = np.clip(bg_rgb_full[by0:by1, bx0:bx1] / 255.0, 0.0, 1.0)
+
+    fg_lab = cv2.cvtColor(fg_rgb_01, cv2.COLOR_RGB2LAB)
+    bg_roi_lab = cv2.cvtColor(bg_roi_01, cv2.COLOR_RGB2LAB)
+
+    fg_core_lab = fg_lab[core_mask]
+    mu_fg_before = np.mean(fg_core_lab, axis=0)
+    sigma_fg_before = np.std(fg_core_lab, axis=0)
+
+    bg_flat_lab = bg_roi_lab.reshape(-1, 3)
+    mu_bg = np.mean(bg_flat_lab, axis=0)
+    sigma_bg = np.std(bg_flat_lab, axis=0)
+
+    # 定量计算融合前主体-背景色温均值距（CIE Lab a/b 色度平面欧氏距离）
+    lab_color_gap_before = float(np.linalg.norm(mu_fg_before[1:] - mu_bg[1:]))
+
+    # 5. Reinhard 2001 CIE Lab 感知色彩迁移（含互补色固有釉色保护与受光面渐变加权，防止洗灰）
+    s = float(np.clip(strength, 0.0, 1.0))
+    harm_lab = fg_lab.copy()
+    if s > 0.0:
+        # 若前景与背景处于互补对立色温区（如冷蓝入强暖橙），限制色度线性抵消上限以保留主体固有釉色
+        fg_ab = mu_fg_before[1:]
+        bg_ab = mu_bg[1:]
+        dot_ab = float(np.dot(fg_ab, bg_ab))
+        fg_chroma = float(np.linalg.norm(fg_ab))
+        bg_chroma = float(np.linalg.norm(bg_ab))
+        is_opposing = (dot_ab < 0.0) and (fg_chroma > 12.0) and (bg_chroma > 12.0)
+        # 亮面/高光多吸收暖环境光，暗部略保留冷调固有色形成高级冷暖层次
+        l_norm = np.clip(fg_lab[..., 0] / 100.0, 0.0, 1.0)
+        lit_weight = (0.72 + 0.42 * l_norm) if is_opposing else np.ones_like(l_norm)
+        chroma_eff = np.clip(s * (0.70 if is_opposing else 1.0) * lit_weight, 0.0, 0.92)
+        for ch in (1, 2):
+            std_ratio = float(np.clip(sigma_bg[ch] / max(float(sigma_fg_before[ch]), 1e-3), 0.78, 1.35))
+            blended_ratio = 1.0 + (s * 0.65) * (std_ratio - 1.0)
+            shift_val = chroma_eff * float(mu_bg[ch] - mu_fg_before[ch])
+            harm_lab[..., ch] = np.clip(
+                (fg_lab[..., ch] - mu_fg_before[ch]) * blended_ratio + mu_fg_before[ch] + shift_val,
+                -127.0,
+                127.0,
+            )
+        # L 明度通道保护立体高光反差并温和对齐环境明度
+        l_ratio = float(np.clip(sigma_bg[0] / max(float(sigma_fg_before[0]), 1e-3), 0.92, 1.20))
+        l_scale = 1.0 + 0.30 * s * (l_ratio - 1.0)
+        l_shift = float(np.clip((mu_bg[0] - mu_fg_before[0]) * 0.38 * s, -14.0, 14.0))
+        harm_lab[..., 0] = np.clip(
+            (fg_lab[..., 0] - mu_fg_before[0]) * l_scale + mu_fg_before[0] + l_shift,
+            0.0,
+            100.0,
+        )
+
+    harm_rgb_01 = np.clip(cv2.cvtColor(harm_lab, cv2.COLOR_LAB2RGB), 0.0, 1.0)
+    harm_rgb_255 = harm_rgb_01 * 255.0
+
+    # 6. 边缘环境光包裹（Light Wrap / Rim Light，3–8px 柔化内边缘带）
+    rl = float(np.clip(rim_light, 0.0, 1.0))
+    if rl > 0.0:
+        x0 = max(0, paste_x)
+        y0 = max(0, paste_y)
+        x1 = min(bg_w, paste_x + new_w)
+        y1 = min(bg_h, paste_y + new_h)
+        if x1 > x0 and y1 > y0:
+            sx0, sy0 = x0 - paste_x, y0 - paste_y
+            sx1, sy1 = sx0 + (x1 - x0), sy0 + (y1 - y0)
+            bg_patch = bg_rgb_full[y0:y1, x0:x1]
+            r_glow = max(3, min(15, int(round(min(new_w, new_h) * 0.035))))
+            k_glow = 2 * r_glow + 1
+            bg_glow = cv2.GaussianBlur(bg_patch, (k_glow, k_glow), 0, borderType=cv2.BORDER_REFLECT)
+
+            ring_px = max(3, min(8, int(round(min(new_w, new_h) * 0.025))))
+            fg_bin = (fg_alpha_u8[sy0:sy1, sx0:sx1] >= 128).astype(np.uint8) * 255
+            k_ring = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * ring_px + 1, 2 * ring_px + 1))
+            eroded_ring = cv2.erode(fg_bin, k_ring, iterations=1)
+            rim_band = ((fg_bin > 0) & (eroded_ring == 0)).astype(np.float32)
+            rim_soft = cv2.GaussianBlur(rim_band, (5, 5), 0)
+
+            # 底部接地缘平滑衰减，防止接触影处泛白
+            row_idx = np.arange(sy0, sy1, dtype=np.float32)
+            fade_start = max(0.0, float(new_h) * 0.88)
+            fade_span = max(1.0, float(new_h) * 0.08)
+            v_keep = np.clip((fade_start + fade_span - row_idx) / fade_span, 0.0, 1.0)
+            rim_soft = rim_soft * v_keep[:, None]
+            w_rim = np.clip(rim_soft * rl * 0.55, 0.0, 0.52)[..., None]
+
+            harm_rgb_255[sy0:sy1, sx0:sx1] = (
+                harm_rgb_255[sy0:sy1, sx0:sx1] * (1.0 - w_rim) + bg_glow * w_rim
+            )
+
+    # 定量复测融合后主体-背景色温均值距
+    harm_after_lab = cv2.cvtColor(np.clip(harm_rgb_255 / 255.0, 0.0, 1.0).astype(np.float32), cv2.COLOR_RGB2LAB)
+    mu_fg_after = np.mean(harm_after_lab[core_mask], axis=0)
+    lab_color_gap_after = float(np.linalg.norm(mu_fg_after[1:] - mu_bg[1:]))
+    drop_pct = (
+        ((lab_color_gap_before - lab_color_gap_after) / lab_color_gap_before) * 100.0
+        if lab_color_gap_before > 1e-6
+        else 0.0
+    )
+
+    # 拼回精确原始 Alpha 通道
+    harm_rgba_arr = np.dstack([np.clip(np.rint(harm_rgb_255), 0, 255).astype(np.uint8), fg_alpha_u8])
+    harm_fg_rgba = Image.fromarray(harm_rgba_arr, mode="RGBA")
+
+    # 7. 物理接触影与方向投射阴影
+    shadow_layer = Image.new("RGBA", (bg_w, bg_h), (0, 0, 0, 0))
+    canvas = bg_rgba.copy()
+    if add_shadow:
+        sample_y0 = max(0, int(round(bg_h * 0.72)))
+        bottom_median = np.median(bg_rgb_full[sample_y0:, :, :].reshape(-1, 3), axis=0)
+        shadow_rgb = tuple(int(v) for v in np.clip(bottom_median * 0.24, 14.0, 72.0))
+
+        ys, xs = np.nonzero(fg_alpha_u8 >= 128)
+        if ys.size > 0:
+            local_bottom = int(round(float(np.percentile(ys, 99.5))))
+            foot_band = (ys >= max(0, local_bottom - max(2, int(round(new_h * 0.06))))) & (ys <= local_bottom)
+            foot_xs = xs[foot_band] if np.any(foot_band) else xs
+            foot_x0 = paste_x + int(foot_xs.min())
+            foot_x1 = paste_x + int(foot_xs.max())
+            y_base = float(paste_y + local_bottom)
+        else:
+            foot_x0 = paste_x + int(round(new_w * 0.15))
+            foot_x1 = paste_x + int(round(new_w * 0.85))
+            y_base = float(paste_y + new_h - 1)
+        base_w = float(max(12, foot_x1 - foot_x0))
+        cx = (foot_x0 + foot_x1) * 0.5
+
+        def _make_shadow(center_x: float, center_y: float, w_px: float, h_px: float, blur_px: float, op: float) -> Image.Image:
+            m = Image.new("L", (bg_w, bg_h), 0)
+            d = ImageDraw.Draw(m)
+            rx = max(3.0, w_px * 0.5)
+            ry = max(2.0, h_px * 0.5)
+            d.ellipse((center_x - rx, center_y - ry, center_x + rx, center_y + ry), fill=255)
+            arr_m = np.asarray(m, dtype=np.float32) / 255.0
+            rad = max(1, int(round(blur_px)))
+            blurred = cv2.GaussianBlur(arr_m, (2 * rad + 1, 2 * rad + 1), 0)
+            a_u8 = np.clip(np.rint(blurred * op * 255.0), 0, 255).astype(np.uint8)
+            lyr = Image.new("RGBA", (bg_w, bg_h), (*shadow_rgb, 0))
+            lyr.putalpha(Image.fromarray(a_u8, mode="L"))
+            return lyr
+
+        # 叠加与左前上方主光一致的右后方斜向投射投影 + 底座紧致接触影
+        dir_far_sh = _make_shadow(cx + 0.46 * base_w, y_base - 0.02 * base_w, 1.65 * base_w, max(18.0, 0.24 * base_w), max(14.0, 0.16 * base_w), 0.20)
+        cast_sh = _make_shadow(cx + 0.24 * base_w, y_base + 0.012 * base_w, 1.38 * base_w, max(14.0, 0.14 * base_w), max(9.0, 0.10 * base_w), 0.26)
+        contact_sh = _make_shadow(cx + 0.02 * base_w, y_base - max(1.0, 0.008 * base_w), 0.96 * base_w, max(7.0, 0.055 * base_w), max(4.0, 0.04 * base_w), 0.42)
+        shadow_layer = Image.alpha_composite(shadow_layer, dir_far_sh)
+        shadow_layer = Image.alpha_composite(shadow_layer, cast_sh)
+        shadow_layer = Image.alpha_composite(shadow_layer, contact_sh)
+        canvas = Image.alpha_composite(canvas, shadow_layer)
+
+    fg_placed_layer = Image.new("RGBA", (bg_w, bg_h), (0, 0, 0, 0))
+    fg_placed_layer.paste(harm_fg_rgba, (paste_x, paste_y))
+    final_rgba = Image.alpha_composite(canvas, fg_placed_layer)
+    final_rgb = final_rgba.convert("RGB")
+    saved_out = _save_image_artifact(final_rgb, out_path)
+
+    # 8. 可选：左右双联高清对比图（自动测宽降字号，严防右边界文字截断）
+    saved_cmp: Path | None = None
+    if comparison_out is not None:
+        header_h = max(56, min(96, int(round(bg_h * 0.11))))
+        gap_px = max(6, int(round(bg_w * 0.012)))
+        cmp_w = bg_w * 2 + gap_px
+        cmp_h = bg_h + header_h
+        cmp_img = Image.new("RGB", (cmp_w, cmp_h), (24, 24, 27))
+        cmp_img.paste(naive_composite, (0, header_h))
+        cmp_img.paste(final_rgb, (bg_w + gap_px, header_h))
+        draw = ImageDraw.Draw(cmp_img)
+        left_title = "直接贴图（色温割裂）"
+        right_title = (
+            f"Reinhard Lab 光影融合（s={s:.2f}, rim={rl:.2f}）· "
+            f"Lab ΔE {lab_color_gap_before:.1f} → {lab_color_gap_after:.1f}（-{drop_pct:.0f}%）"
+        )
+        font_sz = max(14, min(24, int(round(header_h * 0.34))))
+        max_panel_text_w = max(200, bg_w - 40)
+        font = _load_harmonize_font(font_sz)
+        while font_sz > 12 and draw.textlength(right_title, font=font) > max_panel_text_w:
+            font_sz -= 1
+            font = _load_harmonize_font(font_sz)
+        ty = max(8, (header_h - font_sz) // 2)
+        draw.text((20, ty), left_title, fill=(236, 234, 228), font=font)
+        draw.text((bg_w + gap_px + 20, ty), right_title, fill=(244, 232, 200), font=font)
+        saved_cmp = _save_image_artifact(cmp_img, comparison_out)
+
+    # 9. 可选：多图层 PSD（背景 + 物理阴影 + 融合前景）
+    saved_psd: Path | None = None
+    if psd_out is not None:
+        psd = PSDImage.new(mode="RGB", size=(bg_w, bg_h))
+        add_pixel_layer(psd, bg_rgba, "背景", origin=(0, 0), visible=True, trim=False)
+        if add_shadow:
+            add_pixel_layer(psd, shadow_layer, "物理阴影", origin=(0, 0), visible=True, trim=True)
+        add_pixel_layer(psd, harm_fg_rgba, "融合前景", origin=(paste_x, paste_y), visible=True, trim=True)
+        psd_bytes = encode_psd(psd, merged_preview=final_rgb)
+        psd_dest = Path(psd_out)
+        psd_dest.parent.mkdir(parents=True, exist_ok=True)
+        write_artifact(psd_dest, psd_bytes)
+        saved_psd = psd_dest.resolve()
+
+    return {
+        "ok": True,
+        "out_path": str(saved_out.resolve()),
+        "size": [bg_w, bg_h],
+        "strength": round(s, 4),
+        "rim_light": round(rl, 4),
+        "scale": round(s_scale, 4),
+        "anchor_y": round(float(anchor_y), 4),
+        "add_shadow": bool(add_shadow),
+        "lab_color_gap_before": round(lab_color_gap_before, 4),
+        "lab_color_gap_after": round(lab_color_gap_after, 4),
+        "lab_gap_reduction_pct": round(drop_pct, 2),
+        "comparison_out": str(saved_cmp.resolve()) if saved_cmp is not None else None,
+        "psd_out": str(saved_psd) if saved_psd is not None else None,
+    }
+
+
 def split_alpha(patch: Image.Image, mask: Image.Image) -> tuple[Image.Image, Image.Image]:
     alpha = np.asarray(patch.getchannel("A"), dtype=np.float32)
     front_alpha = np.rint(alpha * np.asarray(mask, dtype=np.float32) / 255)
@@ -2460,6 +2771,43 @@ def _main_download_model(argv: list[str]) -> None:
         print(res["path"])
 
 
+def _main_harmonize(argv: list[str]) -> None:
+    parser = argparse.ArgumentParser(
+        prog="image_to_psd.py harmonize",
+        description="Reinhard CIE Lab 光影色彩融合 + 边缘环境光包裹 + 物理阴影合成工具。",
+    )
+    parser.add_argument("foreground", type=Path, help="前景主体图片路径（RGBA 透明图或 RGB 原图）")
+    parser.add_argument("background", type=Path, help="目标背景场景图片路径")
+    parser.add_argument("--out", type=Path, required=True, help="融合合成输出图片路径")
+    parser.add_argument("--strength", type=float, default=0.55, help="Lab 色彩迁移强度 0.0–1.0（默认 0.55）")
+    parser.add_argument("--rim-light", type=float, default=0.35, help="边缘环境光包裹强度 0.0–1.0（默认 0.35）")
+    parser.add_argument("--scale", type=float, default=0.62, help="主体占背景画面比例（默认 0.62）")
+    parser.add_argument("--anchor-y", type=float, default=0.88, help="主体底部垂直锚点比例（默认 0.88）")
+    parser.add_argument("--no-shadow", action="store_true", help="关闭物理接触与投射阴影")
+    parser.add_argument("--comparison", type=Path, default=None, help="可选：左右双联对比图输出路径")
+    parser.add_argument("--psd", type=Path, default=None, help="可选：多图层 PSD 输出路径")
+    parser.add_argument("--json", dest="as_json", action="store_true", help="以 JSON 格式输出融合报告")
+    args = parser.parse_args(argv)
+    if args.as_json:
+        configure_utf8_stdio()
+    res = harmonize_composite(
+        args.foreground,
+        args.background,
+        args.out,
+        strength=float(args.strength),
+        rim_light=float(args.rim_light),
+        scale=float(args.scale),
+        anchor_y=float(args.anchor_y),
+        add_shadow=not args.no_shadow,
+        comparison_out=args.comparison,
+        psd_out=args.psd,
+    )
+    if args.as_json:
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+    else:
+        print(res["out_path"])
+
+
 def main(argv: list[str] | None = None) -> None:
     raw_argv = list(sys.argv[1:] if argv is None else argv)
     if raw_argv and raw_argv[0] == "download-model":
@@ -2467,6 +2815,9 @@ def main(argv: list[str] | None = None) -> None:
         return
     if raw_argv and raw_argv[0] == "vectorize":
         _main_vectorize(raw_argv[1:])
+        return
+    if raw_argv and raw_argv[0] == "harmonize":
+        _main_harmonize(raw_argv[1:])
         return
 
     parser = argparse.ArgumentParser(description="从 PNG 或 JPG 提取图层并导出 PSD。")

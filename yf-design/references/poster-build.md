@@ -1,4 +1,4 @@
-# 构建、6 渠道套件、7 套 3D 曲面样机、挂网半调/Riso 与 PDF 印前体检（v5.22.0）
+# 构建、VDP 数据合并印前、7 套 3D 曲面样机、无缝底纹、半调/Riso 与 PDF 印前体检（v5.26.0）
 
 ## 商业社媒多页视觉卡片与长信息图（`scripts/social_cards.py` / `yf_design.py cards`）
 
@@ -9,8 +9,8 @@
 
 - **5 模板工厂与商图直嵌（`scripts/poster_factory.py`）**：一键生成 `event-poster`、`academic-poster`、`product-launch`、`social-cover`、`recruit-poster`，内联 `brand_kit.py` 品牌 SVG、`qr_svg.py` 矢量二维码及可选 `viz_editorial` 14 类矢量商图（`chart_spec`/`data_path`），挂载 `data-yf-layer`/`data-yf-edit`，支持 `--platforms` 批量出图、`--psd-grouped` 真 Photoshop 图层组文件夹（`lsct`）与 `--bleed-mm 3 --crop-marks` 印前出血裁切 PDF/PNG（含四角裁切线、十字套准标与 OKLCH 色标条）。
 - **商品实拍一键直出闭环（`poster_factory.py product-flow`）**：传入商品实拍原图 → 离线 GrabCut + `PyMatting` 去色溢抠图 → 自动抽色 → 工作室双层物理阴影实景合成 → 一步交付 2K 新品海报 + 真分组 PSD + 3mm 出血印前 PDF + 配套小红书 3:4 轮播卡片套组。
-- **6 渠道商业传播套件（`campaign`）、N-up 印刷拼版（`impose`）、CMYK 分色/挂网半调（`halftone`）与 PDF 印前体检（`preflight-pdf`）**：`campaign` 串联调色、智能裁切与 6 渠道交付；`impose` 自动计算 A4/A3/SRA3 最优双面镜像 N-up 拼版；`--separate-cmyk` 输出 2×2 四色印版与 TAC 校样；**`poster.py halftone`** 支持经典无龟纹挂网角（`C=15°/M=75°/Y=0°/K=45°`）玫瑰斑半调（含 `--zoom-inset` 400% 特写）与 2–3 专色 Risograph 孔版错位套印；**`poster.py preflight-pdf`** 基于 PyMuPDF 执行 6 项工业送印体检（几何出血/有效 DPI/字体嵌入/色彩透明/TAC 墨量 + 离线 HTML 体检单；正式上机仍须以印厂 ICC/RIP 为准）。
-- **零 Blender 7 套 3D 透视与曲面物理样机、5 套 FEFCO 刀版与条码（`scripts/mockup_engine.py` / `yf_design.py mockup`）**：`render` 内置 **7 套** OpenCV 棚拍样机——平面 5 套（`poster-frame`/`laptop-desk`/`phone-stand`/`packaging-box`/`tote-studio`）+ **曲面 2 套（`bottle-cylinder` 圆柱投影弯曲贴标+双柔光高光、`apparel-hoodie` 垂坠褶皱位移贴图+Multiply 织物穿透）**；`barcode` 纯标准库生成 EAN-13/Code 128B；`dieline` 参数化产出 5 套 1:1 物理毫米 5 分层 SVG+PDF（`tuck-box`/`bottle-label`/`mailer-box`/`pillow-box`/`trifold-brochure`）。
+- **6 渠道商业传播套件（`campaign`）、CSV/JSON 数据合并批量印前（`vdp-merge`）、N-up 拼版、CMYK 半调/Riso 与 PDF 体检**：`campaign` 串联 6 渠道交付；**`poster_factory.py vdp-merge`** 将 CSV/JSON 名单批量合成为 4 套出版级卡片（`conference-badge` 会议工牌 / `certificate` A4 横版防伪证书 / `sku-price-tag` Code 128B 吊牌 / `vip-invite` A5 邀请函，每张嵌入唯一 EC-H QR 或条码），并自动生成带裁切十字线的 A4 N-up 打印大版 `vdp_imposed_a4.pdf`；`poster.py` 提供 `impose` 双面镜像拼版、`--separate-cmyk`、`halftone` 经典挂网角玫瑰斑与 Risograph 孔版、`preflight-pdf` 6 项工业送印体检（正式上机仍以印厂 ICC/RIP 为准）。
+- **零 Blender 7 套 3D 样机、4 套无缝矢量底纹、5 套 FEFCO 刀版与条码（`scripts/mockup_engine.py` / `yf_design.py mockup`）**：`render` 内置 **7 套** OpenCV 棚拍样机（平面 5 套 + 曲面 `bottle-cylinder` / `apparel-hoodie`）；**`pattern`** 产出 4 套零 Tailwind OKLCH 数学周期对称无缝矢量底纹（`guilloche`/`bauhaus-tile`/`terrazzo-organic`/`celadon-wave`，含 `<pattern>` SVG、单块 `tile.png`、`preview_2x2.png` 与接缝误差自验）；`barcode` 纯标准库生成 EAN-13/Code 128B；`dieline` 参数化产出 5 套 1:1 物理毫米 5 分层刀版 SVG+PDF。
 - **参考图一键套色与外部主题**：传 `--reference-image <参考图>` 自动调用 `extract_palette.py` 提取 OKLCH 主题并做 WCAG 对比度校正，落盘 `extracted_theme.json` 并透传全链路（HTML/PNG/JPG/PDF/PSD）；或直接传 `--theme <theme.json>` 套用外部主题。
 - **单文件离线调参工作台（`scripts/poster_studio.py`）**：`poster_factory.py studio` 或 `build --with-studio` 生成零外链 `poster_studio.html`，支持 5 模板与 6 画幅实时预览、浏览器端拖入参考图 Canvas OKLCH 即时抽色与 WCAG 读数、10 套策展色板、浅/深模式与灰度审阅，以及一键导出 `poster_spec.json` + `theme.json` 回灌 `poster_factory.py build`。
 - **手写源稿与样式持久化**：手写项目可从 [starter.html](../assets/starter.html) 起步，唯一根元素标 `data-yf-poster`，可改字字段标 `data-yf-edit="字段名"`；离线 `href`/`xlink:href` 仅允许页内片段，`theme.json` 含 `bg`/`ink`/`accent`（3/6 位 hex）与 `polarity`（`light`/`dark`）。浏览器点「保存改稿 HTML」可下载独立源稿并保留配色与字体；重建时 `--theme` / `--palette` / `--font-style` 按优先级覆盖保存设置。
@@ -28,6 +28,7 @@ python -X utf8 "<技能目录>/scripts/poster_factory.py" list
 python -X utf8 "<技能目录>/scripts/poster_factory.py" build --template event-poster --title "秩序与留白" --reference-image ref.jpg --psd-grouped --bleed-mm 3 --crop-marks --with-studio --out-dir dist --strict-aesthetic
 python -X utf8 "<技能目录>/scripts/poster_factory.py" product-flow product.jpg --out-dir dist/launch --brand "松烟造物" --title "松烟青釉香薰" --bleed-mm 3 --scale 2 --json
 python -X utf8 "<技能目录>/scripts/poster_factory.py" campaign product.jpg --out-dir dist/campaign --brand "松烟造物" --title "松烟青釉香薰" --grade-preset editorial-film --bleed-mm 3 --scale 2 --json
+python -X utf8 "<技能目录>/scripts/poster_factory.py" vdp-merge --template conference-badge --data attendees.csv --out-dir dist/vdp-badges --palette celadon-craft --json
 python -X utf8 "<技能目录>/scripts/poster.py" "poster.html" --size 1080x1350 --scale 2 --formats html,png,psd --bleed-mm 3 --crop-marks --check-tac --strict-aesthetic --json
 python -X utf8 "<技能目录>/scripts/poster_factory.py" build --template social-cover --spec poster_spec.json --theme theme.json --platforms wechat,xiaohongshu,github --out-dir dist-social --strict-aesthetic
 python -X utf8 "<技能目录>/scripts/poster_studio.py" --out dist/poster_studio.html --template event-poster --palette warm-editorial
@@ -49,6 +50,7 @@ python -X utf8 "<技能目录>/scripts/social_cards.py" init deck_spec.json --fo
 python -X utf8 "<技能目录>/scripts/social_cards.py" build deck_spec.json --out-dir dist/xhs --palette warm-editorial --psd --json
 python -X utf8 "<技能目录>/scripts/mockup_engine.py" render label.png --scene bottle-cylinder --out dist/bottle_mockup.png --json
 python -X utf8 "<技能目录>/scripts/mockup_engine.py" render tee.png --scene apparel-hoodie --out dist/hoodie_mockup.png --json
+python -X utf8 "<技能目录>/scripts/mockup_engine.py" pattern guilloche --out-dir dist/pattern-guilloche --palette celadon-craft --tile-size 512 --json
 python -X utf8 "<技能目录>/scripts/mockup_engine.py" dieline --type mailer-box --brand "青瓷工坊" --out-dir dist/dieline --json
 python -X utf8 "<技能目录>/scripts/mockup_engine.py" barcode 690123456789 --symbology ean13 --out dist/ean13.svg --json
 python -X utf8 "<技能目录>/scripts/poster.py" impose card_front.pdf --duplex-back card_back.pdf --sheet SRA3 --bleed-mm 3 --gutter-mm 4 --out dist/sra3_impose.pdf --json
