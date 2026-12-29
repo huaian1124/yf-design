@@ -20,7 +20,7 @@ COMMAND_GROUPS: tuple[tuple[str, tuple[tuple[str, str, str], ...]], ...] = (
         (
             ("paper", "paper_ingest.py", "Markdown 单源论文脚手架、反向导入与多端编排"),
             ("docx", "docx_builder.py", "出版级 Word (.docx) / 高校学位论文排版、批注修订与母版审计"),
-            ("pdf", "pdf_builder.py", "出版级 HTML/CSS Paged Media PDF 与拆合/水印"),
+            ("pdf", "pdf_builder.py", "出版级 HTML/CSS Paged Media PDF、Distill 网页论文、7 维出版预检（audit-pub）与拆合/水印"),
             ("latex", "latex_builder.py", "LaTeX 22 模板（含 10 校学位论文、国际顶刊、NSFC、CV、Rebuttal 与 16:9 Beamer）校验与 Tectonic/XeLaTeX 编译"),
             ("bib", "gbt7714.py", "GB/T 7714-2015 参考文献解析、双向交叉核对（cross-check）与 BibTeX↔RIS↔CSL-JSON 互转去重（convert/dedupe）"),
             ("paper-audit", "thesis_audit.py", "学位论文与学术稿件 DOCX/PDF 形式审查器、双盲防泄密审计/脱敏（blind-audit/anonymize）与离线审计报告"),
@@ -33,7 +33,7 @@ COMMAND_GROUPS: tuple[tuple[str, tuple[tuple[str, str, str], ...]], ...] = (
         "表格与图表",
         (
             ("table", "table_builder.py", "动态公式 XLSX 工作簿与学术三线表双向转换"),
-            ("figure", "figure_chart.py", "300/600 DPI 顶刊 33 类全科与临床组学配图（含 OncoPrint/GSEA/云雨图/单细胞/RCS/列线图/Circos/UpSet 等）与矢量架构图"),
+            ("figure", "figure_chart.py", "300/600 DPI 顶刊 35 类全科与临床组学配图（含肿瘤瀑布/泳道/OncoPrint/GSEA/云雨图/单细胞/RCS/列线图/Circos/UpSet 等）与矢量架构图"),
             ("stats", "stats_engine.py", "科研统计自动假设检验、多重校正与效应量摘要"),
             ("compose", "figure_composer.py", "期刊复合图组图器（Nature/Science/IEEE 物理栏宽、角标与比例尺）"),
             ("editorial-chart", "viz_editorial.py", "FT/Economist/McKinsey/Editorial 级零 CDN 商业 SVG 图表引擎（18 类数据故事图四件套导出）"),

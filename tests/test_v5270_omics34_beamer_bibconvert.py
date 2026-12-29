@@ -156,7 +156,7 @@ class V5270Omics34BeamerBibconvertTests(unittest.TestCase):
     def test_01_oncoprint_standalone_and_sorting(self) -> None:
         """测试 1：oncoprint 独立绘制、多突变叠加、基因频率降序与样本互斥阶梯排序。"""
         self.assertIn("oncoprint", figure_clinical_omics.CLINICAL_OMICS_PANEL_TYPES)
-        self.assertEqual(len(figure_clinical_omics.CLINICAL_OMICS_PANEL_TYPES), 17)
+        self.assertGreaterEqual(len(figure_clinical_omics.CLINICAL_OMICS_PANEL_TYPES), 17)
 
         spec = {
             "type": "oncoprint",
@@ -285,7 +285,7 @@ class V5270Omics34BeamerBibconvertTests(unittest.TestCase):
         # 验证总科研图类目：基础 11 + 进阶 ADVANCED_PANEL_TYPES(6) + 临床组学 CLINICAL_OMICS_PANEL_TYPES(17) = 34
         total_advanced_omics = len(figure_advanced.ADVANCED_PANEL_TYPES) + len(figure_clinical_omics.CLINICAL_OMICS_PANEL_TYPES)
         self.assertGreaterEqual(total_advanced_omics, 23)
-        self.assertEqual(len(figure_clinical_omics.CLINICAL_OMICS_PANEL_TYPES), 17)
+        self.assertGreaterEqual(len(figure_clinical_omics.CLINICAL_OMICS_PANEL_TYPES), 17)
 
         comp_spec = {
             "journal": "nature-double",

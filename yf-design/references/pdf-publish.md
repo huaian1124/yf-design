@@ -1,4 +1,4 @@
-# 出版级 PDF 排版、Distill.pub 交互式网页论文与视觉审计规范（v5.14.0）
+# 出版级 PDF 排版、Distill.pub 交互式网页论文、7 维出版预检与视觉审计规范（v5.34.0）
 
 ## 适用场景
 
@@ -6,6 +6,7 @@
 - **正式学位论文真罗马/正文页码重印（`restamp_thesis_page_numbers`）**：针对 Chromium Headless 分节页码偏移顽疾，`build_paper_pdf` 在生成正式学位论文 PDF 后自动通过 PyMuPDF 物理抹除定位标记并以 Times-Roman 衬线体居中重印，确保封面与独创性声明零页码、前置摘要/目录严格从 `I, II, III` 起编、正文第一章严格从 `1, 2, 3` 起编（同源 HTML 预览保持纯净无痕）。
 - **PDF 工程处理、反向导入翻新与水印**：基于 `PyMuPDF (pymupdf)` 零额外系统依赖执行合并（`merge`）、按页拆分（`split`）、逐页转 PNG（`to-images`）、结构核查（`inspect`）、**元信息/目录/逐页文本抽取（`extract`）**、**中文/英文水印叠加（`stamp`，支持 `diagonal`/`header`/`footer`，绝不覆盖原文件）**，并可经 `scripts/paper_ingest.py import-pdf` 反向抽取标题层级与内嵌图片为 Markdown 单源重新排版。
 - **Distill.pub 级离线交互式学术网页论文（`web-paper` / `build_web_paper`）**：直接接受单源 Markdown（复用 `paper_ingest.py` 解析）或论文 JSON，渲染为零 CDN 双模式（Light/Dark）交互式学术网页——桌面端采用三栏编辑栅格（左侧 sticky 交互目录 + 中栏 68ch 正文与离线公式/三线表/代码框 + 右侧 Margin Sidenotes 边注栏），内置点击/悬浮引用预览卡、原生 `<dialog>` 图表高清灯箱、一键复制 BibTeX 与阅读进度条（遵守 `prefers-reduced-motion`），320px 零横向溢出且严格通过 `ui_audit --render` 0E/0W + APCA + R17–R20 无障碍门禁。
+- **学术/出版 PDF 7 维深度预检闭环（`audit-pub` / `audit_publication_pdf`）**：基于 PyMuPDF 实测检查文件完整性（`PDF001`）、纯白空白页（`PDF002`）、内嵌位图有效 DPI（`PDF003`）、非 Base-14 字体嵌入率（`PDF004`，严排 `"n/a"` 假通过）、扫描件无文本层（`PDF005`）、页面物理尺寸一致性（`PDF006`）与出版元数据/页边距安全区（`PDF007`），支持 `--strict` 门禁与过真浏览器双模式 `ui_audit` 0 Error 的离线 HTML 体检报告。
 - **视觉灰度与对比度闭环**：`render --audit` 自动栅格化为逐页 PNG 并调用 `aesthetic_audit.py` 输出全彩/灰度并排对照图，复核黑白打印层次与视觉重心。
 
 ## 命令示例
@@ -17,7 +18,8 @@ python -X utf8 "<技能目录>/scripts/pdf_builder.py" render paper.json --out d
 # 2. 单源 Markdown/JSON 一键生成 Distill.pub 级零 CDN 双模式交互式学术网页论文
 python -X utf8 "<技能目录>/scripts/pdf_builder.py" web-paper paper.md --out dist/web_paper.html --palette academic-paper
 
-# 2. 核查、抽取文本/目录与添加中文水印（输出至新文件）
+# 2. 核查、7 维出版预检（含离线双模式 HTML 体检报告）、抽取文本/目录与添加中文水印
+python -X utf8 "<技能目录>/scripts/pdf_builder.py" audit-pub dist/paper.pdf --min-dpi 150 --report-html dist/pub_audit.html --strict --json
 python -X utf8 "<技能目录>/scripts/pdf_builder.py" inspect dist/paper.pdf
 python -X utf8 "<技能目录>/scripts/pdf_builder.py" extract dist/paper.pdf --start 1 --end 5 --out dist/pdf_text.json
 python -X utf8 "<技能目录>/scripts/pdf_builder.py" stamp dist/paper.pdf --out dist/paper_wm.pdf --text "内部评审稿" --mode diagonal
