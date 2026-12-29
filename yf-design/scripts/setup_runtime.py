@@ -220,7 +220,37 @@ def _probe_onnx_models(project: Path) -> dict[str, Any]:
     }
 
 
-def run_doctor(project: Path | None = None) -> dict[str, Any]:
+_DOCTOR_TASK_CHOICES = ("all", "poster", "psd", "cutout", "office", "latex", "ui", "brand")
+_TASK_REQUIREMENTS: dict[str, dict[str, Any]] = {
+    "all": {
+        "capabilities": (
+            "poster_2k_psd",
+            "docx_omml",
+            "xlsx_tables",
+            "pdf_publish",
+            "latex_compile",
+            "scientific_figures",
+            "ui_render_audit",
+            "cutout_psd",
+        ),
+        "packages": (),
+        "mode": "all",
+    },
+    "poster": {"capabilities": ("poster_2k_psd", "pdf_publish"), "packages": (), "mode": "poster"},
+    "psd": {"capabilities": (), "packages": ("psd-tools", "opencv-python-headless", "Pillow", "numpy"), "mode": "psd"},
+    "cutout": {"capabilities": ("cutout_psd",), "packages": (), "mode": "cutout"},
+    "office": {
+        "capabilities": ("docx_omml", "xlsx_tables", "pdf_publish", "scientific_figures"),
+        "packages": (),
+        "mode": "office",
+    },
+    "latex": {"capabilities": ("latex_compile",), "packages": (), "mode": "latex"},
+    "ui": {"capabilities": ("ui_render_audit",), "packages": (), "mode": "poster"},
+    "brand": {"capabilities": ("brand_guide",), "packages": (), "mode": "poster"},
+}
+
+
+def run_doctor(project: Path | None = None, *, task: str | None = None) -> dict[str, Any]:
     """纯只读、零副作用环境与能力就绪自检（绝不触发安装，绝不输出任何密钥明文）。"""
     proj = (project or Path.cwd()).resolve()
     runtime_bin = proj / ".yf-design-runtime" / "bin"
@@ -303,7 +333,7 @@ def run_doctor(project: Path | None = None) -> dict[str, Any]:
         "project_bundle": pkg_ok("playwright") and pkg_ok("python-docx") and pkg_ok("PyMuPDF") and pkg_ok("matplotlib"),
     }
 
-    return {
+    report: dict[str, Any] = {
         "ok": python_info["ok"],
         "version": VERSION,
         "project": str(proj),
@@ -314,6 +344,32 @@ def run_doctor(project: Path | None = None) -> dict[str, Any]:
         "onnx_models": onnx_models,
         "capabilities": capabilities,
     }
+    if task is not None:
+        task_key = str(task).strip().lower()
+        if task_key not in _TASK_REQUIREMENTS:
+            raise ValueError(
+                f"未知任务：{task!r}，可选：{', '.join(_DOCTOR_TASK_CHOICES)}。"
+            )
+        req = _TASK_REQUIREMENTS[task_key]
+        missing_for_task: list[str] = []
+        if not python_info["ok"]:
+            missing_for_task.append("python>=3.11")
+        for cap_name in req["capabilities"]:
+            if not capabilities.get(cap_name, False):
+                missing_for_task.append(cap_name)
+        for pkg_name in req["packages"]:
+            if not packages.get(pkg_name, {}).get("installed", False):
+                missing_for_task.append(pkg_name)
+        task_ready = not missing_for_task
+        report["task"] = task_key
+        report["task_ready"] = task_ready
+        report["missing_for_task"] = missing_for_task
+        report["install_hint"] = (
+            ""
+            if task_ready
+            else f'"{python_info["executable"]}" "{Path(__file__).resolve()}" --mode {req["mode"]}'
+        )
+    return report
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -330,11 +386,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--refresh", action="store_true", help="重新检查并安装当前模式的依赖")
     parser.add_argument("--system-site-packages", action="store_true", help="复用宿主 Python 已安装的第三方包以加速初始化")
     parser.add_argument("--doctor", action="store_true", help="纯只读检查 Python、依赖包、外部工具、密钥配置与能力就绪度（不执行任何安装）")
+    parser.add_argument(
+        "--task",
+        choices=_DOCTOR_TASK_CHOICES,
+        default=None,
+        help="配合 --doctor 按任务检查就绪状态并按 task_ready 返回退出码（0 就绪 / 1 缺失）",
+    )
     parser.add_argument("--json", action="store_true", help="配合 --doctor 以 JSON 格式输出环境自检报告")
     args = parser.parse_args(argv)
 
     if args.doctor:
-        report = run_doctor(args.project)
+        report = run_doctor(args.project, task=args.task)
         if args.json:
             print(json.dumps(report, ensure_ascii=False, indent=2))
         else:
@@ -349,6 +411,14 @@ def main(argv: list[str] | None = None) -> int:
             if onnx_info.get("ready"):
                 print(f"原生 ONNX 抠图模型：{', '.join(onnx_info['models'].keys())}")
             print(f"GEMINI_API_KEY_configured：{report['env']['GEMINI_API_KEY_configured']}")
+            if args.task is not None:
+                status = "READY" if report["task_ready"] else "MISSING"
+                print(f"任务 {report['task']}：{status}")
+                if report["missing_for_task"]:
+                    print(f"缺失项：{', '.join(report['missing_for_task'])}")
+                    print(f"安装建议：{report['install_hint']}")
+        if args.task is not None:
+            return 0 if report["task_ready"] else 1
         return 0 if report["python"]["ok"] else 1
 
     if sys.version_info < (3, 11):

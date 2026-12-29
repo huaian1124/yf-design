@@ -4788,7 +4788,7 @@ def main(argv: list[str] | None = None) -> int:
     p_pf.add_argument("--scale", type=poster.parse_scale, default=2.0, help="海报物理像素倍率（默认 2.0）")
     p_pf.add_argument("--json", dest="as_json", action="store_true", help="以 JSON 格式输出交付摘要")
 
-    import image_to_psd
+    _GRADE_PRESETS = ("studio-clean", "editorial-film", "warm-matte", "duotone", "risograph")
 
     p_camp = sub.add_parser(
         "campaign",
@@ -4806,7 +4806,7 @@ def main(argv: list[str] | None = None) -> int:
     p_camp.add_argument("--qr-url", default="", help="可选内联矢量二维码链接")
     p_camp.add_argument("--palette", choices=sorted(palette.ALL_PALETTES.keys()), default=None, help="可选指定策展色板（默认自动从调色图抽色）")
     p_camp.add_argument("--font-style", choices=sorted(palette.FONT_PRESETS.keys()), default="poster-bold", help="三轨字体预设")
-    p_camp.add_argument("--grade-preset", choices=image_to_psd.GRADE_PRESETS, default="studio-clean", help="商业工作室调色预设")
+    p_camp.add_argument("--grade-preset", choices=_GRADE_PRESETS, default="studio-clean", help="商业工作室调色预设")
     p_camp.add_argument("--grain", type=float, default=0.0, help="胶片单色微颗粒强度（0.0–1.0）")
     p_camp.add_argument("--bleed-mm", type=float, default=3.0, help="主海报印前出血毫米数（默认 3.0）")
     p_camp.add_argument("--no-tac", action="store_true", help="跳过主海报 CMYK 总墨量（TAC）检查")

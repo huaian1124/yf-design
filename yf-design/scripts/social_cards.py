@@ -38,7 +38,16 @@ from palette import (
     resolve_theme,
 )
 from poster import write_artifact
-from psd_export import export_layers
+def _require_export_layers() -> Any:
+    """按需导入 psd_export.export_layers，缺失时抛出含解释器路径与安装提示的 RuntimeError。"""
+    try:
+        from psd_export import export_layers
+    except ImportError as exc:
+        raise RuntimeError(
+            f"当前 Python 解释器（{sys.executable}）缺少 PSD 导出依赖（psd-tools）。"
+            "请运行 `setup_runtime.py --mode psd` 安装后再试。"
+        ) from exc
+    return export_layers
 import qr_svg
 
 CARD_FORMATS: dict[str, dict[str, Any]] = {
@@ -2071,7 +2080,7 @@ def render_cards_deck(
                 }
                 if export_psd:
                     psd_dir.mkdir(parents=True, exist_ok=True)
-                    psd_bytes = export_layers(page, poster_loc, png_bytes, scale=float(dpr), grouped=psd_grouped)
+                    psd_bytes = _require_export_layers()(page, poster_loc, png_bytes, scale=float(dpr), grouped=psd_grouped)
                     psd_path = psd_dir / "infographic-long.psd"
                     write_artifact(psd_path, psd_bytes)
                     psd_paths.append(psd_path)
@@ -2139,7 +2148,7 @@ def render_cards_deck(
                     }
                     if export_psd:
                         psd_dir.mkdir(parents=True, exist_ok=True)
-                        psd_bytes = export_layers(page, poster_loc, png_bytes, scale=float(dpr), grouped=psd_grouped)
+                        psd_bytes = _require_export_layers()(page, poster_loc, png_bytes, scale=float(dpr), grouped=psd_grouped)
                         psd_path = psd_dir / f"card-{idx:02d}.psd"
                         write_artifact(psd_path, psd_bytes)
                         psd_paths.append(psd_path)

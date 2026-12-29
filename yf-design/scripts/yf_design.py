@@ -1,4 +1,4 @@
-"""yf-design v5.13.0 统一薄总入口（零重依赖、毫秒级启动、39 项子命令透明透传 + 一键 11 阶段全栈 bundle 与 showcase）。"""
+"""yf-design 统一薄总入口（零重依赖、毫秒级启动、39 项子命令透明透传 + 一键 11 阶段全栈 bundle 与 showcase）。"""
 from __future__ import annotations
 
 import argparse
@@ -21,9 +21,9 @@ COMMAND_GROUPS: tuple[tuple[str, tuple[tuple[str, str, str], ...]], ...] = (
             ("paper", "paper_ingest.py", "Markdown 单源论文脚手架、反向导入与多端编排"),
             ("docx", "docx_builder.py", "出版级 Word (.docx) / 高校学位论文排版、批注修订与母版审计"),
             ("pdf", "pdf_builder.py", "出版级 HTML/CSS Paged Media PDF 与拆合/水印"),
-            ("latex", "latex_builder.py", "LaTeX 11 模板（含清华/北大/浙大/复旦/上交/中科大）校验与 Tectonic/XeLaTeX 编译"),
-            ("bib", "gbt7714.py", "GB/T 7714-2015 参考文献解析、双体制格式化与字段审计"),
-            ("paper-audit", "thesis_audit.py", "学位论文与学术稿件 DOCX/PDF 形式审查器与离线审计报告"),
+            ("latex", "latex_builder.py", "LaTeX 18 模板（含 6 校学位论文、国际顶刊、NSFC、CV、Rebuttal 与 16:9 Beamer）校验与 Tectonic/XeLaTeX 编译"),
+            ("bib", "gbt7714.py", "GB/T 7714-2015 参考文献解析、双向交叉核对（cross-check）与 BibTeX↔RIS↔CSL-JSON 互转去重（convert/dedupe）"),
+            ("paper-audit", "thesis_audit.py", "学位论文与学术稿件 DOCX/PDF 形式审查器、双盲防泄密审计/脱敏（blind-audit/anonymize）与离线审计报告"),
             ("paper-fix", "thesis_fixer.py", "存量 Word 论文无损自动修复、原位审阅批注与双模式前后对比报告"),
             ("conference-poster", "academic_poster.py", "顶会 A0/A1 学术会议展板（NeurIPS/CVPR/ICLR 含离线公式、三线表、科研图与矢量 QR）"),
             ("graphical-abstract", "academic_poster.py", "顶刊图形摘要引擎（Elsevier/Cell/Nature/ACS 精准像素 300 DPI PNG + 矢量 PDF）"),
@@ -33,7 +33,7 @@ COMMAND_GROUPS: tuple[tuple[str, tuple[tuple[str, str, str], ...]], ...] = (
         "表格与图表",
         (
             ("table", "table_builder.py", "动态公式 XLSX 工作簿与学术三线表双向转换"),
-            ("figure", "figure_chart.py", "300/600 DPI 科研 23 类统计图（含 UpSet 交集图与显著性标注）与矢量架构图"),
+            ("figure", "figure_chart.py", "300/600 DPI 顶刊 33 类全科与临床组学配图（含 OncoPrint/GSEA/云雨图/单细胞/RCS/列线图/Circos/UpSet 等）与矢量架构图"),
             ("stats", "stats_engine.py", "科研统计自动假设检验、多重校正与效应量摘要"),
             ("compose", "figure_composer.py", "期刊复合图组图器（Nature/Science/IEEE 物理栏宽、角标与比例尺）"),
             ("editorial-chart", "viz_editorial.py", "FT/Economist/McKinsey/Editorial 级零 CDN 商业 SVG 图表引擎（18 类数据故事图四件套导出）"),
@@ -46,19 +46,19 @@ COMMAND_GROUPS: tuple[tuple[str, tuple[tuple[str, str, str], ...]], ...] = (
     (
         "海报与抠图",
         (
-            ("poster", "poster.py", "响应式海报构建、2K 导出、3mm 印前出血、CMYK 总墨量体检（--check-tac）、分层 PSD 与审美审计"),
-            ("factory", "poster_factory.py", "5 模板海报、商品实拍直出（product-flow）与 6 渠道商业传播一键套件（campaign）"),
+            ("poster", "poster.py", "响应式海报构建、2K 导出、3mm 印前出血、N-up 拼版、CMYK 总墨量/分版/半调、PDF 印前体检、分层 PSD 与审美审计"),
+            ("factory", "poster_factory.py", "5 模板海报、商品实拍直出（product-flow）、6 渠道传播套件（campaign）与 CSV/JSON 数据合并批量印前（vdp-merge）"),
             ("studio", "poster_studio.py", "单文件离线海报可视化调参工作台与参考图抽色闭环"),
-            ("cutout", "image_to_psd.py", "离线抠图去色溢、内容感知智能裁切（--smart-crop）、商业摄影调色（--grade）与 16 位蒙版 PSD"),
-            ("mockup", "mockup_engine.py", "5 套 3D 透视棚拍样机（render）、1:1 物理毫米包装刀版图（dieline）与纯标准库 EAN-13/Code128 矢量条形码"),
+            ("cutout", "image_to_psd.py", "原生 ONNX/离线抠图去色溢、Reinhard 光影融合（harmonize）、位图矢量化（vectorize）、智能裁切、调色与 16 位蒙版 PSD"),
+            ("mockup", "mockup_engine.py", "7 套 3D 透视与曲面棚拍样机（render）、4 套无缝矢量品牌底纹（pattern）、5 套 FEFCO 包装刀版图（dieline）与矢量条形码"),
             ("cards", "social_cards.py", "商业社媒多页视觉卡片套组（小红书/IG/方卡/长信息图 4 风格 + PNG/PDF/分层 PSD）"),
         ),
     ),
     (
         "品牌与生图",
         (
-            ("brand", "brand_kit.py", "品牌简报 BM25 检索、12 套结构化徽标（含 8 套黄金比例徽标）、全端图标包（icon-pack）与离线画廊"),
-            ("brand-guide", "brand_guide.py", "零 API 五变体矢量 Logo 套件、VI 规范书、商务 VI 物料包（collateral，信纸 DOCX/PDF 同构）与 8 页品牌提案 .pptx（deck）"),
+            ("brand", "brand_kit.py", "品牌简报 BM25 检索、12 套结构化徽标、全端图标包（icon-pack）与 24 枚 SVG 图标工程化编译（icon-pipeline）"),
+            ("brand-guide", "brand_guide.py", "Logo 套件、VI 规范书、物料包、8 页品牌提案 .pptx、门户站、动态微标、触点墙、合规巡检（compliance）与 6 维压测（stress-test）"),
             ("qr", "qr_svg.py", "纯标准库 ISO/IEC 18004 V1–V10 矢量 QR Code SVG"),
             ("image-gen", "image_gen.py", "AI 生图提示词编排与生成接口"),
         ),
@@ -69,17 +69,17 @@ COMMAND_GROUPS: tuple[tuple[str, tuple[tuple[str, str, str], ...]], ...] = (
             ("palette", "palette.py", "OKLCH 策展色板、十阶色阶、WCAG 2.1 + APCA-W3 感知对比度与 Brettel-Viénot 色觉缺陷仿真（--cvd）"),
             ("extract-palette", "extract_palette.py", "从标杆参考图抽取 OKLCH 配色方案"),
             ("audit-image", "aesthetic_audit.py", "图像灰度层次与视觉对比审计"),
-            ("visual-diff", "visual_diff.py", "抗锯齿 CIE Lab ΔE76 + 窗口 SSIM 感知像素回归比对引擎与高辨识差异热力图"),
-            ("ui-audit", "ui_audit.py", "网页/应用 UI 静态 + 浅/深色真浏览器 20 条门禁（含 APCA Lc、动效降级与 Axe-core R17–R20 无障碍）"),
-            ("ui-kit", "ui_kit.py", "6 端令牌、React+Vue 3+原生 Web Components 组件库、带实时色觉仿真的离线文档站与 UI 骨架"),
+            ("visual-diff", "visual_diff.py", "感知像素/目录/多页 PDF 视觉回归比对、动态遮罩与 v2 颜色指纹静默、跨版本趋势（history）与原子基线审批（approve）"),
+            ("ui-audit", "ui_audit.py", "网页/应用 UI 静态 + 浅/深色真浏览器 23 条门禁（R01–R20 + 可选 --focus-audit R21–R23）、CSS 健康度与令牌漂移（token-drift）"),
+            ("ui-kit", "ui_kit.py", "6 端令牌编译（compile-tokens）、三端无障碍组件库、6 状态矩阵（states）、交互演练场（playground）、文档站、邮件与 UI 骨架"),
             ("ui-fix", "ui_refiner.py", "存量 AI 味网页/目录一键无损自动改版（APCA 护栏、动效降级、320px 修复与批改对比报告）"),
-            ("review", "review_board.py", "单文件离线交互式双模式交付审阅看板 v3（滑块/差异热力图/并排三视图切换 + SSIM 徽章 + 6 领域筛选）"),
+            ("review", "review_board.py", "单文件离线交互式双模式图钉批注交付审阅看板 v4（三视图切换 + 坐标落针批注 + review_annotations.json 闭环）"),
         ),
     ),
     (
         "工具与演练",
         (
-            ("doctor", "setup_runtime.py", "只读环境与能力就绪自检（无参数默认 --doctor）"),
+            ("doctor", "setup_runtime.py", "只读环境与按任务能力就绪自检（无参数默认 --doctor，支持 --task <任务名>）"),
             ("bundle", "project_bundle.py", "声明式 yf-project.json/yaml 11 阶段全栈交付编排器与企业级 5 维交付前门禁（preflight）"),
             ("showcase", "__builtin__", "一键端到端串联全套核心子引擎并生成交付审阅看板"),
         ),

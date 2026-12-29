@@ -41,8 +41,37 @@ def read_skill_version() -> tuple[str, int]:
 
 
 SKILL_MD_LINE_LIMIT = 50
+SKILL_DESC_CHAR_LIMIT = 1024
 REFERENCE_LINE_LIMIT = 90
 DEFAULT_KEEP_RELEASES = 2
+
+
+def read_skill_description(skill_text: str) -> str:
+    """从 SKILL.md YAML frontmatter 解析 description 文本。"""
+    fm = re.match(r"^---\s*\r?\n(.*?)\r?\n---", skill_text, re.DOTALL)
+    if not fm:
+        return ""
+    body = fm.group(1)
+    m = re.search(r"^description:\s*(.*)$", body, re.MULTILINE)
+    if not m:
+        return ""
+    val = m.group(1).strip()
+    if val in (">", "|", ">-", "|-"):
+        lines = body[m.end():].splitlines()
+        collected: list[str] = []
+        for ln in lines:
+            if not ln.strip():
+                if collected:
+                    collected.append("")
+                continue
+            if ln.startswith((" ", "\t")):
+                collected.append(ln.strip())
+            else:
+                break
+        return " ".join(x for x in collected if x).strip()
+    if (val.startswith('"') and val.endswith('"')) or (val.startswith("'") and val.endswith("'")):
+        val = val[1:-1]
+    return val.strip()
 MD_LINK_RE = re.compile(r"\]\(([^)]+)\)")
 SCRIPT_REF_RE = re.compile(r"scripts/([a-zA-Z0-9_]+\.py)")
 SEMVER_DOTTED_RE = re.compile(r"v?(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$")
@@ -185,6 +214,8 @@ def audit_skill_hygiene() -> dict:
     """检查 SKILL.md 与参考手册体积、估算 Token 预算、相对链接完整性与脚本引用一致性。"""
     ver, skill_lines = read_skill_version()
     skill_text = SKILL_MD.read_text(encoding="utf-8")
+    skill_desc = read_skill_description(skill_text)
+    skill_desc_chars = len(skill_desc)
     skill_chars = len(skill_text)
     skill_bytes = SKILL_MD.stat().st_size
     skill_est_tokens = round(skill_chars / 2.2)
@@ -236,8 +267,10 @@ def audit_skill_hygiene() -> dict:
     version_mismatch = script_version is None or script_version != ver
 
     est_total_tokens = skill_est_tokens + sum(r["est_tokens"] for r in ref_stats)
+    desc_ok = 0 < skill_desc_chars <= SKILL_DESC_CHAR_LIMIT
     ok = (
         skill_lines <= SKILL_MD_LINE_LIMIT
+        and desc_ok
         and all(r["lines"] <= REFERENCE_LINE_LIMIT for r in ref_stats)
         and not broken_links
         and not missing_scripts
@@ -250,6 +283,9 @@ def audit_skill_hygiene() -> dict:
         "version_mismatch": version_mismatch,
         "skill_md_lines": skill_lines,
         "skill_md_limit": SKILL_MD_LINE_LIMIT,
+        "description_chars": skill_desc_chars,
+        "description_char_limit": SKILL_DESC_CHAR_LIMIT,
+        "description_ok": desc_ok,
         "skill_md_chars": skill_chars,
         "skill_md_bytes": skill_bytes,
         "skill_md_est_tokens": skill_est_tokens,

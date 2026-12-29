@@ -9446,11 +9446,13 @@ def build_brand_stress_test(
     style: str = "golden-spiral",
     palette_name: str = "celadon-craft",
     subtitle: str = "",
+    logo_path: str | Path | None = None,
 ) -> dict[str, Any]:
     """品牌徽标 6 维极限可读性压力测试卡（2400×1350）+ 量化报告 + Figma/Penpot Tokens Studio 交换包。"""
     import cv2
     import numpy as np
-    from PIL import Image
+    from PIL import Image, ImageDraw, ImageFont
+    from _common import find_system_font
 
     out_root = Path(out_dir).resolve()
     out_root.mkdir(parents=True, exist_ok=True)
@@ -9466,6 +9468,18 @@ def build_brand_stress_test(
     theme = resolve_theme(palette_name=pal_key) or build_poster_palette()
     tokens = build_semantic_tokens(theme["accent"])
 
+    custom_logo_path: Path | None = None
+    custom_logo_ext = ""
+    if logo_path is not None and str(logo_path).strip():
+        custom_logo_path = Path(logo_path).expanduser().resolve()
+        if not custom_logo_path.is_file():
+            raise FileNotFoundError(f"外部徽标文件不存在：{custom_logo_path}")
+        custom_logo_ext = custom_logo_path.suffix.lower()
+        if custom_logo_ext not in (".svg", ".png"):
+            raise ValueError(f"外部徽标仅支持 .svg 或 .png 文件，当前：{custom_logo_path.name}")
+    logo_source = "custom" if custom_logo_path is not None else "builtin"
+    logo_input_path = str(custom_logo_path) if custom_logo_path is not None else None
+
     bg_light = nudge_away_from_tailwind(tokens["light"]["surfaces"]["surface_1"])
     surf_light = nudge_away_from_tailwind(tokens["light"]["surfaces"]["surface_2"])
     fg_light = ensure_contrast(tokens["light"]["semantic"]["text_primary"], surf_light, dark_bg=False, min_ratio=7.0)
@@ -9475,41 +9489,126 @@ def build_brand_stress_test(
     accent_soft = _norm_hex(theme["accent_scale"]["100"])
     bg_dark = nudge_away_from_tailwind(tokens["dark"]["surfaces"]["surface_1"])
 
-    # 1. 复用 brand_kit.generate_brand_svg 生成纯徽标 SVG 并用 Chromium 光栅化为 512×512 透明主徽标
-    icon_svg_path = work_dir / "logo_icon.svg"
-    brand_kit.generate_brand_svg(
-        clean_brand,
-        icon_svg_path,
-        style=style_key,
-        palette_name=pal_key,
-        icon_only=True,
-        transparent_bg=True,
-        theme=theme,
-    )
-    icon_svg_text = _strip_xml_decl(icon_svg_path.read_text(encoding="utf-8"))
-    logo_png_path = work_dir / "logo_512.png"
+    def _build_custom_inverted_logo(src_rgba: Image.Image) -> Image.Image:
+        """为外部自定义徽标生成平滑抗锯齿透明镂空纯白反白版（#F7F5F0）。
+        在非透明内容包围盒（bbox）上判定是否为实底图并采样边缘背景亮度，避免 448→512 透明边距误导 Otsu。
+        """
+        arr = np.asarray(src_rgba.convert("RGBA"), dtype=np.uint8)
+        alpha = arr[..., 3]
+        ys, xs = np.where(alpha > 16)
+        out_a = np.zeros_like(alpha)
+        if ys.size > 0 and xs.size > 0:
+            y0, y1 = int(ys.min()), int(ys.max()) + 1
+            x0, x1 = int(xs.min()), int(xs.max()) + 1
+            sub_arr = arr[y0:y1, x0:x1]
+            sub_alpha = alpha[y0:y1, x0:x1]
+            content_opaque_ratio = float(np.mean(sub_alpha > 200))
+            if content_opaque_ratio >= 0.92:
+                # 实底 PNG 或带全铺背景 SVG：在内容包围盒内用 Otsu + 边缘背景亮度精确分离前景轮廓
+                rgb = sub_arr[..., :3]
+                gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+                border = np.concatenate([gray[0, :], gray[-1, :], gray[:, 0], gray[:, -1]])
+                light_bg = float(np.median(border)) >= 128.0
+                if light_bg:
+                    thr, bin_mask = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
+                    soft = np.clip((float(thr) + 28.0 - gray.astype(np.float32)) / 56.0, 0.0, 1.0)
+                    inv_alpha = np.where(bin_mask > 0, np.maximum(soft * 255.0, 200.0), soft * 180.0)
+                    inv_alpha = np.where(gray >= 246, 0.0, inv_alpha)
+                else:
+                    thr, bin_mask = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+                    soft = np.clip((gray.astype(np.float32) - (float(thr) - 28.0)) / 56.0, 0.0, 1.0)
+                    inv_alpha = np.where(bin_mask > 0, np.maximum(soft * 255.0, 200.0), soft * 180.0)
+                    inv_alpha = np.where(gray <= 10, 0.0, inv_alpha)
+                # 同时保留原始平滑透明边缘
+                sub_out = np.clip(np.round(inv_alpha * (sub_alpha.astype(np.float32) / 255.0)), 0, 255).astype(np.uint8)
+                out_a[y0:y1, x0:x1] = sub_out
+            else:
+                out_a = alpha.copy()
+        inv_arr = np.zeros_like(arr)
+        inv_arr[..., 0] = 247
+        inv_arr[..., 1] = 245
+        inv_arr[..., 2] = 240
+        inv_arr[..., 3] = out_a
+        return Image.fromarray(inv_arr, mode="RGBA")
 
-    # 使用 brand_kit 原生透明镂空纯白反白原语生成反白徽标（badge_fill="none" 严禁填满底框变成实心白块）
-    inv_fg_hex = "#F7F5F0"
-    mono_char = brand_kit._extract_monogram(clean_brand)
-    inv_primitives = brand_kit.render_mark_primitives(
-        style_key,
-        mono_char,
-        badge_fill="none",
-        badge_ring=inv_fg_hex,
-        on_accent=inv_fg_hex,
-        accent=inv_fg_hex,
-        accent_dark=inv_fg_hex,
-        accent_soft=inv_fg_hex,
-        border=inv_fg_hex,
-        ink=inv_fg_hex,
-        mono_fg=inv_fg_hex,
-    )
-    dark_mark_svg = (
-        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="120" height="120">'
-        f"{inv_primitives}</svg>"
-    )
+    def _fit_png_to_512(src_path: Path, dst_path: Path, box_size: int = 448) -> None:
+        with Image.open(src_path) as raw:
+            im = raw.convert("RGBA")
+        w, h = im.size
+        if w <= 0 or h <= 0:
+            raise ValueError(f"外部 PNG 徽标尺寸无效：{src_path.name} ({w}×{h})")
+        scale = min(box_size / w, box_size / h)
+        nw = max(1, int(round(w * scale)))
+        nh = max(1, int(round(h * scale)))
+        resized = im.resize((nw, nh), Image.Resampling.LANCZOS)
+        canvas = Image.new("RGBA", (512, 512), (0, 0, 0, 0))
+        canvas.alpha_composite(resized, ((512 - nw) // 2, (512 - nh) // 2))
+        canvas.save(dst_path, format="PNG")
+
+    def _load_cjk_font(size: int) -> Any:
+        for cjk_flag in (True, False):
+            fp = find_system_font(cjk=cjk_flag)
+            if fp:
+                try:
+                    return ImageFont.truetype(str(fp), size)
+                except Exception:
+                    pass
+        for cand in (
+            r"C:\Windows\Fonts\msyh.ttc",
+            r"C:\Windows\Fonts\msyhbd.ttc",
+            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+        ):
+            if Path(cand).is_file():
+                try:
+                    return ImageFont.truetype(cand, size)
+                except Exception:
+                    pass
+        return ImageFont.load_default()
+
+    # 1. 获取主徽标 SVG/PNG 并准备 512×512 透明主徽标与反白徽标
+    icon_svg_text = ""
+    dark_mark_svg = ""
+    logo_png_path = work_dir / "logo_512.png"
     logo_inv_path = work_dir / "logo_512_inv.png"
+    inv_fg_hex = "#F7F5F0"
+
+    if custom_logo_path is not None:
+        if custom_logo_ext == ".svg":
+            icon_svg_text = _strip_xml_decl(custom_logo_path.read_text(encoding="utf-8"))
+        else:
+            _fit_png_to_512(custom_logo_path, logo_png_path)
+    else:
+        icon_svg_path = work_dir / "logo_icon.svg"
+        brand_kit.generate_brand_svg(
+            clean_brand,
+            icon_svg_path,
+            style=style_key,
+            palette_name=pal_key,
+            icon_only=True,
+            transparent_bg=True,
+            theme=theme,
+        )
+        icon_svg_text = _strip_xml_decl(icon_svg_path.read_text(encoding="utf-8"))
+        # 使用 brand_kit 原生透明镂空纯白反白原语生成反白徽标（badge_fill="none" 严禁填满底框变成实心白块）
+        mono_char = brand_kit._extract_monogram(clean_brand)
+        inv_primitives = brand_kit.render_mark_primitives(
+            style_key,
+            mono_char,
+            badge_fill="none",
+            badge_ring=inv_fg_hex,
+            on_accent=inv_fg_hex,
+            accent=inv_fg_hex,
+            accent_dark=inv_fg_hex,
+            accent_soft=inv_fg_hex,
+            border=inv_fg_hex,
+            ink=inv_fg_hex,
+            mono_fg=inv_fg_hex,
+        )
+        dark_mark_svg = (
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="120" height="120">'
+            f"{inv_primitives}</svg>"
+        )
 
     with open_browser() as browser:
         ctx = browser.new_context(viewport={"width": 512, "height": 512}, device_scale_factor=1)
@@ -9527,11 +9626,17 @@ def build_brand_stress_test(
                 page.set_content(doc, wait_until="load")
                 page.screenshot(path=str(dst), omit_background=True)
 
-            _render_svg_512(icon_svg_text, logo_png_path)
-            _render_svg_512(dark_mark_svg, logo_inv_path)
-
-            logo_rgba = Image.open(logo_png_path).convert("RGBA")
-            logo_inv_rgba = Image.open(logo_inv_path).convert("RGBA")
+            if custom_logo_path is not None:
+                if custom_logo_ext == ".svg":
+                    _render_svg_512(icon_svg_text, logo_png_path)
+                logo_rgba = Image.open(logo_png_path).convert("RGBA")
+                logo_inv_rgba = _build_custom_inverted_logo(logo_rgba)
+                logo_inv_rgba.save(logo_inv_path, format="PNG")
+            else:
+                _render_svg_512(icon_svg_text, logo_png_path)
+                _render_svg_512(dark_mark_svg, logo_inv_path)
+                logo_rgba = Image.open(logo_png_path).convert("RGBA")
+                logo_inv_rgba = Image.open(logo_inv_path).convert("RGBA")
             rgba_arr = np.asarray(logo_rgba, dtype=np.uint8)
             alpha_mask = rgba_arr[..., 3] > 64
 
@@ -9540,10 +9645,16 @@ def build_brand_stress_test(
             comp_white = Image.alpha_composite(white_bg, logo_rgba).convert("RGB")
             white_arr = np.asarray(comp_white, dtype=np.uint8)
 
-            # ---- 维度 1：极小缩印测试（Micro-Size: 16 / 24 / 32 / 64 px）----
+            # ---- 维度 1：极小缩印测试（Micro-Size: 16 / 24 / 32 / 64 px，含 1:1 原尺寸对照）----
             micro_sizes = (16, 24, 32, 64)
-            micro_canvas = Image.new("RGB", (680, 220), _parse_hex(bg_light))
-            x_cur = 24
+            micro_canvas = Image.new("RGB", (680, 316), _parse_hex(bg_light))
+            micro_draw = ImageDraw.Draw(micro_canvas)
+            label_font = _load_cjk_font(14)
+            cap_font = _load_cjk_font(12)
+            micro_draw.text((23, 8), "放大预览 · Magnified (128px NEAREST)", fill=_parse_hex(fg_sec), font=label_font)
+            micro_draw.text((23, 182), "1:1 原尺寸 · Actual Pixel Size (16 / 24 / 32 / 64px)", fill=_parse_hex(fg_sec), font=label_font)
+            micro_draw.line([(23, 173), (657, 173)], fill=_parse_hex(accent_soft), width=1)
+            x_cur = 23
             slot_w = 148
             fg_cov_16 = 0.0
             sharp_16 = 0.0
@@ -9558,6 +9669,19 @@ def build_brand_stress_test(
                 tile = Image.new("RGBA", (128, 128), (*_parse_hex(surf_light), 255))
                 tile = Image.alpha_composite(tile, up).convert("RGB")
                 micro_canvas.paste(tile, (x_cur + (slot_w - 128) // 2, 34))
+
+                # 1:1 原像素真实物理尺寸样张
+                actual_tile = Image.new("RGBA", (sz, sz), (*_parse_hex(surf_light), 255))
+                actual_tile = Image.alpha_composite(actual_tile, small).convert("RGB")
+                ax = x_cur + (slot_w - sz) // 2
+                ay = 212 + (64 - sz) // 2
+                micro_canvas.paste(actual_tile, (ax, ay))
+                micro_draw.rectangle([ax - 1, ay - 1, ax + sz, ay + sz], outline=_parse_hex(accent_soft), width=1)
+
+                lbl = f"{sz}×{sz}px"
+                bbox = micro_draw.textbbox((0, 0), lbl, font=cap_font)
+                tw = bbox[2] - bbox[0]
+                micro_draw.text((x_cur + (slot_w - tw) // 2, 286), lbl, fill=_parse_hex(fg_light), font=cap_font)
                 x_cur += slot_w + 14
             micro_img_path = work_dir / "dim1_micro.png"
             micro_canvas.save(micro_img_path, format="PNG")
@@ -9579,8 +9703,11 @@ def build_brand_stress_test(
             dim2_status = "PASS" if cc_retention >= 70.0 and bin_valid_cc >= 1 else "WARN"
 
             # ---- 维度 3：多底色反白与对比度测试（Surface Polarity + WCAG/APCA）----
-            # 提取徽标主前景色（非透明像素中值色）
-            fg_pixels = rgba_arr[alpha_mask][:, :3] if np.any(alpha_mask) else np.array([_parse_hex(accent)], dtype=np.uint8)
+            # 提取徽标主前景色：若为外部实底徽标（经 Otsu 去背景），优先以去背景后的真实前景掩码提取主色，避免被白底像素稀释
+            inv_arr = np.asarray(logo_inv_rgba, dtype=np.uint8)
+            inv_fg_mask = inv_arr[..., 3] > 64
+            fg_sample_mask = (inv_fg_mask & alpha_mask) if (custom_logo_path is not None and np.any(inv_fg_mask & alpha_mask)) else alpha_mask
+            fg_pixels = rgba_arr[fg_sample_mask][:, :3] if np.any(fg_sample_mask) else np.array([_parse_hex(accent)], dtype=np.uint8)
             med_rgb = tuple(int(round(c)) for c in np.median(fg_pixels, axis=0))
             logo_fg_hex = f"#{med_rgb[0]:02X}{med_rgb[1]:02X}{med_rgb[2]:02X}"
             inv_fg_hex = "#F7F5F0"
@@ -9609,7 +9736,6 @@ def build_brand_stress_test(
             pol_img_path = work_dir / "dim3_polarity.png"
             pol_canvas.save(pol_img_path, format="PNG")
             # 同时校验反白徽标的有效透明镂空率（排除退化成实心白块的假通过）
-            inv_arr = np.asarray(logo_inv_rgba, dtype=np.uint8)
             inv_opaque_ratio = float(np.mean(inv_arr[..., 3] > 64))
             inv_shape_ok = 0.04 <= inv_opaque_ratio <= 0.86
             min_wcag = min(m["wcag_ratio"] for m in surf_metrics)
@@ -9621,13 +9747,14 @@ def build_brand_stress_test(
             cvd_modes = ("protanopia", "deuteranopia", "tritanopia")
             cvd_canvas = Image.new("RGB", (660, 220), _parse_hex(surf_light))
             cvd_deltas: dict[str, float] = {}
+            cvd_eval_hex = logo_fg_hex if custom_logo_path is not None else accent
             for idx_c, cmode in enumerate(cvd_modes):
                 sim_rgba = _simulate_cvd_rgba_image(rgba_arr, cmode)
                 sim_im = Image.fromarray(sim_rgba, mode="RGBA")
                 tile = Image.new("RGBA", (200, 200), (*_parse_hex(bg_light), 255))
                 tile.alpha_composite(sim_im.resize((148, 148), Image.Resampling.LANCZOS), (26, 26))
                 cvd_canvas.paste(tile.convert("RGB"), (15 + idx_c * 215, 10))
-                sim_hex = simulate_cvd(accent, cmode)
+                sim_hex = simulate_cvd(cvd_eval_hex, cmode)
                 cvd_deltas[cmode] = round(delta_e_lab(sim_hex, bg_light), 2)
             cvd_img_path = work_dir / "dim4_cvd.png"
             cvd_canvas.save(cvd_img_path, format="PNG")
@@ -9738,7 +9865,7 @@ def build_brand_stress_test(
                 {
                     "id": "06",
                     "key": "distance_blur",
-                    "title": "远距高斯模糊识别（10m · σ=2.8px）",
+                    "title": "高斯模糊轮廓模拟（σ=2.8px，非实地视距实测）",
                     "kpi_label": f"轮廓能量保留率 {energy_retention_pct:.1f}%",
                     "score": dim6_score,
                     "status": dim6_status,
@@ -9778,6 +9905,17 @@ def build_brand_stress_test(
                     '</div>'
                 )
 
+            header_logo_html = (
+                f'<img src="{html.escape(logo_png_path.resolve().as_uri(), quote=True)}" alt="{html.escape(clean_brand)}" '
+                'style="width:64px;height:64px;object-fit:contain;display:block;flex-shrink:0;">'
+                if custom_logo_path is not None
+                else icon_svg_text
+            )
+            header_source_meta = (
+                f"输入徽标: {custom_logo_path.name}"
+                if custom_logo_path is not None
+                else f"STYLE: {style_key.upper()}"
+            )
             board_html = f"""<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><style>
 *{{box-sizing:border-box;margin:0;padding:0;}}
 body{{width:2400px;height:1350px;overflow:hidden;background:{bg_light};color:{fg_light};font-family:{_FONT_STACK_SANS};padding:36px 52px 32px;display:flex;flex-direction:column;justify-content:space-between;}}
@@ -9800,7 +9938,7 @@ body{{width:2400px;height:1350px;overflow:hidden;background:{bg_light};color:{fg
 .b-foot{{flex-shrink:0;display:flex;justify-content:space-between;font-size:15px;color:{fg_sec};padding-top:12px;border-top:1px solid {accent_soft};}}
 </style></head><body>
 <div class="b-head">
-  <div class="b-brand">{icon_svg_text}<div><h1>{html.escape(clean_brand)} · 徽标 6 维极限可读性压力测试卡</h1><p>{html.escape(clean_sub)} · STYLE: {html.escape(style_key.upper())} · OKLCH: {html.escape(pal_key)}</p></div></div>
+  <div class="b-brand">{header_logo_html}<div><h1>{html.escape(clean_brand)} · 徽标 6 维极限可读性压力测试卡</h1><p>{html.escape(clean_sub)} · {html.escape(header_source_meta)} · OKLCH: {html.escape(pal_key)}</p></div></div>
   <div class="b-meta"><span class="b-pill">综合评分 {overall_score}/100 · {overall_status}</span></div>
 </div>
 <div class="b-grid">{"".join(cards_markup)}</div>
@@ -9839,6 +9977,8 @@ body{{width:2400px;height:1350px;overflow:hidden;background:{bg_light};color:{fg
         "subtitle": clean_sub,
         "style": style_key,
         "palette": pal_key,
+        "logo_source": logo_source,
+        "logo_input_path": logo_input_path,
         "overall_score": overall_score,
         "overall_status": overall_status,
         "dimensions": dims_clean,
@@ -10002,6 +10142,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_st.add_argument("--style", choices=brand_kit.SVG_STYLES, default="golden-spiral", help="几何原语风格")
     p_st.add_argument("--palette", default="celadon-craft", choices=sorted(ALL_PALETTES.keys()), help="OKLCH 品牌色板")
     p_st.add_argument("--subtitle", default="", help="副标题")
+    p_st.add_argument("--logo", type=Path, default=None, help="可选：外部自定义徽标 SVG 或透明 PNG 文件路径")
     p_st.add_argument("--json", dest="as_json", action="store_true", help="以 JSON 格式输出结果")
 
     return parser
@@ -10133,6 +10274,7 @@ def main(argv: list[str] | None = None) -> int:
             style=args.style,
             palette_name=args.palette,
             subtitle=args.subtitle,
+            logo_path=args.logo,
         )
     elif args.cmd == "package":
         res = build_brand_release_package(

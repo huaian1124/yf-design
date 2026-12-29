@@ -1715,7 +1715,15 @@ def export_design_tokens(
     }
 
 
-def _render_landing_html(bundle: dict[str, Any], title: str, subtitle: str, brand: str, spec: dict[str, Any]) -> str:
+def _render_landing_html(
+    bundle: dict[str, Any],
+    title: str,
+    subtitle: str,
+    brand: str,
+    spec: dict[str, Any],
+    *,
+    production_mode: bool = False,
+) -> str:
     esc_brand = html.escape(brand)
     mark = html.escape(brand[:1] if brand else "清")
     esc_title = html.escape(title)
@@ -1746,12 +1754,24 @@ def _render_landing_html(bundle: dict[str, Any], title: str, subtitle: str, bran
         },
     ]
 
+    if production_mode and not spec.get("metrics"):
+        metrics = []
     metrics_html = "".join(
         '<div class="metric-band-item">'
         f'<div class="metric-val num">{html.escape(str(m["value"]))}</div>'
         f'<div class="metric-lbl">{html.escape(str(m["label"]))}</div>'
         "</div>"
         for m in metrics
+    )
+    metric_band_section = (
+        f'  <section class="metric-band" aria-label="核心可信度指标">\n    {metrics_html}\n  </section>'
+        if metrics_html
+        else ""
+    )
+    hero_status_line = (
+        "设计令牌已就绪 · 待接入真实业务指标"
+        if (production_mode and not spec.get("metrics"))
+        else "静态审计 0 错 · WCAG 100% · 320px 零溢出"
     )
     bento_html = "".join(
         f'<article class="card bento-card{" bento-wide" if f.get("wide") else ""}">'
@@ -1877,15 +1897,13 @@ def _render_landing_html(bundle: dict[str, Any], title: str, subtitle: str, bran
         <text x="44" y="140" fill="var(--fg)" font-size="13" font-weight="700">实时门禁健康度</text>
         <rect x="44" y="156" width="332" height="9" rx="4.5" fill="var(--surface-alt)"/>
         <rect x="44" y="156" width="318" height="9" rx="4.5" fill="var(--accent-btn-bg)"/>
-        <text x="44" y="188" fill="var(--fg-sec)" font-size="11">静态审计 0 错 · WCAG 100% · 320px 零溢出</text>
+        <text x="44" y="188" fill="var(--fg-sec)" font-size="11">{hero_status_line}</text>
         <text x="44" y="210" fill="var(--fg-muted)" font-size="11">离线自包含交付，可直接归档与版本追踪</text>
       </svg>
     </div>
   </section>
 
-  <section class="metric-band" aria-label="核心可信度指标">
-    {metrics_html}
-  </section>
+{metric_band_section}
 
   <section id="features" class="section-block">
     <span class="eyebrow">Architecture</span>
@@ -1938,7 +1956,7 @@ def _render_landing_html(bundle: dict[str, Any], title: str, subtitle: str, bran
 """
 
 
-def _render_dashboard_html(bundle: dict[str, Any], title: str, subtitle: str, brand: str, spec: dict[str, Any]) -> str:
+def _render_dashboard_html(bundle: dict[str, Any], title: str, subtitle: str, brand: str, spec: dict[str, Any], *, production_mode: bool = False) -> str:
     esc_brand = html.escape(brand)
     mark = html.escape(brand[:1] if brand else "清")
     esc_title = html.escape(title)
@@ -1963,22 +1981,38 @@ def _render_dashboard_html(bundle: dict[str, Any], title: str, subtitle: str, br
         {"id": "REL-2409", "name": "离线规范书无障碍巡检", "owner": "沈嘉禾", "status": "已通过", "tone": "pass", "latency": "288 ms"},
     ]
 
+    has_custom_kpis = bool(spec.get("kpis"))
+    has_custom_shares = bool(spec.get("shares"))
+    has_custom_records = bool(spec.get("records"))
+    has_custom_trend = bool(spec.get("trend"))
+    if production_mode and not has_custom_kpis:
+        kpis = [
+            {"label": "核心业务指标", "value": "待配置真实数据", "delta": "暂无来源", "tone": "neutral"},
+            {"label": "性能响应指标", "value": "待配置真实数据", "delta": "暂无来源", "tone": "neutral"},
+            {"label": "质量达标率", "value": "待配置真实数据", "delta": "暂无来源", "tone": "neutral"},
+            {"label": "待处理告警", "value": "待配置真实数据", "delta": "暂无来源", "tone": "neutral"},
+        ]
+    if production_mode and not has_custom_shares:
+        shares = []
+    if production_mode and not has_custom_records:
+        records = []
+    kpi_val_style = ' style="font-size:1.25rem;"' if (production_mode and not has_custom_kpis) else ""
     kpi_html = "".join(
         '<article class="card kpi-card">'
         f'<div class="kpi-label">{html.escape(str(k["label"]))}</div>'
-        f'<div class="kpi-value num">{html.escape(str(k["value"]))}</div>'
+        f'<div class="kpi-value num"{kpi_val_style}>{html.escape(str(k["value"]))}</div>'
         f'<span class="badge badge-{html.escape(str(k.get("tone", "info")))} num">{html.escape(str(k["delta"]))}</span>'
         "</article>"
         for k in kpis
     )
-    share_html = "".join(
+    share_html = '<p style="margin:0;color:var(--fg-muted);">待配置真实数据：接入模块分布数据源后自动渲染占比条。</p>' if not shares else "".join(
         '<div class="share-item">'
         f'<div class="share-head"><span>{html.escape(str(s["name"]))}</span><strong class="num">{int(s["pct"])}%</strong></div>'
         f'<div class="share-track"><span class="share-fill" style="width:{max(4, min(100, int(s["pct"])))}%"></span></div>'
         "</div>"
         for s in shares
     )
-    rec_rows = "".join(
+    rec_rows = '<tr><td colspan="5" class="cell-desc" style="color:var(--fg-muted);">待配置真实数据：接入构建与审计流水后自动展示记录。</td></tr>' if not records else "".join(
         "<tr>"
         f'<td class="num cell-nowrap">{html.escape(str(r["id"]))}</td>'
         f'<td class="cell-desc"><strong>{html.escape(str(r["name"]))}</strong></td>'
@@ -2132,7 +2166,7 @@ def _render_dashboard_html(bundle: dict[str, Any], title: str, subtitle: str, br
         <p style="margin:0;">{esc_sub}</p>
       </div>
       <div class="nav-group">
-        <span class="badge badge-pass">近 30 日实时基线</span>
+        {('<span class="badge badge-neutral">待配置真实数据</span>') if (production_mode and not (has_custom_kpis and has_custom_shares and has_custom_records and has_custom_trend)) else '<span class="badge badge-pass">近 30 日实时基线</span>'}
         <button type="button" class="btn" id="yfThemeToggle" aria-pressed="false">切换深色</button>
       </div>
     </header>
@@ -2143,9 +2177,9 @@ def _render_dashboard_html(bundle: dict[str, Any], title: str, subtitle: str, br
       <article class="card">
         <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:8px;margin-bottom:12px;">
           <h2 style="margin:0;font-size:1.1875rem;">周度交付吞吐与峰值趋势</h2>
-          <span class="badge badge-info num">峰值 {peak_val:.1f} 分（{html.escape(peak_wk)}）</span>
+          {(f'<span class="badge badge-neutral">待配置真实数据</span>') if (production_mode and not has_custom_trend) else (f'<span class="badge badge-info num">峰值 {peak_val:.1f} 分（{html.escape(peak_wk)}）</span>')}
         </div>
-        <div class="chart-scroll">
+        {('<p style="margin:0;color:var(--fg-muted);">待配置真实数据：提供 <code>trend</code> 周度序列后自动绘制趋势图。</p>') if (production_mode and not has_custom_trend) else (f'''<div class="chart-scroll">
           <svg viewBox="0 0 600 250" role="img" aria-label="近六周界面质量得分平滑面积趋势图">
             <defs>
               <linearGradient id="yfAreaGrad" x1="0" y1="0" x2="0" y2="1">
@@ -2168,7 +2202,7 @@ def _render_dashboard_html(bundle: dict[str, Any], title: str, subtitle: str, br
             <text x="{peak_x - 42:.1f}" y="{max(22.0, peak_y - 22):.1f}" text-anchor="middle" fill="var(--accent-soft-fg, var(--accent))" font-size="13" font-weight="700">峰值 {peak_val:.1f}</text>
             {trend_xlabels_svg}
           </svg>
-        </div>
+        </div>''')}
       </article>
 
       <article class="card">
@@ -2203,7 +2237,7 @@ def _render_dashboard_html(bundle: dict[str, Any], title: str, subtitle: str, br
 """
 
 
-def _render_docs_html(bundle: dict[str, Any], title: str, subtitle: str, brand: str, spec: dict[str, Any]) -> str:
+def _render_docs_html(bundle: dict[str, Any], title: str, subtitle: str, brand: str, spec: dict[str, Any], *, production_mode: bool = False) -> str:
     esc_brand = html.escape(brand)
     mark = html.escape(brand[:1] if brand else "清")
     esc_title = html.escape(title)
@@ -2441,7 +2475,7 @@ def _render_docs_html(bundle: dict[str, Any], title: str, subtitle: str, brand: 
 """
 
 
-def _render_pricing_html(bundle: dict[str, Any], title: str, subtitle: str, brand: str, spec: dict[str, Any]) -> str:
+def _render_pricing_html(bundle: dict[str, Any], title: str, subtitle: str, brand: str, spec: dict[str, Any], *, production_mode: bool = False) -> str:
     esc_brand = html.escape(brand)
     mark = html.escape(brand[:1] if brand else "清")
     esc_title = html.escape(title)
@@ -2482,17 +2516,48 @@ def _render_pricing_html(bundle: dict[str, Any], title: str, subtitle: str, bran
         ("离线环境下能否完整运行所有审美与无障碍审计？", "可以。所有脚本与模板零外部 CDN 依赖，在内网或完全断网环境下均可完成静态与本地浏览器审计。"),
     ]
 
+    has_custom_plans = bool(spec.get("plans"))
+    if production_mode and not has_custom_plans:
+        plans = [
+            {
+                "name": "基础版",
+                "desc": "面向独立设计师与个人开发者",
+                "monthly": None,
+                "annual": None,
+                "featured": False,
+                "cta": "联系确认报价",
+                "points": ["待配置真实数据：请通过 spec.plans 传入各版本权益与价格"],
+            },
+            {
+                "name": "专业团队版",
+                "desc": "面向多产品线研发与设计系统团队",
+                "monthly": None,
+                "annual": None,
+                "featured": True,
+                "cta": "联系确认报价",
+                "points": ["待配置真实数据：请通过 spec.plans 传入各版本权益与价格"],
+            },
+            {
+                "name": "企业定制版",
+                "desc": "面向高合规与私有化部署组织",
+                "monthly": None,
+                "annual": None,
+                "featured": False,
+                "cta": "联系顾问评估",
+                "points": ["待配置真实数据：请通过 spec.plans 传入各版本权益与价格"],
+            },
+        ]
     plan_cards = []
     for p in plans:
         featured = bool(p.get("featured"))
         pts = "".join(f"<li>{html.escape(str(item))}</li>" for item in p["points"])
         plan_cards.append(
             f'<article class="card plan-card{" plan-featured" if featured else ""}">'
-            + ('<span class="badge badge-accent">推荐方案</span>' if featured else '<span class="badge badge-neutral">标准方案</span>')
+            + ('<span class="badge badge-neutral">待配置方案</span>' if (p.get("monthly") is None or p.get("annual") is None) else ('<span class="badge badge-accent">推荐方案</span>' if featured else '<span class="badge badge-neutral">标准方案</span>'))
             + f'<h2 style="margin-top:12px;font-size:1.375rem;">{html.escape(str(p["name"]))}</h2>'
             + f'<p>{html.escape(str(p["desc"]))}</p>'
-            + f'<div class="price-line num"><span class="price-num" data-monthly="{int(p["monthly"])}" data-annual="{int(p["annual"])}">¥{int(p["monthly"])}</span>'
-            + '<span class="price-unit"> / 月</span></div>'
+            + ('<div class="price-line"><span class="price-num" style="font-size:1.375rem;">待配置真实数据</span></div>' if (p.get("monthly") is None or p.get("annual") is None) else (f'<div class="price-line num"><span class="price-num" data-monthly="{int(p["monthly"])}" data-annual="{int(p["annual"])}">¥{int(p["monthly"])}</span>' + '<span class="price-unit"> / 月</span></div>'))
+            + ""
             + f'<ul class="plan-list">{pts}</ul>'
             + f'<button type="button" class="btn{" btn-primary" if featured else ""}" style="width:100%;margin-top:auto;">{html.escape(str(p["cta"]))}</button>'
             + "</article>"
@@ -2604,7 +2669,7 @@ def _render_pricing_html(bundle: dict[str, Any], title: str, subtitle: str, bran
     }
     prices.forEach(function (el) {
       var val = el.getAttribute(isAnnual ? 'data-annual' : 'data-monthly');
-      el.textContent = '¥' + val;
+      if (val !== null) el.textContent = '¥' + val;
     });
     units.forEach(function (u) {
       u.textContent = isAnnual ? ' / 月（按年计费）' : ' / 月';
@@ -2647,7 +2712,7 @@ def _render_pricing_html(bundle: dict[str, Any], title: str, subtitle: str, bran
     <p>{esc_sub}</p>
     <div class="billing-switch" role="group" aria-label="计费周期切换">
       <button type="button" class="billing-btn active" id="billMonthly" aria-pressed="true">按月计费</button>
-      <button type="button" class="billing-btn" id="billAnnual" aria-pressed="false">按年省 20%</button>
+      <button type="button" class="billing-btn" id="billAnnual" aria-pressed="false">{"按年计费" if (production_mode and not has_custom_plans) else "按年省 20%"}</button>
     </div>
   </section>
 
@@ -2719,6 +2784,7 @@ def scaffold_ui_page(
     reference_image: Path | None = None,
     font_style: str | None = None,
     spec: dict[str, Any] | None = None,
+    production_mode: bool = False,
 ) -> dict[str, Any]:
     """生成 4 套反 AI 味离线单文件 HTML 骨架（landing / dashboard / docs / pricing）。"""
     tpl = str(template or "").strip().lower()
@@ -2729,7 +2795,83 @@ def scaffold_ui_page(
     default_title, default_sub = _DEFAULT_COPY[tpl]
     final_brand = str(spec_data.get("brand") or brand)
     final_title = str(title or spec_data.get("title") or default_title)
+    has_title = bool(title or spec_data.get("title"))
+    has_sub = bool(subtitle or spec_data.get("subtitle"))
     final_sub = str(subtitle or spec_data.get("subtitle") or default_sub)
+    sample_fields: list[str] = []
+    pending_confirmation: list[dict[str, str]] = []
+    if not has_title:
+        sample_fields.append("title")
+    if not has_sub:
+        sample_fields.append("subtitle")
+    if tpl == "landing":
+        if not spec_data.get("metrics"):
+            sample_fields.append("metrics")
+            pending_confirmation.append({
+                "field": "metrics",
+                "reason": (
+                    "未提供真实指标来源；正式交付模式下已省略 .metric-band 指标带，避免自动填入模板样例数字。"
+                    if production_mode
+                    else "使用了模板样例业绩指标（42 ms / 100% / 0 依赖），正式交付前请替换为真实数据。"
+                ),
+            })
+        if not spec_data.get("features"):
+            sample_fields.append("features")
+    elif tpl == "dashboard":
+        if not spec_data.get("kpis"):
+            sample_fields.append("kpis")
+            pending_confirmation.append({
+                "field": "kpis",
+                "reason": (
+                    "未提供真实 KPI 数据来源；正式交付模式下已使用「待配置真实数据」占位说明。"
+                    if production_mode
+                    else "使用了模板样例 KPI 数字（1,284 / 318 ms / 99.6% / 3 项），正式交付前请替换为真实数据。"
+                ),
+            })
+        if not spec_data.get("shares"):
+            sample_fields.append("shares")
+            pending_confirmation.append({
+                "field": "shares",
+                "reason": (
+                    "未提供真实模块占比来源；正式交付模式下已隐藏虚构百分比条。"
+                    if production_mode
+                    else "使用了模板样例模块占比（42% / 29% / 19% / 10%），正式交付前请替换为真实数据。"
+                ),
+            })
+        if not spec_data.get("records"):
+            sample_fields.append("records")
+            pending_confirmation.append({
+                "field": "records",
+                "reason": (
+                    "未提供真实构建与审计记录；正式交付模式下已展示「待配置真实数据」空态行。"
+                    if production_mode
+                    else "使用了模板样例发布记录，正式交付前请替换为真实数据。"
+                ),
+            })
+        if not spec_data.get("trend"):
+            sample_fields.append("trend")
+            pending_confirmation.append({
+                "field": "trend",
+                "reason": (
+                    "未提供真实周度趋势序列；正式交付模式下已隐藏样例趋势折线图。"
+                    if production_mode
+                    else "使用了模板样例六周趋势曲线数据，正式交付前请替换为真实数据。"
+                ),
+            })
+    elif tpl == "docs":
+        if not spec_data.get("sections"):
+            sample_fields.append("sections")
+    elif tpl == "pricing":
+        if not spec_data.get("plans"):
+            sample_fields.append("plans")
+            pending_confirmation.append({
+                "field": "plans",
+                "reason": (
+                    "未提供真实方案与价格来源；正式交付模式下已使用「待配置真实数据」占位说明并隐藏虚构折扣比例。"
+                    if production_mode
+                    else "使用了模板样例定价方案（¥99 / ¥299 / ¥799 及按年省 20%），正式交付前请替换为真实定价。"
+                ),
+            })
 
     bundle = _resolve_dual_theme(
         palette_name=palette_name,
@@ -2744,7 +2886,7 @@ def scaffold_ui_page(
         "docs": _render_docs_html,
         "pricing": _render_pricing_html,
     }
-    html_text = renderers[tpl](bundle, final_title, final_sub, final_brand, spec_data)
+    html_text = renderers[tpl](bundle, final_title, final_sub, final_brand, spec_data, production_mode=bool(production_mode))
     target = Path(out_html)
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(html_text, encoding="utf-8")
@@ -2756,6 +2898,10 @@ def scaffold_ui_page(
         "palette": bundle["source"],
         "brand": final_brand,
         "title": final_title,
+        "production_mode": bool(production_mode),
+        "is_sample_copy": len(sample_fields) > 0,
+        "sample_fields": sample_fields,
+        "pending_confirmation": pending_confirmation,
     }
 
 
@@ -10783,6 +10929,11 @@ def main(argv: list[str] | None = None) -> int:
     p_scf.add_argument("--reference-image", type=Path, help="标杆参考图路径")
     p_scf.add_argument("--font-style", help="字体预设名")
     p_scf.add_argument("--spec", type=Path, help="可选：JSON 内容覆盖文件")
+    p_scf.add_argument(
+        "--production",
+        action="store_true",
+        help="正式交付模式：缺失真实来源的样例业绩指标不自动填入模板数字，改为隐藏并列入待确认清单",
+    )
     p_scf.add_argument("--json", action="store_true", help="以 JSON 格式输出结果")
 
     p_cmp = sub.add_parser("compare", help="对改版前后 HTML 执行双层审计并生成对比看板")
@@ -10931,6 +11082,7 @@ def main(argv: list[str] | None = None) -> int:
             reference_image=args.reference_image,
             font_style=args.font_style,
             spec=spec_obj,
+            production_mode=bool(args.production),
         )
     elif args.cmd == "email":
         spec_obj = read_json(args.spec) if args.spec else {}

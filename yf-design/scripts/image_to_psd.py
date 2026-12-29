@@ -18,13 +18,24 @@ import urllib.request
 
 import numpy as np
 from PIL import Image, ImageChops, ImageCms, ImageDraw, ImageOps
-from psd_tools import PSDImage
-from psd_tools.api.layers import PixelLayer
+
+
 
 from _common import configure_utf8_stdio
 import palette as palette_mod
 from poster import write_artifact
-from psd_export import add_pixel_layer, encode_psd
+def _require_psd_deps() -> tuple[Any, Any, Any, Any]:
+    """按需导入 psd_tools 与 psd_export，缺失时抛出含解释器路径与安装提示的 RuntimeError。"""
+    try:
+        from psd_tools import PSDImage
+        from psd_tools.api.layers import PixelLayer
+        from psd_export import add_pixel_layer, encode_psd
+    except ImportError as exc:
+        raise RuntimeError(
+            f"当前 Python 解释器（{sys.executable}）缺少 PSD 导出依赖（psd-tools）。"
+            "请运行 `setup_runtime.py --mode psd` 安装后再试。"
+        ) from exc
+    return PSDImage, PixelLayer, add_pixel_layer, encode_psd
 
 Color = tuple[int, int, int]
 Box = tuple[int, int, int, int]
@@ -1393,6 +1404,7 @@ def harmonize_composite(
     # 9. 可选：多图层 PSD（背景 + 物理阴影 + 融合前景）
     saved_psd: Path | None = None
     if psd_out is not None:
+        PSDImage, _PixelLayer, add_pixel_layer, encode_psd = _require_psd_deps()
         psd = PSDImage.new(mode="RGB", size=(bg_w, bg_h))
         add_pixel_layer(psd, bg_rgba, "背景", origin=(0, 0), visible=True, trim=False)
         if add_shadow:
@@ -1520,6 +1532,7 @@ def split_rgb(patch: Image.Image, mask: Image.Image, background: np.ndarray) -> 
 
 
 def verify_psd(data: bytes, original: Image.Image, names: list[str], mask_names: set[str]) -> None:
+    PSDImage, _PixelLayer, _add_pixel_layer, _encode_psd = _require_psd_deps()
     result = PSDImage.open(BytesIO(data))
     if result.size != original.size or [layer.name for layer in result] != names or result[0].visible:
         raise ValueError("PSD 回读时画布、中文层名或原图备份不符。")
@@ -2166,6 +2179,7 @@ def convert_image(
     choice = str(engine or "auto").strip().lower()
     if choice not in VALID_ENGINES:
         raise ValueError(f"未知抠图引擎：{engine!r}，可选：{', '.join(VALID_ENGINES)}。")
+    PSDImage, PixelLayer, add_pixel_layer, encode_psd = _require_psd_deps()
     if editable_masks and not hasattr(PixelLayer, "create_mask"):
         raise ValueError('可编辑蒙版需要新版 psd-tools，请安装 "psd-tools>=1.27,<2"。')
     original = load_image(source)
