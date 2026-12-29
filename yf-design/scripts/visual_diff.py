@@ -38,6 +38,7 @@ _SKIP_DIR_NAMES: frozenset[str] = frozenset({"_tmp", "__pycache__", "_visual_dif
 # 差异热力图高对比语义色（品红硬差异 / 琥珀抗锯齿 / 浅灰无差异）
 _DIFF_MAGENTA_RGB = np.array([232.0, 28.0, 107.0], dtype=np.float32)  # #E81C6B
 _AA_AMBER_RGB = np.array([245.0, 176.0, 48.0], dtype=np.float32)  # #F5B030
+_SILENCED_TEAL_RGB = np.array([34.0, 168.0, 154.0], dtype=np.float32)  # #22A89A (v2 指纹静默区)
 _PAD_CANVAS_RGB = (244, 242, 238)
 
 # 8 邻域位移表（跳过中心点）
@@ -332,7 +333,7 @@ def _parse_ignore_fingerprints(
     return {tok.lower() for tok in raw_items if tok}
 
 
-def _load_ignore_file_rules(ignore_file: str | Path | None) -> dict[str, dict[str, list[Any]]]:
+def _load_ignore_file_rules(ignore_file: str | Path | None) -> dict[str, dict[str, Any]]:
     """加载 suite 级 ignore_file JSON，返回 glob -> {'regions': [...], 'fingerprints': [...]} 映射。"""
     if ignore_file is None:
         return {}
@@ -342,31 +343,58 @@ def _load_ignore_file_rules(ignore_file: str | Path | None) -> dict[str, dict[st
     raw = json.loads(p.read_text(encoding="utf-8"))
     if not isinstance(raw, dict):
         raise ValueError("ignore_file 顶层必须为 JSON 对象（glob 模式到区域/指纹规则映射）")
-    rules: dict[str, dict[str, list[Any]]] = {}
+    rules: dict[str, dict[str, Any]] = {}
     for pat, cfg in raw.items():
         if isinstance(cfg, list):
-            rules[str(pat)] = {"regions": list(cfg), "fingerprints": []}
+            rules[str(pat)] = {"regions": list(cfg), "fingerprints": [], "baseline_digest": ""}
         elif isinstance(cfg, dict):
             regs = list(cfg.get("regions") or cfg.get("ignore_regions") or [])
             fps = list(cfg.get("fingerprints") or cfg.get("ignore_fingerprints") or [])
-            rules[str(pat)] = {"regions": regs, "fingerprints": fps}
+            b_dig = str(cfg.get("baseline_digest") or "").strip().lower()
+            rules[str(pat)] = {"regions": regs, "fingerprints": fps, "baseline_digest": b_dig}
     return rules
+
+
+def _rgb_slice_to_lab(rgb_slice: np.ndarray) -> np.ndarray:
+    """将 RGB uint8 图像切片转换为真实标度 CIE Lab（L*∈[0,100]、a*/b*∈[-128,127]）。"""
+    lab = cv2.cvtColor(rgb_slice, cv2.COLOR_RGB2LAB).astype(np.float32)
+    lab[..., 0] = lab[..., 0] * (100.0 / 255.0)
+    lab[..., 1] = lab[..., 1] - 128.0
+    lab[..., 2] = lab[..., 2] - 128.0
+    return lab
 
 
 def _compute_diff_fingerprints(
     diff_mask: np.ndarray,
     ignore_fp_set: set[str],
+    arr1_eval: np.ndarray | None = None,
+    arr2_eval: np.ndarray | None = None,
     *,
+    page_key: str = "",
+    baseline_digest: str = "",
     min_area: int = 16,
 ) -> tuple[list[dict[str, Any]], int]:
-    """对显著差异掩码做连通域提取，计算 Argos 级确定性空间+面积指纹并核算被静默像素数。"""
+    """对显著差异掩码做连通域提取，计算 v2 颜色+形状内容指纹并核算被静默像素数。"""
     h, w = diff_mask.shape
     if not np.any(diff_mask) or h <= 0 or w <= 0:
         return [], 0
-    num_labels, _, stats, centroids = cv2.connectedComponentsWithStats(
+    num_labels, labels, stats, centroids = cv2.connectedComponentsWithStats(
         diff_mask.astype(np.uint8),
         connectivity=8,
     )
+    # v2 fingerprint config: never silence legacy non-v2 geometric fingerprints
+    v2_ignore_set = {fp for fp in ignore_fp_set if fp.startswith(("v2:", "v2@"))}
+    has_color = (
+        arr1_eval is not None
+        and arr2_eval is not None
+        and arr1_eval.shape[:2] == (h, w)
+        and arr2_eval.shape[:2] == (h, w)
+    )
+    lab_q_step = 8.0
+
+    def _q_lab(val: float) -> int:
+        return int(round(val / lab_q_step))
+
     regions: list[dict[str, Any]] = []
     silenced_pixels = 0
     for lbl in range(1, num_labels):
@@ -379,15 +407,44 @@ def _compute_diff_fingerprints(
             continue
         cx, cy = float(centroids[lbl][0]), float(centroids[lbl][1])
         area_bucket = int(round(math.log2(max(1, area))))
-        sig = f"{round(cx / w, 2)}:{round(cy / h, 2)}:{round(bw / w, 2)}:{round(bh / h, 2)}:{area_bucket}"
-        fp = hashlib.sha256(sig.encode("utf-8")).hexdigest()[:12]
-        ignored_by_fp = fp in ignore_fp_set
+        fill_ratio = round(area / max(1, bw * bh), 1)
+        if has_color:
+            comp_mask = labels[by : by + bh, bx : bx + bw] == lbl
+            lab1_slice = _rgb_slice_to_lab(arr1_eval[by : by + bh, bx : bx + bw])  # type: ignore[index]
+            lab2_slice = _rgb_slice_to_lab(arr2_eval[by : by + bh, bx : bx + bw])  # type: ignore[index]
+            m1 = lab1_slice[comp_mask]
+            m2 = lab2_slice[comp_mask]
+            l1, a1, b1 = float(np.mean(m1[:, 0])), float(np.mean(m1[:, 1])), float(np.mean(m1[:, 2]))
+            l2, a2, b2 = float(np.mean(m2[:, 0])), float(np.mean(m2[:, 1])), float(np.mean(m2[:, 2]))
+        else:
+            l1 = a1 = b1 = 0.0
+            l2 = a2 = b2 = 0.0
+        dl, da, db = l2 - l1, a2 - a1, b2 - b1
+        color_sig = (
+            f"{_q_lab(l1)},{_q_lab(a1)},{_q_lab(b1)}->"
+            f"{_q_lab(l2)},{_q_lab(a2)},{_q_lab(b2)}:"
+            f"{_q_lab(dl)},{_q_lab(da)},{_q_lab(db)}"
+        )
+        sig = (
+            f"v2|{baseline_digest}|"
+            f"{round(cx / w, 2)}:{round(cy / h, 2)}:{round(bw / w, 2)}:{round(bh / h, 2)}:{area_bucket}:{fill_ratio}|"
+            f"{color_sig}"
+        )
+        core_hash = hashlib.sha256(sig.encode("utf-8")).hexdigest()[:14]
+        fp = f"v2:{core_hash}"
+        scoped_fp = f"v2@{page_key}:{core_hash}" if page_key else ""
+        ignored_by_fp = (fp in v2_ignore_set) or (bool(scoped_fp) and scoped_fp in v2_ignore_set)
         if ignored_by_fp:
             silenced_pixels += area
         regions.append({
             "fingerprint": fp,
+            "scoped_fingerprint": scoped_fp or fp,
             "bbox": [bx, by, bw, bh],
             "area": area,
+            "fill_ratio": fill_ratio,
+            "lab_before": [round(l1, 2), round(a1, 2), round(b1, 2)],
+            "lab_after": [round(l2, 2), round(a2, 2), round(b2, 2)],
+            "delta_lab": [round(dl, 2), round(da, 2), round(db, 2)],
             "ignored_by_fingerprint": ignored_by_fp,
         })
     return regions, silenced_pixels
@@ -409,11 +466,17 @@ def _render_heatmap_png(
     delta_e_threshold: float,
     ignore_antialiasing: bool,
     ignore_regions: list[dict[str, Any]] | None = None,
+    masked_pixels: int = 0,
+    effective_pixels: int | None = None,
+    effective_diff_pct: float | None = None,
+    no_effective_region: bool = False,
+    silenced_regions: list[dict[str, Any]] | None = None,
+    silenced_count: int = 0,
 ) -> Path:
-    """生成高辨识差异热力图 PNG（柔化灰底 + 品红硬差异 + 琥珀抗锯齿 + 蓝色防盲区忽略框 + 底部深色指标条）。"""
+    """生成高辨识差异热力图 PNG（柔化灰底 + 品红硬差异 + 青碧指纹静默 + 琥珀抗锯齿 + 蓝色防盲区忽略框 + 底部深色指标条）。"""
     h, w, _ = after_rgb.shape
 
-    # 1. 柔化去饱和浅灰底图：保留结构清晰可定位，同时让品红与琥珀高亮醒目
+    # 1. 柔化去饱和浅灰底图：保留结构清晰可定位，同时让品红、青碧与琥珀高亮醒目
     gray = (
         0.299 * after_rgb[..., 0].astype(np.float32)
         + 0.587 * after_rgb[..., 1].astype(np.float32)
@@ -429,16 +492,61 @@ def _render_heatmap_png(
             canvas[aa_mask] * (1.0 - aa_alpha) + _AA_AMBER_RGB * aa_alpha
         )
 
-    # 3. 硬差异像素以高对比品红洋红 #E81C6B 随 ΔE 强度渐变叠加高亮
-    if np.any(diff_mask):
-        de_vals = delta_e[diff_mask]
+    # 2.5 构建已由 v2 指纹静默的像素掩码（与未静默硬差异区分着色，杜绝「全红却显示 PASS」）
+    silenced_mask = np.zeros((h, w), dtype=bool)
+    if silenced_regions:
+        for sreg in silenced_regions:
+            bbox = sreg.get("bbox")
+            if isinstance(bbox, list) and len(bbox) == 4:
+                sx, sy, sw, sh = int(bbox[0]), int(bbox[1]), int(bbox[2]), int(bbox[3])
+                x0, y0 = max(0, sx), max(0, sy)
+                x1, y1 = min(w, sx + sw), min(h, sy + sh)
+                if x1 > x0 and y1 > y0:
+                    silenced_mask[y0:y1, x0:x1] |= diff_mask[y0:y1, x0:x1]
+
+    active_diff_mask = diff_mask & (~silenced_mask)
+
+    # 3. 活跃硬差异像素以高对比品红洋红 #E81C6B 随 ΔE 强度渐变叠加高亮
+    if np.any(active_diff_mask):
+        de_vals = delta_e[active_diff_mask]
         strength = np.clip((de_vals - float(delta_e_threshold)) / 24.0, 0.0, 1.0)
         alpha = (0.55 + 0.45 * strength)[:, None]
-        canvas[diff_mask] = (
-            canvas[diff_mask] * (1.0 - alpha) + _DIFF_MAGENTA_RGB * alpha
+        canvas[active_diff_mask] = (
+            canvas[active_diff_mask] * (1.0 - alpha) + _DIFF_MAGENTA_RGB * alpha
+        )
+
+    # 3.2 被 v2 指纹静默的差异像素以青碧色 #22A89A 叠加标注
+    if np.any(silenced_mask):
+        sil_alpha = 0.68
+        canvas[silenced_mask] = (
+            canvas[silenced_mask] * (1.0 - sil_alpha) + _SILENCED_TEAL_RGB * sil_alpha
         )
 
     body_img = Image.fromarray(np.clip(canvas, 0, 255).astype(np.uint8), mode="RGB")
+
+    # 3.3 对 v2 指纹静默连通域叠加青碧边框与 FP SILENCED 标签
+    if silenced_regions:
+        body_rgba = body_img.convert("RGBA")
+        ov_sil = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+        sil_draw = ImageDraw.Draw(ov_sil)
+        sil_font = _load_latin_font(max(9, min(11, w // 44)))
+        for sreg in silenced_regions:
+            bbox = sreg.get("bbox")
+            if not (isinstance(bbox, list) and len(bbox) == 4):
+                continue
+            sx, sy, sw, sh = int(bbox[0]), int(bbox[1]), int(bbox[2]), int(bbox[3])
+            sx2, sy2 = min(w - 1, sx + sw - 1), min(h - 1, sy + sh - 1)
+            if sw <= 0 or sh <= 0:
+                continue
+            sil_draw.rectangle([sx, sy, sx2, sy2], outline=(16, 128, 118, 240), width=2)
+            tag = "FP SILENCED"
+            tb = sil_draw.textbbox((0, 0), tag, font=sil_font)
+            tw_t, th_t = (tb[2] - tb[0]) + 8, (tb[3] - tb[1]) + 4
+            ty0 = max(0, sy - th_t - 1) if sy >= th_t + 2 else sy
+            tx2 = min(w - 1, sx + tw_t)
+            sil_draw.rectangle([sx, ty0, tx2, ty0 + th_t], fill=(16, 128, 118, 235))
+            sil_draw.text((sx + 4, ty0 + 1), tag, fill=(255, 255, 255, 255), font=sil_font)
+        body_img = Image.alpha_composite(body_rgba, ov_sil).convert("RGB")
 
     # 3.5 防盲区可视化：在忽略区域叠加半透明蓝色斜线填充框 + 蓝色描边 + 左上角 IGNORED 标签
     if ignore_regions:
@@ -492,17 +600,37 @@ def _render_heatmap_png(
     # 4. 拼接底部深色指标状态条（纯英文/数字，自适应字号防裁切防重叠）
     status_word = "PASS" if ok else "FAIL"
     pct_label = _format_diff_pct_label(diff_pixels, diff_pct)
+    sil_suffix = f" | FP SILENCED {silenced_count}" if silenced_count > 0 else ""
     line1 = (
         f"DIFF {status_word} | SSIM {ssim:.4f} | "
         f"DIFF {pct_label} ({diff_pixels:,} px) | "
-        f"dE P95 {delta_e_p95:.1f} | AA {aa_pixels:,} px"
+        f"dE P95 {delta_e_p95:.1f} | AA {aa_pixels:,} px{sil_suffix}"
     )
+    has_partial_mask = (
+        not no_effective_region
+        and masked_pixels > 0
+        and effective_pixels is not None
+        and effective_diff_pct is not None
+        and (masked_pixels + effective_pixels) > 0
+    )
+    if no_effective_region:
+        line1 = "DIFF FAIL | NO EFFECTIVE REGION (100% MASKED)"
+    elif has_partial_mask:
+        eff_share_pct = (effective_pixels / (masked_pixels + effective_pixels)) * 100.0  # type: ignore[operator]
+        eff_diff_label = _format_diff_pct_label(diff_pixels, effective_diff_pct)  # type: ignore[arg-type]
+        line1 = (
+            f"DIFF {status_word} | SSIM {ssim:.4f} | "
+            f"DIFF {pct_label} (effDiff {eff_diff_label}, eff={eff_share_pct:.1f}%) | "
+            f"eff dE P95 {delta_e_p95:.1f} | AA {aa_pixels:,} px{sil_suffix}"
+        )
     thresh_str = f"{delta_e_threshold:g}"
     legend_items = [
         ((184, 189, 198), "SAME"),
         ((245, 176, 48), "AA IGNORED"),
         ((232, 28, 107), f"DIFF >{thresh_str} dE"),
     ]
+    if silenced_count > 0:
+        legend_items.append(((34, 168, 154), "FP SILENCED"))
     if ignore_regions:
         legend_items.append(((32, 128, 240), "IGNORED REGION"))
 
@@ -520,7 +648,14 @@ def _render_heatmap_png(
 
     # 若极窄宽度下仍超出，采用紧凑指标文案保证零裁切
     if probe_draw.textlength(line1, font=font1) > avail_w:
-        line1 = f"{status_word} | SSIM {ssim:.4f} | {pct_label} | dE {delta_e_p95:.1f} | AA {aa_pixels}"
+        if no_effective_region:
+            line1 = "FAIL | 100% MASKED"
+        elif has_partial_mask:
+            eff_share_pct = (effective_pixels / (masked_pixels + effective_pixels)) * 100.0  # type: ignore[operator]
+            eff_diff_label = _format_diff_pct_label(diff_pixels, effective_diff_pct)  # type: ignore[arg-type]
+            line1 = f"{status_word} | {pct_label} | effDiff {eff_diff_label} eff={eff_share_pct:.1f}% | dE {delta_e_p95:.1f}"
+        else:
+            line1 = f"{status_word} | SSIM {ssim:.4f} | {pct_label} | dE {delta_e_p95:.1f} | AA {aa_pixels}"
         while font_size > 8 and probe_draw.textlength(line1, font=font1) > avail_w:
             font_size -= 1
             font1 = _load_latin_font(font_size)
@@ -595,6 +730,8 @@ def compare_images(
     after_path: Path | str,
     *,
     out_heatmap: Path | str | None = None,
+    page_key: str = "",
+    baseline_digest: str = "",
     delta_e_threshold: float = 2.3,
     max_diff_ratio: float = 0.01,
     ignore_antialiasing: bool = True,
@@ -616,6 +753,11 @@ def compare_images(
     if not (0.0 <= max_diff_ratio <= 1.0):
         raise ValueError(f"max_diff_ratio 必须在 [0.0, 1.0] 范围内，当前为 {max_diff_ratio}")
 
+    resolved_baseline_digest = (
+        baseline_digest.strip().lower()
+        if baseline_digest
+        else hashlib.sha256(b_path.read_bytes()).hexdigest()[:12]
+    )
     before_raw = _load_rgb_image(b_path)
     after_raw = _load_rgb_image(a_path)
     before_size = [int(before_raw.width), int(before_raw.height)]
@@ -628,17 +770,28 @@ def compare_images(
 
     parsed_ignore_regions = _parse_ignore_regions(ignore_regions, w, h)
     ignore_fp_set = _parse_ignore_fingerprints(ignore_fingerprints)
+    v2_ignore_fps = {fp for fp in ignore_fp_set if fp.startswith(("v2:", "v2@"))}
+    legacy_ignore_fps = sorted(fp for fp in ignore_fp_set if not fp.startswith(("v2:", "v2@")))
+    legacy_fingerprint_warnings = [
+        f"旧版指纹 '{lfp}' 缺少颜色与内容校验，已拒绝静默放行，请人工复核并升级为 v2: 指纹"
+        for lfp in legacy_ignore_fps
+    ]
 
     arr1_eval = arr1.copy()
     arr2_eval = arr2.copy()
+    ignore_mask = np.zeros((h, w), dtype=bool)
     if parsed_ignore_regions:
-        ignore_mask = np.zeros((h, w), dtype=bool)
+        # ignore_mask initialized before branch
         for reg in parsed_ignore_regions:
             rx, ry, rw, rh = int(reg["x"]), int(reg["y"]), int(reg["w"]), int(reg["h"])
             ignore_mask[ry : ry + rh, rx : rx + rw] = True
         arr2_eval[ignore_mask] = arr1_eval[ignore_mask]
 
     total_pixels = int(h * w)
+    masked_pixels = int(np.count_nonzero(ignore_mask))
+    masked_ratio = (masked_pixels / total_pixels) if total_pixels > 0 else 0.0
+    effective_pixels = max(0, total_pixels - masked_pixels)
+    no_effective_region = bool(effective_pixels == 0)
     delta_e = _compute_delta_e76(arr1_eval, arr2_eval)
     y1 = _compute_luminance(arr1_eval)
     y2 = _compute_luminance(arr2_eval)
@@ -656,16 +809,35 @@ def compare_images(
     diff_pixels = int(np.count_nonzero(diff_mask))
     diff_ratio = (diff_pixels / total_pixels) if total_pixels > 0 else 0.0
     diff_pct = diff_ratio * 100.0
+    if effective_pixels > 0:
+        effective_diff_ratio: float | None = diff_pixels / effective_pixels
+        effective_diff_pct: float | None = effective_diff_ratio * 100.0
+    else:
+        effective_diff_ratio = None
+        effective_diff_pct = None
 
     # Argos 级连通域变更指纹提取与精准静默判定
-    diff_regions, silenced_pixels = _compute_diff_fingerprints(diff_mask, ignore_fp_set, min_area=16)
+    diff_regions, silenced_pixels = _compute_diff_fingerprints(
+        diff_mask,
+        v2_ignore_fps,
+        arr1_eval,
+        arr2_eval,
+        page_key=page_key,
+        baseline_digest=resolved_baseline_digest,
+        min_area=16,
+    )
     active_fingerprints = [r["fingerprint"] for r in diff_regions if not r["ignored_by_fingerprint"]]
     silenced_fingerprints = [r["fingerprint"] for r in diff_regions if r["ignored_by_fingerprint"]]
     silenced_count = len(silenced_fingerprints)
 
     unmatched_diff_pixels = max(0, diff_pixels - silenced_pixels)
     unmatched_diff_ratio = (unmatched_diff_pixels / total_pixels) if total_pixels > 0 else 0.0
-    if diff_regions and len(active_fingerprints) == 0 and silenced_count > 0 and unmatched_diff_ratio <= float(max_diff_ratio):
+    status_reason = ""
+    if no_effective_region:
+        silenced_by_fingerprint = False
+        ok = False
+        status_reason = "无有效比较区域：忽略遮罩覆盖了 100% 图像像素"
+    elif diff_regions and len(active_fingerprints) == 0 and silenced_count > 0 and unmatched_diff_ratio <= float(max_diff_ratio):
         silenced_by_fingerprint = True
         ok = True
     else:
@@ -676,6 +848,16 @@ def compare_images(
     delta_e_mean = float(np.mean(delta_e)) if total_pixels > 0 else 0.0
     delta_e_p95 = float(np.percentile(delta_e, 95)) if total_pixels > 0 else 0.0
     delta_e_max = float(np.max(delta_e)) if total_pixels > 0 else 0.0
+    if effective_pixels > 0 and masked_pixels > 0:
+        eff_de_vals = delta_e[~ignore_mask]
+        effective_delta_e_p95: float | None = float(np.percentile(eff_de_vals, 95)) if eff_de_vals.size > 0 else 0.0
+    elif effective_pixels > 0:
+        effective_delta_e_p95 = delta_e_p95
+    else:
+        effective_delta_e_p95 = None
+
+    silenced_region_objs = [r for r in diff_regions if r.get("ignored_by_fingerprint")]
+    display_de_p95 = effective_delta_e_p95 if (masked_pixels > 0 and effective_delta_e_p95 is not None) else delta_e_p95
 
     heatmap_str: str | None = None
     if out_heatmap is not None:
@@ -689,11 +871,17 @@ def compare_images(
             ssim=ssim_val,
             diff_pixels=diff_pixels,
             diff_pct=diff_pct,
-            delta_e_p95=delta_e_p95,
+            delta_e_p95=display_de_p95,
             aa_pixels=aa_pixels,
             delta_e_threshold=float(delta_e_threshold),
             ignore_antialiasing=bool(ignore_antialiasing),
             ignore_regions=parsed_ignore_regions,
+            masked_pixels=masked_pixels,
+            effective_pixels=effective_pixels,
+            effective_diff_pct=effective_diff_pct,
+            no_effective_region=no_effective_region,
+            silenced_regions=silenced_region_objs,
+            silenced_count=silenced_count,
         )
         heatmap_str = str(hm_path.resolve())
 
@@ -703,6 +891,7 @@ def compare_images(
         "ssim": round(ssim_val, 4),
         "delta_e_mean": round(delta_e_mean, 4),
         "delta_e_p95": round(delta_e_p95, 4),
+        "effective_delta_e_p95": round(effective_delta_e_p95, 4) if effective_delta_e_p95 is not None else None,
         "delta_e_max": round(delta_e_max, 4),
         "diff_pixels": diff_pixels,
         "aa_pixels": aa_pixels,
@@ -721,6 +910,15 @@ def compare_images(
         "silenced_fingerprints": silenced_fingerprints,
         "silenced_count": silenced_count,
         "silenced_by_fingerprint": silenced_by_fingerprint,
+        "status_reason": status_reason,
+        "no_effective_region": no_effective_region,
+        "masked_pixels": masked_pixels,
+        "masked_ratio": round(masked_ratio, 6),
+        "effective_pixels": effective_pixels,
+        "effective_diff_ratio": round(effective_diff_ratio, 6) if effective_diff_ratio is not None else None,
+        "effective_diff_pct": round(effective_diff_pct, 4) if effective_diff_pct is not None else None,
+        "baseline_digest": resolved_baseline_digest,
+        "legacy_fingerprint_warnings": legacy_fingerprint_warnings,
         "heatmap_path": heatmap_str,
     }
 
@@ -1465,11 +1663,15 @@ def compare_directories(
             current_asset = f"assets/{c_dst.name}"
 
         if b_path is not None and c_path is not None:
+            base_digest = hashlib.sha256(b_path.read_bytes()).hexdigest()[:12]
             item_regions: list[Any] = list(ignore_regions or [])
             item_fps: set[str] = set(global_fp_set)
             rel_name = Path(rel).name
             for pat, cfg in file_ignore_rules.items():
                 if fnmatch.fnmatch(rel, pat) or fnmatch.fnmatch(rel_name, pat):
+                    rule_digest = str(cfg.get("baseline_digest") or "").strip().lower()
+                    if rule_digest and rule_digest != base_digest:
+                        continue
                     item_regions.extend(cfg.get("regions") or [])
                     item_fps.update(_parse_ignore_fingerprints(cfg.get("fingerprints") or []))
 
@@ -1484,6 +1686,8 @@ def compare_directories(
                 resize_mode=resize_mode,
                 ignore_regions=item_regions or None,
                 ignore_fingerprints=item_fps or None,
+                page_key=rel,
+                baseline_digest=base_digest,
             )
             status = "PASS" if cmp_res["ok"] else "FAIL"
             entry: dict[str, Any] = {
@@ -1511,6 +1715,15 @@ def compare_directories(
                 "active_fingerprints": cmp_res["active_fingerprints"],
                 "silenced_fingerprints": cmp_res["silenced_fingerprints"],
                 "silenced_count": cmp_res["silenced_count"],
+                "status_reason": cmp_res["status_reason"],
+                "no_effective_region": cmp_res["no_effective_region"],
+                "masked_pixels": cmp_res["masked_pixels"],
+                "masked_ratio": cmp_res["masked_ratio"],
+                "effective_pixels": cmp_res["effective_pixels"],
+                "effective_diff_ratio": cmp_res["effective_diff_ratio"],
+                "effective_diff_pct": cmp_res["effective_diff_pct"],
+                "baseline_digest": cmp_res["baseline_digest"],
+                "legacy_fingerprint_warnings": cmp_res["legacy_fingerprint_warnings"],
                 "silenced_by_fingerprint": cmp_res["silenced_by_fingerprint"],
             }
             items.append(entry)

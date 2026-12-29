@@ -1,8 +1,8 @@
-# yf-design v5.28.0
+# yf-design v5.29.0
 
 统一视觉设计与学术文档出版旗舰 Agent Skill —— 通过零重依赖公共底座 **`scripts/_common.py`** + 共享 OKLCH / **单种子动态主题（`--seed`）** / WCAG 2.1 / **APCA-W3 (`Lc`)** / **Brettel-Viénot 色觉缺陷（CVD）仿真** 双模式令牌内核 **`scripts/palette.py`** + 统一薄总入口 **`scripts/yf_design.py <子命令>`**（39 项子命令 + **存量 AI 味网页/多文件项目目录一键无损改版引擎 `ui-fix`/`fix-dir` + Style Dictionary 级多端令牌（含 Utopia `clamp()` 流体排印与间距令牌）、React/TSX + Vue 3 SFC + 零框架原生 Shadow DOM Web Components 无障碍组件库、内置实时色觉仿真切换器的离线交互式 Design System 文档站 `docs`、MJML 级跨客户端安全响应式邮件引擎 `email`、20 条 Axe-core 级 UI 无障碍门禁与 Project Wallace 级 CSS 设计系统健康度审计 `ui-audit --css-health`** + **FT/Economist/McKinsey/Editorial 18 类零 CDN 商业 SVG 图谱 `editorial-chart` + 可二次拖拽编辑 `.drawio` 与 2.5D 神经网络架构图 `arch-diagram` + 一页纸高管多图数据简报 `storyboard` + 原生 LaTeX `PGFPlots` 真编译纯矢量出图 `pgfplots` + 科研 25 类顶刊配图（含 PRISMA 2020 系统综述流程图、DerSimonian-Laird Meta 分析森林图与 UpSet 交集图）+ 国际顶刊 LaTeX 14 模板（含 Springer Nature/Elsevier/NeurIPS）、文内引用↔参考文献双向交叉核对 `cross-check` 与 Distill.pub 级离线交互式学术网页论文 `web-paper` + 原始 CSV/Excel 智能一键成图与存量 Word/Excel `<c:chart>` 丑图高清替换 `from-data`** + **PyMatting 前景去色溢与物理阴影实景合成、内容感知智能裁切 `smart_crop` 与 5 预设商业调色 `grade_studio_photo`（`cutout`） + 5 套零 Blender 3D 透视棚拍样机/1:1 毫米包装刀版图/纯标准库 EAN-13 & Code 128B 条形码（`mockup`） + 真 Photoshop `lsct` 图层组 PSD / 3mm 印刷出血裁切 / CMYK 总墨量 TAC 印前体检（`--check-tac`）+ 商品实拍直出（`product-flow`）与 6 渠道商业传播一键套件（`campaign`）** + **12 套结构化品牌徽标（含 8 套黄金比例徽标）/全端图标包 `icon-pack`/ISO EC-Q/H 中心嵌标矢量 QR 码/商务 VI 物料包 `collateral`/8 页原生可编辑 16:9 品牌与数据提案 `.pptx`（`deck`）/离线一站式企业品牌门户站（`portal`）** + **抗锯齿 CIE Lab ΔE76 + SSIM 感知像素比对与目录级黄金基线视觉回归测试套件 `visual-diff suite`** + 声明式 **`yf-project.json/yaml` 11 阶段全栈交付编排器与企业级交付前门禁 `bundle`/`preflight`（支持 `--baseline-dir`）** + **三视图交互审阅看板 v3 `review`（滑块/差异热力图/并排）** + 16 项全景环境自检 **`doctor`** + 一键全链路旗舰演练 **`showcase`**），将四大模块全面整合于同一套零 Tailwind OKLCH 审美内核之下。
 
-## v5.28.0 统一总入口 `yf_design.py`（39 项子命令）
+## v5.29.0 统一总入口 `yf_design.py`（39 项子命令）
 
 ```powershell
 # 查看分组子命令目录（毫秒级启动，透明透传各脚本 -h/--help 与参数）

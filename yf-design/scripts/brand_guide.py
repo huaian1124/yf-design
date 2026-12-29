@@ -8146,7 +8146,10 @@ _SVG_EVENT_ATTR_RE = re.compile(
     r"focus|blur|keydown|keyup|keypress|submit|change|input|animationstart|transitionend)\s*=",
     re.IGNORECASE,
 )
-_PLACEHOLDER_RE = re.compile(r"\b(?:TODO|FIXME)\b|lorem\s+ipsum|example\.org", re.IGNORECASE)
+_PLACEHOLDER_RE = re.compile(
+    r"(?<![A-Za-z0-9_])(?:TODO|FIXME|DEMO)(?![A-Za-z0-9_])|lorem\s+ipsum|example\.org",
+    re.IGNORECASE,
+)
 _FONT_FAMILY_RE = re.compile(r"font-family\s*(?::\s*([^;}\n<]+)|=\s*[\"']([^\"']+)[\"'])", re.IGNORECASE)
 
 
@@ -8217,14 +8220,30 @@ def _render_brand_compliance_html(report: dict[str, Any], *, palette_name: str) 
     p1_cnt = int(report.get("p1_count", 0))
     info_cnt = int(report.get("info_count", 0))
     scanned_total = int(report.get("scanned_files", 0))
+    succ_cnt = int(report.get("succeeded_files", scanned_total))
+    fail_cnt = int(report.get("failed_files", 0))
+    skip_cnt = int(report.get("skipped_files", 0))
+    incomplete = bool(report.get("incomplete", False))
+    deliverable = bool(report.get("deliverable", bool(report.get("passed", False)) and not incomplete))
+    verdict = str(
+        report.get("verdict")
+        or ("可交付" if deliverable else ("检查不完整" if incomplete else "未通过"))
+    )
+    esc_verdict = html.escape(verdict)
+    verdict_badge_cls = (
+        "badge-pass" if deliverable else ("badge-warn" if incomplete else "badge-fail")
+    )
     gen_at = datetime.now().strftime("%Y-%m-%d %H:%M")
 
-    # 环形评分 SVG 弧长（r=44, C≈276.46）
+    # 环形评分 SVG 弧长与语义色（r=44, C≈276.46）
     circ = 2.0 * math.pi * 44.0
-    dash_filled = max(0.0, min(circ, circ * (score / 100.0)))
+    dash_filled = 0.0 if grade == "N/A" else max(0.0, min(circ, circ * (score / 100.0)))
+    ring_stroke_var = (
+        "var(--accent)" if deliverable else ("var(--warn-fg)" if incomplete else "var(--fail-fg)")
+    )
     grade_badge_cls = (
-        "badge-pass" if grade == "A"
-        else ("badge-info" if grade == "B" else ("badge-warn" if grade == "C" else "badge-fail"))
+        "badge-pass" if (deliverable and grade == "A")
+        else ("badge-warn" if incomplete else ("badge-fail" if not deliverable else ("badge-info" if grade == "B" else "badge-warn")))
     )
 
     dim_cards: list[str] = []
@@ -8232,13 +8251,20 @@ def _render_brand_compliance_html(report: dict[str, Any], *, palette_name: str) 
         d_label = html.escape(str(dim["label"]))
         d_score = int(dim["score"])
         d_status = str(dim["status"])
-        d_cls = "badge-pass" if d_status == "PASS" else ("badge-warn" if d_status == "WARN" else "badge-fail")
+        d_cls = (
+            "badge-pass" if d_status == "PASS"
+            else ("badge-warn" if d_status in ("WARN", "INCOMPLETE") else "badge-fail")
+        )
+        bar_bg_var = (
+            "var(--accent)" if d_status == "PASS"
+            else ("var(--warn-fg)" if d_status in ("WARN", "INCOMPLETE") else "var(--fail-fg)")
+        )
         d_meta = f"P0: {dim['p0_count']} · P1: {dim['p1_count']} · INFO: {dim['info_count']}"
         dim_cards.append(
             '<article class="dim-card">'
             f'  <div class="dim-top"><h3>{d_label}</h3><span class="badge {d_cls}">{d_score}/100 · {html.escape(d_status)}</span></div>'
             f'  <div class="bar-track" role="progressbar" aria-valuenow="{d_score}" aria-valuemin="0" aria-valuemax="100" aria-label="{d_label}合规分">'
-            f'    <div class="bar-fill" style="width:{d_score}%;"></div>'
+            f'    <div class="bar-fill" style="width:{d_score}%;background-color:{bar_bg_var};"></div>'
             '  </div>'
             f'  <p class="dim-meta">{html.escape(d_meta)}</p>'
             '</article>'
@@ -8396,6 +8422,24 @@ h1 {{
   gap: 20px;
   margin-top: 24px;
 }}
+.verdict-banner {{
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 16px;
+  margin-top: 20px;
+  padding: 14px 18px;
+  background-color: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+}}
+.verdict-meta {{
+  margin: 0;
+  font-size: 0.9375rem;
+  color: var(--fg);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}}
 .score-card {{
   background-color: var(--surface);
   border: 1px solid var(--border);
@@ -8427,7 +8471,7 @@ h1 {{
 }}
 .ring-fg {{
   fill: none;
-  stroke: var(--accent);
+  stroke: {ring_stroke_var};
   stroke-width: 10;
   stroke-linecap: round;
 }}
@@ -8439,7 +8483,7 @@ h1 {{
 }}
 .kpi-grid {{
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 14px;
   align-content: stretch;
 }}
@@ -8592,6 +8636,12 @@ h2 {{
     min-width: 168px;
     white-space: nowrap;
   }}
+  .findings-table th:nth-child(6),
+  .findings-table td:nth-child(6) {{
+    min-width: 196px;
+    word-break: keep-all;
+    overflow-wrap: break-word;
+  }}
   .findings-table td:nth-child(3) code,
   .findings-table td:nth-child(4) code {{
     white-space: nowrap;
@@ -8637,6 +8687,9 @@ code {{
 @media (max-width: 760px) {{
   .hero-grid {{
     grid-template-columns: minmax(0, 1fr);
+  }}
+  .kpi-grid {{
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }}
 }}
 @media (max-width: 640px) {{
@@ -8698,6 +8751,11 @@ code {{
     <button type="button" class="ctrl-btn" id="themeToggle" aria-label="切换浅色或深色主题">切换深/浅模式</button>
   </header>
 
+  <section class="verdict-banner" aria-label="巡检结论与文件统计">
+    <span class="badge {verdict_badge_cls}">结论：{esc_verdict}</span>
+    <p class="verdict-meta">评分：{score}/100（评级 {grade}） · 成功 {succ_cnt} · 失败 {fail_cnt} · 跳过 {skip_cnt}</p>
+  </section>
+
   <section class="hero-grid" aria-label="合规总评与关键指标">
     <div class="score-card">
       <div class="ring-wrap">
@@ -8710,7 +8768,9 @@ code {{
       <span class="badge {grade_badge_cls}">综合评级 {grade}</span>
     </div>
     <div class="kpi-grid">
-      <div class="kpi-card"><p class="kpi-label">已扫描交付物</p><p class="kpi-num">{scanned_total}</p></div>
+      <div class="kpi-card"><p class="kpi-label">成功检查</p><p class="kpi-num">{succ_cnt}</p></div>
+      <div class="kpi-card"><p class="kpi-label">失败不可读</p><p class="kpi-num">{fail_cnt}</p></div>
+      <div class="kpi-card"><p class="kpi-label">已跳过文件</p><p class="kpi-num">{skip_cnt}</p></div>
       <div class="kpi-card"><p class="kpi-label">P0 阻断级违规</p><p class="kpi-num">{p0_cnt}</p></div>
       <div class="kpi-card"><p class="kpi-label">P1 偏离级违规</p><p class="kpi-num">{p1_cnt}</p></div>
       <div class="kpi-card"><p class="kpi-label">INFO 提示项</p><p class="kpi-num">{info_cnt}</p></div>
@@ -8775,6 +8835,9 @@ def audit_brand_compliance(
     findings: list[dict[str, Any]] = []
     media_counts: dict[str, int] = {"web_vector": 0, "raster": 0, "pdf": 0, "docx": 0}
     scanned_files: list[str] = []
+    succeeded_file_paths: list[str] = []
+    failed_file_paths: list[str] = []
+    skipped_file_paths: list[str] = []
 
     def _add_finding(
         *,
@@ -8788,6 +8851,9 @@ def audit_brand_compliance(
         deduction: int,
         detail: dict[str, Any] | None = None,
     ) -> None:
+        if rule in ("unreadable-web-vector", "corrupted-raster", "unreadable-pdf", "unreadable-docx"):
+            if rel_file not in failed_file_paths:
+                failed_file_paths.append(rel_file)
         findings.append({
             "severity": severity,
             "dimension": dimension,
@@ -8807,6 +8873,7 @@ def audit_brand_compliance(
             continue
         rel_parts = p.relative_to(root).parts
         if any(part in _COMPLIANCE_SKIP_DIRS for part in rel_parts[:-1]):
+            skipped_file_paths.append(p.relative_to(root).as_posix())
             continue
         all_files.append(p)
 
@@ -8819,7 +8886,20 @@ def audit_brand_compliance(
             media_counts["web_vector"] += 1
             scanned_files.append(rel)
             try:
-                text = fp.read_text(encoding="utf-8", errors="ignore")
+                try:
+                    text = fp.read_text(encoding="utf-8", errors="ignore")
+                except OSError as exc:
+                    _add_finding(
+                        severity="P1",
+                        dimension="media_integrity",
+                        media="web_vector",
+                        rel_file=rel,
+                        rule="unreadable-web-vector",
+                        message=f"文件无法读取：{exc}",
+                        suggestion="检查文件权限或重新导出有效的 HTML/CSS/SVG 文件",
+                        deduction=5,
+                    )
+                    continue
             except OSError:
                 continue
 
@@ -9064,9 +9144,24 @@ def audit_brand_compliance(
                             if cell.text:
                                 chunks.append(cell.text)
                 for sec in d.sections:
-                    for hf in (sec.header, sec.footer):
+                    for hf in (
+                        sec.header,
+                        sec.footer,
+                        sec.first_page_header,
+                        sec.first_page_footer,
+                        sec.even_page_header,
+                        sec.even_page_footer,
+                    ):
                         if hf is not None:
-                            chunks.extend(p.text for p in hf.paragraphs if p.text)
+                            for _t in [p.text for p in getattr(hf, "paragraphs", ()) if p.text] + [
+                                cell.text
+                                for tbl in getattr(hf, "tables", ())
+                                for row in tbl.rows
+                                for cell in row.cells
+                                if cell.text
+                            ]:
+                                if _t.strip() and _t.strip() not in chunks:
+                                    chunks.append(_t.strip())
                 joined = "\n".join(chunks)
                 ph_m = _PLACEHOLDER_RE.search(joined)
                 if ph_m:
@@ -9094,12 +9189,42 @@ def audit_brand_compliance(
                 )
 
     # 汇总扣分、评级与四维分项得分
+    # 汇总完成态 / 合格态 / 分数（彻底区分三者）
+    scanned_set = set(scanned_files)
+    failed_set = set(failed_file_paths)
+    succeeded_file_paths = [p for p in scanned_files if p not in failed_set]
+    skipped_file_paths = sorted(
+        set(skipped_file_paths)
+        | {p.relative_to(root).as_posix() for p in all_files if p.relative_to(root).as_posix() not in scanned_set}
+    )
+    succeeded_files = len(succeeded_file_paths)
+    failed_files = len(failed_file_paths)
+    skipped_files = len(skipped_file_paths)
+    if len(scanned_files) == 0 or succeeded_files == 0:
+        _add_finding(
+            severity="P0",
+            dimension="media_integrity",
+            media="web_vector",
+            rel_file=".",
+            rule="no-checkable-files",
+            message="未找到可成功检查的品牌交付文件",
+            suggestion="确认目标目录包含可读的 HTML/CSS/SVG/PNG/JPG/PDF/DOCX 交付物",
+            deduction=100,
+        )
+    incomplete = (succeeded_files == 0) or (failed_files > 0)
     total_deduction = sum(int(f["deduction"]) for f in findings)
-    score = max(0, min(100, 100 - total_deduction))
-    grade = "A" if score >= 90 else ("B" if score >= 75 else ("C" if score >= 60 else "D"))
+    if succeeded_files == 0:
+        score = 0
+        grade = "N/A"
+    else:
+        score = max(0, min(100, 100 - total_deduction))
+    grade = grade if succeeded_files == 0 else ("A" if score >= 90 else ("B" if score >= 75 else ("C" if score >= 60 else "D")))
     p0_count = sum(1 for f in findings if f["severity"] == "P0")
     p1_count = sum(1 for f in findings if f["severity"] == "P1")
     info_count = sum(1 for f in findings if f["severity"] == "INFO")
+    passed = bool(succeeded_files > 0 and score >= 75 and p0_count == 0)
+    deliverable = bool(passed and not incomplete)
+    verdict = "可交付" if deliverable else ("检查不完整" if incomplete else "未通过")
 
     dim_defs = (
         ("color", "色彩合规"),
@@ -9115,7 +9240,10 @@ def audit_brand_compliance(
         d_p0 = sum(1 for f in d_items if f["severity"] == "P0")
         d_p1 = sum(1 for f in d_items if f["severity"] == "P1")
         d_info = sum(1 for f in d_items if f["severity"] == "INFO")
-        d_status = "PASS" if (d_p0 == 0 and d_score >= 85) else ("WARN" if d_score >= 60 else "FAIL")
+        if d_key == "media_integrity" and incomplete:
+            d_status = "INCOMPLETE"
+        else:
+            d_status = "PASS" if (d_p0 == 0 and d_score >= 85) else ("WARN" if d_score >= 60 else "FAIL")
         dimensions.append({
             "key": d_key,
             "label": d_label,
@@ -9128,7 +9256,16 @@ def audit_brand_compliance(
 
     result: dict[str, Any] = {
         "ok": True,
-        "passed": bool(score >= 75 and p0_count == 0),
+        "passed": passed,
+        "incomplete": incomplete,
+        "deliverable": deliverable,
+        "verdict": verdict,
+        "succeeded_files": succeeded_files,
+        "succeeded_file_paths": succeeded_file_paths,
+        "failed_files": failed_files,
+        "failed_file_paths": failed_file_paths,
+        "skipped_files": skipped_files,
+        "skipped_file_paths": skipped_file_paths,
         "brand_name": brand_name,
         "palette": pal_key,
         "target_dir": str(root),
@@ -9856,6 +9993,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_comp.add_argument("--max-delta-e", type=float, default=18.0, help="非品牌野色 ΔE76 容忍上限（默认 18.0）")
     p_comp.add_argument("--min-image-px", type=int, default=300, help="非图标位图最小边像素要求（默认 300）")
     p_comp.add_argument("--out-dir", type=Path, default=None, help="可选：报告输出目录（生成 JSON 与双模式 HTML）")
+    p_comp.add_argument("--strict", action="store_true", help="严格模式：当不可交付（无成功文件/有失败/未通过/有 P0）时返回退出码 1")
     p_comp.add_argument("--json", dest="as_json", action="store_true", help="以 JSON 格式输出结果")
 
     p_st = sub.add_parser("stress-test", help="品牌徽标 6 维极限可读性压力测试卡（2400×1350）与 Figma/Penpot 令牌交换包")
@@ -10050,13 +10188,29 @@ def main(argv: list[str] | None = None) -> int:
         elif args.cmd == "touchpoints":
             print(f"已生成品牌六大商业触点展示墙：{res['wall_png']}（交互页：{res['html']}）")
         elif args.cmd == "compliance":
-            print(f"品牌合规巡检完成：{res['score']}/100（等级 {res['grade']} | P0={res['p0_count']} | P1={res['p1_count']}）")
+            verdict = res.get("verdict") or (
+                "可交付" if res.get("deliverable") else ("检查不完整" if res.get("incomplete") else "未通过")
+            )
+            print(
+                f"结论：{verdict} | 评分：{res['score']}/100（等级 {res['grade']}） | "
+                f"成功={res['succeeded_files']} 失败={res['failed_files']} 跳过={res['skipped_files']} | "
+                f"P0={res['p0_count']} P1={res['p1_count']}"
+            )
         elif args.cmd == "stress-test":
             print(f"已生成徽标 6 维压力测试卡：{res['stress_test_png']}（综合评分 {res['overall_score']}/100）")
         elif args.cmd == "package":
             print(f"已打包企业级品牌发行包：{res['zip']}（{res['file_count']} 个文件 / {res['zip_bytes']} 字节）")
         else:
             print(f"已生成品牌 VI 规范书：{res['html']}" + (f" | PDF ({res['pdf_pages']} 页)：{res['pdf']}" if res.get("pdf") else ""))
+    if args.cmd == "compliance" and args.strict:
+        is_strict_ok = (
+            bool(res.get("deliverable"))
+            and int(res.get("succeeded_files", 0)) > 0
+            and int(res.get("failed_files", 0)) == 0
+            and bool(res.get("passed"))
+            and int(res.get("p0_count", 0)) == 0
+        )
+        return 0 if is_strict_ok else 1
     return 0 if res.get("ok") else 1
 
 

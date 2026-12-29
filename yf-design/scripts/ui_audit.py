@@ -4,9 +4,11 @@ from __future__ import annotations
 import argparse
 from collections import Counter
 import colorsys
+import hashlib
 import html as _html
 import json
 import math
+import os
 import re
 import sys
 from pathlib import Path
@@ -1294,12 +1296,65 @@ def audit_rendered_html(
     return {
         "ok": len(errors) == 0,
         "target": str(html_path),
+        "out_dir": str(capture_dir),
+        "screenshots": [str(p) for p in screenshots],
         "error_count": len(errors),
         "warning_count": len(findings) - len(errors),
         "findings": findings,
         "metrics": metrics,
         "visual_audit": visual,
     }
+
+
+def _resolve_render_out_dir(
+    html_path: Path,
+    out_dir: Path | None,
+    targets: list[Path],
+    multi_page: bool,
+) -> Path:
+    """为 Playwright 渲染截图派生互不覆盖的输出目录。
+
+    - 未指定 out_dir：使用页面自身所在目录下的 `<stem>_ui_audit`。
+    - 单文件且非多页/目录扫描：直接写入 out_dir（100% 兼容旧调用）。
+    - 多页或目录扫描且指定 out_dir：根据目标公共基目录计算相对路径派生安全子目录，
+      确保不同目录下的同名 index.html 绝不互相覆盖。
+    """
+    resolved_html = html_path.resolve()
+    if out_dir is None:
+        return resolved_html.parent / f"{resolved_html.stem}_ui_audit"
+
+    has_dir_target = any(p.is_dir() for p in targets)
+    if not multi_page and not has_dir_target:
+        return out_dir
+
+    base_candidates: list[str] = []
+    for p in targets:
+        rp = p.resolve()
+        base_candidates.append(str(rp if rp.is_dir() else rp.parent))
+    if not base_candidates:
+        base_candidates.append(str(resolved_html.parent))
+
+    try:
+        common_root = Path(os.path.commonpath(base_candidates))
+        rel = resolved_html.relative_to(common_root)
+    except ValueError:
+        digest = hashlib.sha256(str(resolved_html).encode("utf-8")).hexdigest()[:8]
+        safe_stem = re.sub(r"[^A-Za-z0-9._-]+", "_", resolved_html.stem).strip("._") or "page"
+        return out_dir / f"{safe_stem}_{digest}"
+
+    rel_no_suffix = rel.with_suffix("")
+    safe_parts = [
+        re.sub(r"[^A-Za-z0-9._-]+", "_", part).strip("._") or "page"
+        for part in rel_no_suffix.parts
+    ]
+    if not safe_parts:
+        safe_parts = ["page"]
+
+    derived = out_dir.joinpath(*safe_parts)
+    if any(orig != safe for orig, safe in zip(rel_no_suffix.parts, safe_parts)):
+        digest = hashlib.sha256(str(resolved_html).encode("utf-8")).hexdigest()[:8]
+        derived = derived.with_name(f"{derived.name}_{digest}")
+    return derived
 
 
 def collect_targets(paths: list[Path]) -> list[Path]:
@@ -3044,21 +3099,59 @@ def main(argv: list[str] | None = None) -> int:
 
     report = audit_paths(args.targets)
     if args.render or args.focus_audit:
+        html_targets: list[Path] = []
+        seen_html: set[Path] = set()
+        for candidate in collect_targets(args.targets):
+            if candidate.is_file() and candidate.suffix.lower() in (".html", ".htm"):
+                resolved = candidate.resolve()
+                if resolved not in seen_html:
+                    seen_html.add(resolved)
+                    html_targets.append(candidate)
+
         rendered: list[dict[str, Any]] = []
-        for t in args.targets:
-            if t.is_file() and t.suffix.lower() in (".html", ".htm"):
-                r = audit_rendered_html(
-                    t,
-                    out_dir=args.out_dir,
-                    check_dark=not args.no_dark,
-                    check_focus=args.focus_audit,
-                )
-                rendered.append(r)
-                report["error_count"] += r["error_count"]
-                report["warning_count"] += r["warning_count"]
-                report["findings"].extend(r["findings"])
+        used_out_dirs: set[Path] = set()
+        multi_page = len(html_targets) > 1
+        isolate_out_dir = args.out_dir is not None and (multi_page or any(p.is_dir() for p in args.targets))
+        for html_target in html_targets:
+            target_out_dir = _resolve_render_out_dir(
+                html_target,
+                args.out_dir,
+                args.targets,
+                multi_page=multi_page,
+            )
+            if isolate_out_dir:
+                norm_out = target_out_dir.resolve()
+                if norm_out in used_out_dirs:
+                    digest = hashlib.sha256(str(html_target.resolve()).encode("utf-8")).hexdigest()[:8]
+                    target_out_dir = target_out_dir.with_name(f"{target_out_dir.name}_{digest}")
+                    norm_out = target_out_dir.resolve()
+                used_out_dirs.add(norm_out)
+
+            r = audit_rendered_html(
+                html_target,
+                out_dir=target_out_dir,
+                check_dark=not args.no_dark,
+                check_focus=args.focus_audit,
+            )
+            rendered.append(r)
+            report["error_count"] += r["error_count"]
+            report["warning_count"] += r["warning_count"]
+            report["findings"].extend(r["findings"])
+
         report["rendered"] = rendered
-        report["ok"] = report["error_count"] == 0
+        report["rendered_count"] = len(rendered)
+        if report["rendered_count"] == 0:
+            report["findings"].append({
+                "rule": "00",
+                "code": "no-html-rendered",
+                "severity": "warn",
+                "location": ", ".join(str(p) for p in args.targets),
+                "evidence": "已请求真浏览器渲染审计（--render / --focus-audit），但在目标中未找到可渲染的 .html/.htm 文件。",
+                "fix": "传入包含 .html/.htm 页面的文件或目录，或移除 --render / --focus-audit 参数。",
+                "retest": "确认报告中 rendered_count >= 1 且包含对应页面渲染指标。",
+            })
+            report["warning_count"] += 1
+        report["ok"] = report["error_count"] == 0 and (not args.strict or report["warning_count"] == 0)
 
     if args.json:
         print(json.dumps(report, ensure_ascii=False, indent=2))
