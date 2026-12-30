@@ -1840,6 +1840,7 @@ def main(argv: list[str] | None = None) -> int:
     p_ap.add_argument("--min-dpi", type=float, default=150.0, help="位图有效分辨率阈值（默认 150.0）")
     p_ap.add_argument("--margin-mm", type=float, default=8.0, help="页边距安全区阈值（默认 8.0 mm）")
     p_ap.add_argument("--report-html", type=Path, default=None, help="可选：输出离线双模式 HTML 体检报告路径")
+    p_ap.add_argument("--sarif", type=Path, default=None, help="可选：导出 OASIS SARIF 2.1.0 诊断报告路径")
     p_ap.add_argument("--strict", action="store_true", help="严格模式：存在阻断错误时返回退出码 1")
     p_ap.add_argument("--json", action="store_true", help="输出结构化 JSON 结果")
 
@@ -1911,6 +1912,7 @@ def main(argv: list[str] | None = None) -> int:
             min_dpi=args.min_dpi,
             margin_mm=args.margin_mm,
             report_html=args.report_html,
+            sarif_out=args.sarif,
             strict=args.strict,
         )
         if args.json:
@@ -1924,6 +1926,8 @@ def main(argv: list[str] | None = None) -> int:
             )
             if res.get("report_html"):
                 print(f"HTML 报告：{res['report_html']}")
+            if res.get("sarif_out"):
+                print(f"SARIF 报告：{res['sarif_out']}")
         if args.strict:
             return 0 if res["ok"] else 1
         return 0 if (not res["incomplete"]) else 1

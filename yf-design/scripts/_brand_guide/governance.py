@@ -19,6 +19,7 @@ if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
 from _common import configure_utf8_stdio, count_pdf_pages, import_pymupdf, open_browser
+from _diagnostics import normalize_finding, write_sarif_log
 import brand_kit
 from palette import (
     ALL_PALETTES,
@@ -773,6 +774,7 @@ def audit_brand_compliance(
     max_delta_e: float = 18.0,
     min_image_px: int = 300,
     out_dir: str | Path | None = None,
+    sarif_out: Path | str | None = None,
 ) -> dict[str, Any]:
     """企业多媒介品牌合规巡检：递归扫描 HTML/CSS/SVG/PNG/JPG/PDF/DOCX 并输出加权评分与离线双模式报告。"""
     from PIL import Image
@@ -1237,8 +1239,33 @@ def audit_brand_compliance(
         "findings": findings,
         "report_json": None,
         "report_html": None,
+        "sarif_out": None,
     }
 
+    if sarif_out is not None:
+        norm_findings = [
+            normalize_finding(
+                {
+                    "code": item.get("rule") or "BRAND_COMPLIANCE",
+                    "severity": item.get("severity"),
+                    "source": "yf-design.brand_compliance",
+                    "file": item.get("file") or str(root),
+                    "title": item.get("message") or "",
+                    "detail": item.get("message") or "",
+                    "fix": item.get("suggestion") or "",
+                    "message": item.get("message") or "",
+                },
+                source="yf-design.brand_compliance",
+                default_file=str(root),
+            )
+            for item in findings
+        ]
+        saved_sarif = write_sarif_log(
+            sarif_out,
+            norm_findings,
+            tool_name="yf-design-brand-compliance",
+        )
+        result["sarif_out"] = str(saved_sarif)
     if out_dir is not None:
         out_root = Path(out_dir).resolve()
         out_root.mkdir(parents=True, exist_ok=True)

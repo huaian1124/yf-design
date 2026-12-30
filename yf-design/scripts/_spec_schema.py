@@ -1,7 +1,7 @@
 """yf-design 声明式 JSON Spec 契约注册表、黄金样例与非破坏性别名归一校验（纯标准库）。
 
 为 Agent 与 CLI 提供零猜错调用契约：
-- 支持目标：latex / pdf / docx（共享论文契约）、editorial-chart、figure、bundle；
+- 支持目标：latex / pdf / docx（共享论文契约）、editorial-chart、figure、bundle、conference-poster、graphical-abstract、storyboard、poster；
 - 提供精炼机器可读 Schema（get_spec_schema）与可直接运行的最小黄金样例（get_spec_example）；
 - 提供深拷贝、非破坏性的别名归一与必填/拼写校验（normalize_and_validate_spec）。
 """
@@ -18,6 +18,10 @@ SUPPORTED_TARGETS: tuple[str, ...] = (
     "editorial-chart",
     "figure",
     "bundle",
+    "conference-poster",
+    "graphical-abstract",
+    "storyboard",
+    "poster",
 )
 
 _PAPER_TARGETS: tuple[str, ...] = ("latex", "pdf", "docx")
@@ -190,6 +194,203 @@ _SCHEMAS: dict[str, dict[str, Any]] = {
             "若顶层同时存在 name 与 project.name，始终保留 project.name。",
         ],
     },
+    "conference-poster": {
+        "summary": "学术会议展板 Spec（由 academic_poster.py 渲染，支持 NeurIPS/CVPR/ICLR/A0/A1 预设）。",
+        "required_fields": {
+            "title": "string（非空）：展板主标题。",
+            "sections": "list[object]（非空）：展板分栏内容块数组，每项含 title 与正文/指标/图表等字段。",
+        },
+        "optional_fields": {
+            "preset": "string：展板尺寸预设（a0-landscape / a0-portrait / a1-landscape / neurips / cvpr / iclr）。",
+            "width_mm": "number：自定义宽度（毫米）。",
+            "height_mm": "number：自定义高度（毫米）。",
+            "columns": "int：正文分栏数。",
+            "palette": "string：OKLCH 色板名称。",
+            "header_style": "string：页头样式（banner / editorial）。",
+            "venue": "string：会议/期刊名称。",
+            "subtitle": "string：副标题。",
+            "authors": "list[string] | string：作者列表。",
+            "affiliation": "string：单位信息。",
+            "badge": "string：角标标签（如 Oral / Spotlight）。",
+            "institution_badge": "string：机构角标。",
+            "logo_svg": "string：机构徽标 SVG 路径或内联 SVG。",
+            "references": "list[string | object]：参考文献。",
+            "footnotes": "list[string]：脚注列表。",
+            "contact": "string：联系邮箱或主页。",
+            "funding": "string：基金致谢信息。",
+            "qr_codes": "list[object]：二维码数组。",
+        },
+        "aliases": {
+            "cols": "columns",
+            "conference": "venue",
+            "affiliations": "affiliation",
+            "author": "authors",
+            "sections[].heading": "sections[].title",
+            "sections[].column": "sections[].col",
+        },
+        "nested_schemas": {
+            "sections[]": {
+                "num": "string（可选）：章节编号。",
+                "title": "string：章节标题。",
+                "col": "int（可选）：所属列索引。",
+                "metrics": "list[object]（可选）：关键指标卡片。",
+                "paragraphs": "list[string]（可选）：正文段落。",
+                "bullets": "list[string]（可选）：要点列表。",
+                "equations": "list[object]（可选）：公式块。",
+                "code_blocks": "list[object]（可选）：代码块。",
+                "tables": "list[object]（可选）：表格块。",
+                "figures": "list[object]（可选）：插图块。",
+                "content_blocks": "list[object]（可选）：通用混排块。",
+                "takeaway": "string（可选）：本节核心结论。",
+            },
+        },
+        "notes": [
+            "预设尺寸由 academic_poster.CONFERENCE_PRESETS 提供；可通过 width_mm/height_mm 覆盖。",
+            "sections[].heading 会自动归一为 title，sections[].column 自动归一为 col。",
+        ],
+    },
+    "graphical-abstract": {
+        "summary": "期刊图文摘要 Spec（由 academic_poster.py 渲染，支持 Elsevier/Cell/Nature/ACS 预设）。",
+        "required_fields": {
+            "title": "string（非空）：图文摘要标题。",
+            "stages": "list[object]（非空）：流程阶段数组，每项含 title 与图表/要点/指标等字段。",
+        },
+        "optional_fields": {
+            "preset": "string：期刊规范预设（elsevier / cell / nature / acs）。",
+            "width_px": "int：画布宽度（像素）。",
+            "height_px": "int：画布高度（像素）。",
+            "dpi": "int：导出分辨率（如 300）。",
+            "layout": "string：排布方向（horizontal / square）。",
+            "palette": "string：OKLCH 色板名称。",
+            "show_header": "bool：是否显示顶部标题区。",
+            "subtitle": "string：副标题。",
+            "flow_label": "string：流程连接说明。",
+            "takeaway": "string：底部核心结论。",
+        },
+        "aliases": {
+            "steps": "stages",
+            "panels": "stages",
+            "stages[].heading": "stages[].title",
+            "stages[].label": "stages[].tag",
+        },
+        "nested_schemas": {
+            "stages[]": {
+                "tag": "string（可选）：阶段角标（如 Step 1）。",
+                "title": "string：阶段标题。",
+                "highlight": "bool（可选）：是否高亮该阶段。",
+                "paragraphs": "list[string]（可选）：说明段落。",
+                "bullets": "list[string]（可选）：要点列表。",
+                "equation": "string | object（可选）：核心公式。",
+                "chart_spec": "object（可选）：内嵌图表 Spec。",
+                "figure": "string（可选）：内嵌图片路径。",
+                "figure_caption": "string（可选）：图片图注。",
+                "metrics": "list[object]（可选）：关键数值。",
+                "arrow_label": "string（可选）：指向下一阶段的箭头说明。",
+            },
+        },
+        "notes": [
+            "预设规格由 academic_poster.GA_PRESETS 提供（elsevier 默认 1328×531 @300 DPI）。",
+            "steps / panels 别名仅在 stages 缺失时生效。",
+        ],
+    },
+    "storyboard": {
+        "summary": "多面板商业数据故事板 Spec（由 viz_storyboard.py 渲染）。",
+        "required_fields": {
+            "panels": "list[object]（非空）：图表面板数组，每项包含 chart_spec 或 data_path。",
+        },
+        "optional_fields": {
+            "layout": "string：画布版式预设（a4-portrait / widescreen-16x9）。",
+            "style": "string：出版视觉风格（ft / economist / mckinsey / editorial）。",
+            "palette": "string：色板名称。",
+            "theme_mode": "string：主题模式（light / dark）。",
+            "grid_cols": "int：网格列数（1–3）。",
+            "kicker": "string：眉标。",
+            "title": "string：主标题（建议结论先行）。",
+            "subtitle": "string：副标题。",
+            "date": "string：日期文本。",
+            "issue": "string：期号/版本。",
+            "kpis": "list[object]：顶部 KPI 卡片（最多 4 项，含 label/title、value、delta、positive）。",
+            "takeaways": "list[object]：底部核心洞察（最多 3 项，含 title/body）。",
+            "source": "string：数据来源标注。",
+            "note": "string：补充口径说明。",
+        },
+        "aliases": {
+            "cols": "grid_cols",
+            "subpanels": "panels",
+            "panels[].type": "panels[].chart_type",
+            "panels[].x": "panels[].x_col",
+            "panels[].y": "panels[].y_cols",
+            "panels[].data": "panels[].data_path",
+        },
+        "nested_schemas": {
+            "panels[]": {
+                "chart_spec": "object（与 data_path 二选一）：内嵌 editorial-chart Spec。",
+                "data_path": "string（与 chart_spec 二选一）：外部 CSV/Excel 数据路径。",
+                "sheet": "string（可选）：Excel 工作表名称。",
+                "chart_type": "string（可选）：图表类型。",
+                "x_col": "string（可选）：X 轴列名。",
+                "y_cols": "list[string] | string（可选）：Y 轴列名。",
+                "title": "string（可选）：面板标题。",
+                "subtitle": "string（可选）：面板副标题。",
+                "source": "string（可选）：面板数据来源。",
+                "unit": "string（可选）：数值单位。",
+                "span": "int（可选）：面板跨列数。",
+            },
+        },
+        "notes": [
+            "layout 支持 a4-portrait（840×1188）与 widescreen-16x9（1280×720）。",
+            "kpis 最多渲染 4 项，takeaways 最多渲染 3 项。",
+        ],
+    },
+    "poster": {
+        "summary": "商业与活动海报工厂 Spec（由 poster_factory.py 渲染）。",
+        "required_fields": {
+            "title": "string（非空）：海报主标题。",
+        },
+        "optional_fields": {
+            "template": "string：模板名（event-poster / academic-poster / product-launch / social-cover / recruit-poster）。",
+            "palette": "string：OKLCH 色板名称。",
+            "font_style": "string：字体风格。",
+            "theme_path": "string：自定义主题文件路径。",
+            "reference_image": "string：参考图路径。",
+            "academic": "bool：是否启用学术风排版。",
+            "eyebrow": "string：眉标。",
+            "kicker": "string：导语短标。",
+            "subtitle": "string：副标题。",
+            "cta": "string：行动号召文案。",
+            "meta": "list[string] | object：时间/地点等元信息。",
+            "metrics": "list[object]：关键指标数组。",
+            "metric": "string | object：单一突出指标。",
+            "features": "list[string | object]：核心卖点/特性列表。",
+            "sections": "list[object]：内容分块数组。",
+            "roles": "list[object]：招聘岗位列表（recruit-poster）。",
+            "requirements": "list[string]：任职要求（recruit-poster）。",
+            "deadline": "string：截止日期。",
+            "qr_url": "string：二维码链接。",
+            "qr_label": "string：二维码说明文案。",
+            "brand": "string：品牌名称。",
+            "brand_style": "string：品牌徽标风格。",
+            "brand_subtitle": "string：品牌副标。",
+            "hero_image": "string：主视觉图片路径。",
+            "product_image": "string：产品主图路径。",
+            "price_tag": "string：价格标签。",
+            "authors": "list[string] | string：作者信息（academic-poster）。",
+            "affiliation": "string：单位信息（academic-poster）。",
+            "conference": "string：会议名称（academic-poster）。",
+        },
+        "aliases": {
+            "heading": "title",
+            "brand_name": "brand",
+            "bg_image": "hero_image",
+            "author": "authors",
+            "venue": "conference",
+        },
+        "nested_schemas": {},
+        "notes": [
+            "template 可选：event-poster / academic-poster / product-launch / social-cover / recruit-poster。",
+            "未指定 template 时由 poster_factory.py 采用默认模板。",
+        ],
+    },
 }
 
 _PAPER_EXAMPLE: dict[str, Any] = {
@@ -335,6 +536,109 @@ def get_spec_example(target: str) -> dict[str, Any]:
             "source": "内部基准测试示例数据",
         }
 
+    if key == "conference-poster":
+        return {
+            "preset": "neurips",
+            "columns": 2,
+            "palette": "academic-paper",
+            "header_style": "banner",
+            "venue": "NeurIPS 2025",
+            "title": "轻量化契约校验在学术展板编排中的应用",
+            "authors": ["张三", "李四"],
+            "affiliation": "示例人工智能实验室",
+            "badge": "Spotlight",
+            "sections": [
+                {
+                    "num": "1",
+                    "title": "研究背景与动机",
+                    "col": 1,
+                    "paragraphs": ["声明式 Spec 可显著降低多目标渲染的字段误写率。"],
+                    "bullets": ["纯标准库实现", "向后兼容全部存量目标"],
+                },
+                {
+                    "num": "2",
+                    "title": "核心结果",
+                    "col": 2,
+                    "metrics": [{"label": "首次通过率", "value": "98.2%"}],
+                    "takeaway": "零外部依赖即可实现强契约自省。",
+                },
+            ],
+            "contact": "contact@example.edu",
+        }
+
+    if key == "graphical-abstract":
+        return {
+            "preset": "elsevier",
+            "layout": "horizontal",
+            "palette": "academic-paper",
+            "show_header": True,
+            "title": "从声明式 Spec 到出版级图形摘要的自动化流程",
+            "stages": [
+                {
+                    "tag": "Stage 1",
+                    "title": "结构化输入",
+                    "bullets": ["JSON Spec 校验", "字段别名归一"],
+                    "arrow_label": "验证通过",
+                },
+                {
+                    "tag": "Stage 2",
+                    "title": "高质量渲染",
+                    "highlight": True,
+                    "metrics": [{"label": "DPI", "value": "300"}],
+                    "bullets": ["OKLCH 配色", "矢量排版"],
+                },
+            ],
+            "takeaway": "一次声明即可输出符合期刊尺寸规范的图文摘要。",
+        }
+
+    if key == "storyboard":
+        return {
+            "layout": "widescreen-16x9",
+            "style": "ft",
+            "palette": "academic-paper",
+            "theme_mode": "light",
+            "grid_cols": 2,
+            "kicker": "季度简报",
+            "title": "自动化契约校验显著降低返工率",
+            "subtitle": "2024–2025 研发效能追踪",
+            "kpis": [
+                {"label": "首次通过率", "value": "98.2%", "delta": "+14.1pp", "positive": True},
+                {"label": "平均耗时", "value": "1.2s", "delta": "-35%", "positive": True},
+            ],
+            "panels": [
+                {
+                    "title": "通过率趋势",
+                    "chart_spec": {
+                        "type": "story_line",
+                        "x": ["2024 Q1", "2024 Q2", "2025 Q1", "2025 Q2"],
+                        "series": [{"name": "通过率", "values": [84.1, 89.5, 94.8, 98.2], "highlight": True}],
+                    },
+                },
+                {
+                    "title": "问题分布",
+                    "data_path": "data/issues.csv",
+                    "chart_type": "bar_ranked",
+                    "x_col": "category",
+                    "y_cols": ["count"],
+                },
+            ],
+            "takeaways": [{"title": "核心结论", "body": "别名归一消除 80% 以上的常见拼写错误。"}],
+            "source": "内部效能示例数据",
+        }
+
+    if key == "poster":
+        return {
+            "template": "event-poster",
+            "palette": "academic-paper",
+            "eyebrow": "年度技术论坛",
+            "title": "设计工程与自动化出版实践",
+            "subtitle": "构建可验证、零依赖的全栈视觉工具链",
+            "meta": ["2026-05-18 14:00", "北京 · 示例国际会议中心"],
+            "features": ["OKLCH 审美内核", "跨端一致性门禁", "声明式 JSON Spec"],
+            "cta": "扫码报名参会",
+            "brand": "青禾设计工坊",
+        }
+
     if key == "figure":
         return {
             "palette": "academic-paper",
@@ -447,6 +751,14 @@ def _known_top_aliases(target: str) -> set[str]:
         return {"subpanels", "chart_type"}
     if target == "bundle":
         return {"name"}
+    if target == "conference-poster":
+        return {"cols", "conference", "affiliations", "author"}
+    if target == "graphical-abstract":
+        return {"steps", "panels"}
+    if target == "storyboard":
+        return {"cols", "subpanels"}
+    if target == "poster":
+        return {"heading", "brand_name", "bg_image", "author", "venue"}
     return set()
 
 
@@ -542,6 +854,87 @@ def normalize_and_validate_spec(
                 project_obj["name"] = normalized.pop("name")
                 _record_alias(aliases_applied, warnings, "$", "name", "project.name")
 
+    elif key == "conference-poster":
+        for src_k, dst_k in (("cols", "columns"), ("conference", "venue"), ("affiliations", "affiliation")):
+            if dst_k not in normalized and src_k in normalized:
+                normalized[dst_k] = normalized.pop(src_k)
+                _record_alias(aliases_applied, warnings, "$", src_k, dst_k)
+        if "authors" not in normalized and "author" in normalized:
+            raw_author = normalized.pop("author")
+            if isinstance(raw_author, str):
+                normalized["authors"] = [raw_author.strip()] if raw_author.strip() else []
+            else:
+                normalized["authors"] = raw_author
+            _record_alias(aliases_applied, warnings, "$", "author", "authors")
+        sections = normalized.get("sections")
+        if isinstance(sections, list):
+            for idx, sec in enumerate(sections):
+                if not isinstance(sec, dict):
+                    continue
+                sec_path = f"sections[{idx}]"
+                if "title" not in sec and "heading" in sec:
+                    sec["title"] = sec.pop("heading")
+                    _record_alias(aliases_applied, warnings, sec_path, "heading", "title")
+                if "col" not in sec and "column" in sec:
+                    sec["col"] = sec.pop("column")
+                    _record_alias(aliases_applied, warnings, sec_path, "column", "col")
+
+    elif key == "graphical-abstract":
+        if "stages" not in normalized:
+            if "steps" in normalized:
+                normalized["stages"] = normalized.pop("steps")
+                _record_alias(aliases_applied, warnings, "$", "steps", "stages")
+            elif "panels" in normalized:
+                normalized["stages"] = normalized.pop("panels")
+                _record_alias(aliases_applied, warnings, "$", "panels", "stages")
+        stages = normalized.get("stages")
+        if isinstance(stages, list):
+            for idx, st in enumerate(stages):
+                if not isinstance(st, dict):
+                    continue
+                st_path = f"stages[{idx}]"
+                if "title" not in st and "heading" in st:
+                    st["title"] = st.pop("heading")
+                    _record_alias(aliases_applied, warnings, st_path, "heading", "title")
+                if "tag" not in st and "label" in st:
+                    st["tag"] = st.pop("label")
+                    _record_alias(aliases_applied, warnings, st_path, "label", "tag")
+
+    elif key == "storyboard":
+        if "grid_cols" not in normalized and "cols" in normalized:
+            normalized["grid_cols"] = normalized.pop("cols")
+            _record_alias(aliases_applied, warnings, "$", "cols", "grid_cols")
+        if "panels" not in normalized and "subpanels" in normalized:
+            normalized["panels"] = normalized.pop("subpanels")
+            _record_alias(aliases_applied, warnings, "$", "subpanels", "panels")
+        panels = normalized.get("panels")
+        if isinstance(panels, list):
+            for idx, panel in enumerate(panels):
+                if not isinstance(panel, dict):
+                    continue
+                p_path = f"panels[{idx}]"
+                for src_k, dst_k in (
+                    ("type", "chart_type"),
+                    ("x", "x_col"),
+                    ("y", "y_cols"),
+                    ("data", "data_path"),
+                ):
+                    if dst_k not in panel and src_k in panel:
+                        panel[dst_k] = panel.pop(src_k)
+                        _record_alias(aliases_applied, warnings, p_path, src_k, dst_k)
+
+    elif key == "poster":
+        for src_k, dst_k in (
+            ("heading", "title"),
+            ("brand_name", "brand"),
+            ("bg_image", "hero_image"),
+            ("author", "authors"),
+            ("venue", "conference"),
+        ):
+            if dst_k not in normalized and src_k in normalized:
+                normalized[dst_k] = normalized.pop(src_k)
+                _record_alias(aliases_applied, warnings, "$", src_k, dst_k)
+
     # 2. 必填字段检查
     if key in _PAPER_TARGETS:
         if not isinstance(normalized.get("title"), str) or not normalized["title"].strip():
@@ -571,6 +964,29 @@ def normalize_and_validate_spec(
         proj = normalized.get("project")
         if not isinstance(proj, dict) or not str(proj.get("name") or "").strip():
             errors.append("缺少必填字段：project.name（非空项目名称）。")
+
+    elif key == "conference-poster":
+        if not isinstance(normalized.get("title"), str) or not normalized["title"].strip():
+            errors.append("缺少必填字段：title（需为非空字符串）。")
+        sections = normalized.get("sections")
+        if not isinstance(sections, list) or not sections:
+            errors.append("缺少必填字段：sections（需为非空数组）。")
+
+    elif key == "graphical-abstract":
+        if not isinstance(normalized.get("title"), str) or not normalized["title"].strip():
+            errors.append("缺少必填字段：title（需为非空字符串）。")
+        stages = normalized.get("stages")
+        if not isinstance(stages, list) or not stages:
+            errors.append("缺少必填字段：stages（需为非空数组）。")
+
+    elif key == "storyboard":
+        panels = normalized.get("panels")
+        if not isinstance(panels, list) or not panels:
+            errors.append("缺少必填字段：panels（需为非空数组）。")
+
+    elif key == "poster":
+        if not isinstance(normalized.get("title"), str) or not normalized["title"].strip():
+            errors.append("缺少必填字段：title（需为非空字符串）。")
 
     # 3. 未知顶层字段检查与拼写纠错建议
     allowed_set = set(allowed_top)

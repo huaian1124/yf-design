@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import copy
 import json
+import math
 import os
 import re
 import sys
@@ -1452,6 +1453,51 @@ def import_pdf_to_markdown(
     out_md.parent.mkdir(parents=True, exist_ok=True)
     resolved_assets = Path(assets_dir) if assets_dir is not None else (out_md.parent / "assets")
 
+    def _norm_hf_line(text: str) -> str:
+        t = re.sub(r"\d+", "", text)
+        t = re.sub(r"\s+", " ", t).strip(" \t\r\n-|/·—")
+        return t
+
+    def _clean_cell(val: Any) -> str:
+        if val is None:
+            return ""
+        s = re.sub(r"\s+", " ", str(val)).strip()
+        return s.replace("|", "\\|")
+
+    def _join_paragraph_lines(lines: list[str]) -> str:
+        if not lines:
+            return ""
+        acc = lines[0].strip()
+        for nxt in lines[1:]:
+            nxt_s = nxt.strip()
+            if not nxt_s:
+                continue
+            if re.search(r"[A-Za-z]-$", acc) and re.match(r"^[a-z]", nxt_s):
+                acc = acc[:-1] + nxt_s
+            else:
+                acc = f"{acc} {nxt_s}"
+        return acc.strip()
+
+    def _bbox_overlaps_table(
+        blk_bbox: tuple[float, float, float, float],
+        table_bboxes: list[tuple[float, float, float, float]],
+    ) -> bool:
+        bx0, by0, bx1, by1 = blk_bbox
+        cx = (bx0 + bx1) / 2.0
+        cy = (by0 + by1) / 2.0
+        b_area = max(0.0, bx1 - bx0) * max(0.0, by1 - by0)
+        for tx0, ty0, tx1, ty1 in table_bboxes:
+            if (tx0 - 2.0) <= cx <= (tx1 + 2.0) and (ty0 - 2.0) <= cy <= (ty1 + 2.0):
+                return True
+            ix0 = max(bx0, tx0)
+            iy0 = max(by0, ty0)
+            ix1 = min(bx1, tx1)
+            iy1 = min(by1, ty1)
+            if ix1 > ix0 and iy1 > iy0 and b_area > 0.0:
+                if ((ix1 - ix0) * (iy1 - iy0)) / b_area >= 0.45:
+                    return True
+        return False
+
     page_num_re = re.compile(
         r"^(?:\d+|\d+\s*/\s*\d+|第\s*\d+\s*页(?:\s*/\s*共\s*\d+\s*页)?|Page\s+\d+(?:\s+of\s+\d+)?|-\s*\d+\s*-)$",
         re.IGNORECASE,
@@ -1492,6 +1538,35 @@ def import_pdf_to_markdown(
 
         heading_thresh = body_size * 1.18
 
+        # 统计跨页重复页眉/页脚（page_count >= 2 且位于顶部 10% 或底部 10% 区域）
+        repeated_hf: set[str] = set()
+        if page_count >= 2:
+            hf_page_counts: dict[str, int] = {}
+            for page, pdict in zip(doc, pages_dict):
+                ph = float(page.rect.height) or 842.0
+                seen_on_page: set[str] = set()
+                for blk in pdict.get("blocks", []):
+                    if blk.get("type") != 0:
+                        continue
+                    for line in blk.get("lines", []):
+                        lbbox = line.get("bbox")
+                        if not lbbox or len(lbbox) < 4:
+                            continue
+                        ly0, ly1 = float(lbbox[1]), float(lbbox[3])
+                        if ly0 < ph * 0.10 or ly1 > ph * 0.90:
+                            spans = [sp for sp in line.get("spans", []) if str(sp.get("text", "")).strip()]
+                            if not spans:
+                                continue
+                            l_txt = "".join(str(sp.get("text", "")) for sp in spans).strip()
+                            if l_txt and len(l_txt) <= 80:
+                                norm_hf = _norm_hf_line(l_txt)
+                                if norm_hf:
+                                    seen_on_page.add(norm_hf)
+                for norm_hf in seen_on_page:
+                    hf_page_counts[norm_hf] = hf_page_counts.get(norm_hf, 0) + 1
+            min_hf_pages = max(2, math.ceil(page_count * 0.5))
+            repeated_hf = {k for k, cnt in hf_page_counts.items() if cnt >= min_hf_pages}
+
         # 探测首页最大字号短行作为 title
         detected_title = ""
         title_line_key: tuple[int, int, int] | None = None
@@ -1507,6 +1582,12 @@ def import_pdf_to_markdown(
                     l_txt = "".join(str(sp.get("text", "")) for sp in spans).strip()
                     if not l_txt or page_num_re.match(l_txt) or len(l_txt) > 60:
                         continue
+                    lbbox = line.get("bbox")
+                    if lbbox and len(lbbox) >= 4 and repeated_hf:
+                        p0_h = float(doc[0].rect.height) or 842.0
+                        ly0, ly1 = float(lbbox[1]), float(lbbox[3])
+                        if (ly0 < p0_h * 0.10 or ly1 > p0_h * 0.90) and _norm_hf_line(l_txt) in repeated_hf:
+                            continue
                     l_sz = max(float(sp.get("size", 0.0)) for sp in spans)
                     if l_sz >= heading_thresh and l_sz > best_sz:
                         best_sz = l_sz
@@ -1520,17 +1601,85 @@ def import_pdf_to_markdown(
         exported_assets: list[str] = []
         seen_xrefs: set[int] = set()
         fig_counter = 0
+        tables_count = 0
+        stripped_hf_count = 0
+        pages_items: list[tuple[float, float, list[dict[str, Any]], list[dict[str, Any]]]] = []
         has_h2 = False
 
         for p_idx, (page, pdict) in enumerate(zip(doc, pages_dict)):
+            page_w = float(page.rect.width) or 595.0
+            page_h = float(page.rect.height) or 842.0
+            table_bboxes: list[tuple[float, float, float, float]] = []
+            text_items: list[dict[str, Any]] = []
+            page_items: list[dict[str, Any]] = []
+            pages_items.append((page_w, page_h, text_items, page_items))
+            try:
+                found_tables = page.find_tables()
+                raw_tables = list(getattr(found_tables, "tables", None) or [])
+            except Exception:
+                raw_tables = []
+            for tbl in raw_tables:
+                try:
+                    tbl_rows = list(getattr(tbl, "rows", None) or [])
+                    if tbl_rows:
+                        raw_rows = [
+                            [
+                                page.get_text("text", clip=pymupdf.Rect(cb)) if cb is not None else ""
+                                for cb in (getattr(r_obj, "cells", None) or [])
+                            ]
+                            for r_obj in tbl_rows
+                        ]
+                    else:
+                        raw_rows = tbl.extract() or []
+                except Exception:
+                    continue
+                cleaned_rows = [[_clean_cell(c) for c in row] for row in raw_rows if row is not None]
+                if not cleaned_rows or all(all(not c for c in row) for row in cleaned_rows):
+                    continue
+                max_cols = max(len(r) for r in cleaned_rows)
+                if max_cols <= 0:
+                    continue
+                norm_rows = [r + [""] * (max_cols - len(r)) for r in cleaned_rows]
+                non_empty_cols = [c for c in range(max_cols) if any(r[c] for r in norm_rows)]
+                if not non_empty_cols:
+                    continue
+                norm_rows = [[r[c] for c in non_empty_cols] for r in norm_rows]
+                eff_cols = len(non_empty_cols)
+                header_line = "| " + " | ".join(norm_rows[0]) + " |"
+                sep_line = "| " + " | ".join(["---"] * eff_cols) + " |"
+                data_lines = ["| " + " | ".join(r) + " |" for r in norm_rows[1:]]
+                md_tbl = "\n".join([header_line, sep_line, *data_lines])
+                tb = getattr(tbl, "bbox", None)
+                tb_tuple = (
+                    (float(tb[0]), float(tb[1]), float(tb[2]), float(tb[3]))
+                    if tb and len(tb) >= 4
+                    else (0.0, 0.0, page_w, 0.0)
+                )
+                table_bboxes.append(tb_tuple)
+                page_items.append({"kind": "table", "bbox": tb_tuple, "md": md_tbl})
+                tables_count += 1
             for b_idx, blk in enumerate(pdict.get("blocks", [])):
                 if blk.get("type") != 0:
                     continue
+                bb = blk.get("bbox")
+                blk_bbox = (
+                    (float(bb[0]), float(bb[1]), float(bb[2]), float(bb[3]))
+                    if bb and len(bb) >= 4
+                    else (0.0, 0.0, 0.0, 0.0)
+                )
+                if table_bboxes and _bbox_overlaps_table(blk_bbox, table_bboxes):
+                    continue
+                raw_segments: list[tuple[str, str, float]] = []
+                blk_item = {"kind": "text", "bbox": blk_bbox, "segments": raw_segments}
+                text_items.append(blk_item)
+                page_items.append(blk_item)
                 para_buf: list[str] = []
 
                 def _flush_para() -> None:
                     if para_buf:
-                        md_blocks.append(" ".join(para_buf).strip())
+                        joined = _join_paragraph_lines(para_buf)
+                        if joined:
+                            raw_segments.append(("para", joined, body_size))
                         para_buf.clear()
 
                 for l_idx, line in enumerate(blk.get("lines", [])):
@@ -1540,7 +1689,15 @@ def import_pdf_to_markdown(
                     if not spans:
                         continue
                     l_txt = "".join(str(sp.get("text", "")) for sp in spans).strip()
-                    if not l_txt or page_num_re.match(l_txt):
+                    if not l_txt:
+                        continue
+                    lbbox = line.get("bbox")
+                    if lbbox and len(lbbox) >= 4 and repeated_hf:
+                        ly0, ly1 = float(lbbox[1]), float(lbbox[3])
+                        if (ly0 < page_h * 0.10 or ly1 > page_h * 0.90) and _norm_hf_line(l_txt) in repeated_hf:
+                            stripped_hf_count += 1
+                            continue
+                    if page_num_re.match(l_txt):
                         continue
                     total_c = sum(len(str(sp.get("text", "")).strip()) for sp in spans)
                     avg_sz = sum(float(sp.get("size", body_size)) * len(str(sp.get("text", "")).strip()) for sp in spans) / max(1, total_c)
@@ -1554,7 +1711,7 @@ def import_pdf_to_markdown(
                             else:
                                 prefix = "##"
                                 has_h2 = True
-                            md_blocks.append(f"{prefix} {l_txt}")
+                            raw_segments.append(("heading", l_txt, avg_sz))
                     else:
                         para_buf.append(l_txt)
                 _flush_para()
@@ -1584,7 +1741,77 @@ def import_pdf_to_markdown(
                 except ValueError:
                     rel_str = dst.resolve().as_posix()
                 exported_assets.append(str(dst))
-                md_blocks.append(f"![图 {fig_counter}]({rel_str})")
+                img_bbox = (0.0, page_h, 0.0, page_h)
+                try:
+                    rects = page.get_image_rects(xref)
+                    if rects:
+                        r = rects[0]
+                        img_bbox = (float(r.x0), float(r.y0), float(r.x1), float(r.y1))
+                except Exception:
+                    pass
+                page_items.append({"kind": "image", "bbox": img_bbox, "fig_num": fig_counter, "rel_str": rel_str})
+
+    # 按单栏/双栏阅读顺序重排每页元素并输出（顶部通栏 -> 左栏 y0 -> 右栏 y0 -> 底部通栏）
+    has_h2 = False
+    for page_w, page_h, text_items, page_items in pages_items:
+        mid = page_w / 2.0
+        max_col_w = page_w * 0.58
+        valid_text = [it for it in text_items if it["segments"]]
+        left_text = [
+            it for it in valid_text
+            if (it["bbox"][2] - it["bbox"][0]) <= max_col_w and it["bbox"][2] <= mid + 10.0
+        ]
+        right_text = [
+            it for it in valid_text
+            if (it["bbox"][2] - it["bbox"][0]) <= max_col_w and it["bbox"][0] >= mid - 10.0
+        ]
+        is_two_col = len(left_text) >= 2 and len(right_text) >= 2
+        active_items = [it for it in page_items if it["kind"] != "text" or it["segments"]]
+        if is_two_col:
+            col_start_y = min(
+                min(it["bbox"][1] for it in left_text),
+                min(it["bbox"][1] for it in right_text),
+            )
+            top_full: list[dict[str, Any]] = []
+            left_col: list[dict[str, Any]] = []
+            right_col: list[dict[str, Any]] = []
+            bottom_full: list[dict[str, Any]] = []
+            for it in active_items:
+                x0, y0, x1, y1 = it["bbox"]
+                w_it = x1 - x0
+                if w_it <= max_col_w and x1 <= mid + 10.0:
+                    left_col.append(it)
+                elif w_it <= max_col_w and x0 >= mid - 10.0:
+                    right_col.append(it)
+                elif y1 <= col_start_y + 1.0:
+                    top_full.append(it)
+                else:
+                    bottom_full.append(it)
+            top_full.sort(key=lambda it: (it["bbox"][1], it["bbox"][0]))
+            left_col.sort(key=lambda it: (it["bbox"][1], it["bbox"][0]))
+            right_col.sort(key=lambda it: (it["bbox"][1], it["bbox"][0]))
+            bottom_full.sort(key=lambda it: (it["bbox"][1], it["bbox"][0]))
+            ordered_items = top_full + left_col + right_col + bottom_full
+        else:
+            ordered_items = sorted(active_items, key=lambda it: (it["bbox"][1], it["bbox"][0]))
+
+        for it in ordered_items:
+            kind = it["kind"]
+            if kind == "table":
+                md_blocks.append(it["md"])
+            elif kind == "text":
+                for seg_kind, seg_text, seg_sz in it["segments"]:
+                    if seg_kind == "heading":
+                        if has_h2 and detected_title and seg_sz < body_size * 1.25 and seg_sz < heading_thresh * 1.05:
+                            prefix = "###"
+                        else:
+                            prefix = "##"
+                            has_h2 = True
+                        md_blocks.append(f"{prefix} {seg_text}")
+                    else:
+                        md_blocks.append(seg_text)
+            elif kind == "image":
+                md_blocks.append(f"![图 {it['fig_num']}]({it['rel_str']})")
 
     frontmatter = _build_import_frontmatter(final_title, author=meta_author)
     out_text = frontmatter + ("\n\n" + "\n\n".join(md_blocks) if md_blocks else "") + "\n"
@@ -1595,6 +1822,8 @@ def import_pdf_to_markdown(
         "output": str(out_md),
         "pages": page_count,
         "body_size": round(body_size, 2),
+        "tables": tables_count,
+        "stripped_headers_footers": stripped_hf_count,
         "assets": exported_assets,
     }
 

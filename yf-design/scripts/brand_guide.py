@@ -3582,6 +3582,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_comp.add_argument("--max-delta-e", type=float, default=18.0, help="非品牌野色 ΔE76 容忍上限（默认 18.0）")
     p_comp.add_argument("--min-image-px", type=int, default=300, help="非图标位图最小边像素要求（默认 300）")
     p_comp.add_argument("--out-dir", type=Path, default=None, help="可选：报告输出目录（生成 JSON 与双模式 HTML）")
+    p_comp.add_argument("--sarif", type=Path, default=None, help="可选：导出 OASIS SARIF 2.1.0 诊断报告路径")
     p_comp.add_argument("--strict", action="store_true", help="严格模式：当不可交付（无成功文件/有失败/未通过/有 P0）时返回退出码 1")
     p_comp.add_argument("--json", dest="as_json", action="store_true", help="以 JSON 格式输出结果")
 
@@ -3715,6 +3716,7 @@ def main(argv: list[str] | None = None) -> int:
             max_delta_e=args.max_delta_e,
             min_image_px=args.min_image_px,
             out_dir=args.out_dir,
+            sarif_out=args.sarif,
         )
     elif args.cmd == "stress-test":
         res = build_brand_stress_test(

@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from _common import import_pymupdf
+from _diagnostics import normalize_finding, write_sarif_log
 
 _PT_TO_MM = 25.4 / 72.0
 
@@ -514,6 +515,7 @@ def audit_publication_pdf(
     min_dpi: float = 150.0,
     margin_mm: float = 8.0,
     report_html: Path | str | None = None,
+    sarif_out: Path | str | None = None,
     strict: bool = False,
 ) -> dict[str, Any]:
     """对 PDF 执行 7 维出版质量实测预检，可选导出浅/深双模式离线 HTML 体检报告。"""
@@ -586,8 +588,24 @@ def audit_publication_pdf(
             "pages": pages_summary,
             "findings": findings,
             "report_html": None,
+            "sarif_out": None,
         }
 
+        if sarif_out is not None:
+            norm_findings = [
+                normalize_finding(
+                    item,
+                    source="yf-design.pub_audit",
+                    default_file=str(target),
+                )
+                for item in findings
+            ]
+            saved_sarif = write_sarif_log(
+                sarif_out,
+                norm_findings,
+                tool_name="yf-design-pub-audit",
+            )
+            result["sarif_out"] = str(saved_sarif)
         if report_html is not None:
             out_html = Path(report_html)
             out_html.parent.mkdir(parents=True, exist_ok=True)

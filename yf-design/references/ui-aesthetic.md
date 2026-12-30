@@ -26,7 +26,7 @@
 - 16 复用同版本、环境、主题、视口和状态的有效证据，文案、字体或数据变化时重验相关项。只补缺项，合批渲染，改后只复测受影响项。灰度查层级，彩色查换行、光学对齐和邻色。测 320 CSS px 重排、文字放大 200%、长串、空态、大数溢出和加载更新位移。异步结果用 role=status 等方式播报，不抢焦点，勿逐键刷屏。即时反馈，高频操作免动画，动效可中断并尊重 prefers-reduced-motion。
 
 > **Axe-core 结构与色觉扩展门禁（R17–R20）**：`R17` 禁多 `<h1>` 与标题跳级（`h1→h3`）；`R18` 完整页须具 `<main>` 地标且多 `<nav>` 配 `aria-label`；`R19` 图片必带 `alt`（装饰图 `alt=""`）、表单控件必关联 `<label>`/`aria-label`；`R20` 经 Brettel 1997 / Viénot 1999 色觉仿真确保红/绿色盲下通过与失败状态色 ΔE 可分。
-> **动态种子色板、令牌漂移治理、六端令牌编译、交互演练场与 WCAG 2.2 焦点门禁（v5.25.0）**：`palette.py --seed #RRGGBB`（4 和谐模式 × 浅/深 + APCA 反推 + CVD）；`ui_audit.py --css-health --extract-tokens`（ΔE 近似色聚类 + 反向抽取 DTCG）、`--focus-audit`（Playwright 真实 `Tab` 遍历 R21 焦点环对比度 ≥3:1、R22 正 `tabindex`/顶栏遮挡、R23 `forced-colors: active` 控件边界）与 **`token-drift`**（递归扫描多文件目录核算令牌覆盖率、定位硬编码颜色与 Tailwind 泄漏并按 CIE Lab ΔE 推荐最近合法令牌、支持 `--prev-tokens` DTCG Breaking-Change Diff 与双模式 HTML 报告）；`ui_kit.py compile-tokens`（Style Dictionary 级 `{ref}` 别名/环路解析并直出六端产物）；`ui_kit.py states`（6 状态企业矩阵）；**`ui_kit.py playground`**（Storybook-lite 零 CDN 交互式组件演练场：6 核心组件 × Props 调节 × 320/768/1280 视口 × 浅/深/高对比/RTL × React/Vue/HTML 源码与实时 WCAG/APCA 仪表盘，自身过 R01–R23 0E/0W）；`ui_kit.py email`（MJML 级安全响应式邮件）。
+> **动态种子色板、令牌漂移治理、六端令牌编译、交互演练场与 WCAG 2.2 焦点门禁（v5.25.0）**：`palette.py --seed #RRGGBB`（4 和谐模式 × 浅/深 + APCA 反推 + CVD）；`ui_audit.py --css-health --extract-tokens`（ΔE 近似色聚类 + 反向抽取 DTCG）、`--focus-audit`（Playwright 真实 `Tab` 遍历 R21 焦点环对比度 ≥3:1、R22 正 `tabindex`/顶栏遮挡、R23 `forced-colors: active` 控件边界）、`--sarif <path>`（导出 OASIS SARIF 2.1.0 统一诊断报告）与 **`token-drift`**（递归扫描多文件目录核算令牌覆盖率、定位硬编码颜色与 Tailwind 泄漏并按 CIE Lab ΔE 推荐最近合法令牌、支持 `--prev-tokens` DTCG Breaking-Change Diff 与双模式 HTML 报告）；`ui_kit.py compile-tokens`（Style Dictionary 级 `{ref}` 别名/环路解析并直出六端产物）；`ui_kit.py states`（6 状态企业矩阵）；**`ui_kit.py playground`**（Storybook-lite 零 CDN 交互式组件演练场：6 核心组件 × Props 调节 × 320/768/1280 视口 × 浅/深/高对比/RTL × React/Vue/HTML 源码与实时 WCAG/APCA 仪表盘，自身过 R01–R23 0E/0W）；`ui_kit.py email`（MJML 级安全响应式邮件）。
 
 ## 配套可执行工具
 
@@ -41,7 +41,7 @@ python -X utf8 "<技能目录>/scripts/palette.py" --palette celadon-craft --cvd
 
 # 3. 静态源码（含 R17–R20）、Playwright 目录/单页双模式真渲染门禁（多页独立隔离截图，0 渲染页 --strict 拦截），以及 Project Wallace 级 CSS 健康度与 DTCG 反向抽取
 python -X utf8 "<技能目录>/scripts/ui_audit.py" "src/" --json
-python -X utf8 "<技能目录>/scripts/ui_audit.py" "dist/" --render --focus-audit --out-dir dist/audit-shots --strict --json
+python -X utf8 "<技能目录>/scripts/ui_audit.py" "dist/" --render --focus-audit --out-dir dist/audit-shots --sarif dist/audit.sarif.json --strict --json
 python -X utf8 "<技能目录>/scripts/ui_audit.py" "src/" --css-health --extract-tokens dist/extracted.tokens.json --json
 python -X utf8 "<技能目录>/scripts/ui_audit.py" token-drift "src/" --tokens dist/tokens/tokens.json --prev-tokens dist/old.tokens.json --out-dir dist/drift --fail-on-breaking --json
 

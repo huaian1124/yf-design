@@ -18,6 +18,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+import _diagnostics
 import gbt7714
 from palette import (
     _parse_hex,
@@ -686,6 +687,7 @@ def _finalize_report(
     images: list[dict[str, Any]],
     findings: list[dict[str, Any]],
     applicable_rules: tuple[str, ...],
+    sarif_out: Path | str | None = None,
 ) -> dict[str, Any]:
     error_count = sum(1 for f in findings if f["severity"] == "error")
     warning_count = sum(1 for f in findings if f["severity"] == "warn")
@@ -705,6 +707,23 @@ def _finalize_report(
     passed_checks = [RULE_LABELS[r] for r in applicable_rules if r not in failed_rules]
 
     min_dpi = min((img["effective_dpi"] for img in images), default=None)
+    sarif_saved: str | None = None
+    if sarif_out is not None:
+        norm_findings = [
+            _diagnostics.normalize_finding(
+                item,
+                source="yf-design.thesis_audit",
+                default_file=str(target_path.resolve()),
+            )
+            for item in findings
+        ]
+        sarif_saved = str(
+            _diagnostics.write_sarif_log(
+                sarif_out,
+                norm_findings,
+                tool_name="yf-design-thesis-audit",
+            )
+        )
 
     return {
         "ok": error_count == 0,
@@ -730,6 +749,7 @@ def _finalize_report(
         "images": images,
         "findings": findings,
         "passed_checks": passed_checks,
+        "sarif_out": sarif_saved,
     }
 
 
@@ -938,7 +958,7 @@ _RAW_LATEX_MATH_LEAK_RE = re.compile(
 _MATHTYPE_TOGGLE_TEX_RE = re.compile(r"\\\[.*?\\\]", flags=re.DOTALL)
 
 
-def audit_docx(docx_path: Path, *, preset: str | None = None) -> dict[str, Any]:
+def audit_docx(docx_path: Path, *, preset: str | None = None, sarif_out: Path | str | None = None) -> dict[str, Any]:
     """对 .docx 学位论文或学术稿件执行全套 12 条出版级形式审查。"""
     import docx
 
@@ -1113,6 +1133,7 @@ def audit_docx(docx_path: Path, *, preset: str | None = None) -> dict[str, Any]:
     return _finalize_report(
         target_path=target,
         file_type="docx",
+        sarif_out=sarif_out,
         preset=norm_preset,
         pages_or_sections=len(doc.sections),
         paragraphs_or_lines=len(lines),
@@ -1123,7 +1144,7 @@ def audit_docx(docx_path: Path, *, preset: str | None = None) -> dict[str, Any]:
     )
 
 
-def audit_pdf(pdf_path: Path, *, preset: str | None = None) -> dict[str, Any]:
+def audit_pdf(pdf_path: Path, *, preset: str | None = None, sarif_out: Path | str | None = None) -> dict[str, Any]:
     """对 .pdf 学位论文或学术稿件执行全套出版级形式审查（含纯空白页与真实嵌入式 DPI）。"""
     target = Path(pdf_path).resolve()
     if not target.is_file():
@@ -1284,6 +1305,7 @@ def audit_pdf(pdf_path: Path, *, preset: str | None = None) -> dict[str, Any]:
     return _finalize_report(
         target_path=target,
         file_type="pdf",
+        sarif_out=sarif_out,
         preset=norm_preset,
         pages_or_sections=page_count,
         paragraphs_or_lines=len(lines),
@@ -1294,14 +1316,14 @@ def audit_pdf(pdf_path: Path, *, preset: str | None = None) -> dict[str, Any]:
     )
 
 
-def audit_paper(target_path: Path, *, preset: str | None = None) -> dict[str, Any]:
+def audit_paper(target_path: Path, *, preset: str | None = None, sarif_out: Path | str | None = None) -> dict[str, Any]:
     """按文件后缀自动分发 `.docx` 或 `.pdf` 形式审查。"""
     p = Path(target_path)
     ext = p.suffix.lower()
     if ext == ".docx":
-        return audit_docx(p, preset=preset)
+        return audit_docx(p, preset=preset, sarif_out=sarif_out)
     if ext == ".pdf":
-        return audit_pdf(p, preset=preset)
+        return audit_pdf(p, preset=preset, sarif_out=sarif_out)
     raise ValueError(f"不支持的文件格式：{ext}（仅支持 .docx 与 .pdf）")
 
 
@@ -2200,6 +2222,7 @@ def audit_double_blind(
     *,
     sensitive_terms: list[str] | None = None,
     report_html: Path | str | None = None,
+    sarif_out: Path | str | None = None,
     palette_name: str = "warm-editorial",
 ) -> dict[str, Any]:
     """双盲投稿防泄密审计（支持 .docx / .pdf / .tex 文档属性元数据与正文/页眉页脚/批注扫描）。"""
@@ -2345,7 +2368,23 @@ def audit_double_blind(
         "content_leaks": content_leaks,
         "findings": findings,
         "note": "本审计仅覆盖文档正文文本、页眉页脚、批注与文件属性元数据；内嵌截图、图表水印及扫描图片中的身份信息须人工复核。",
+        "sarif_out": None,
     }
+    if sarif_out is not None:
+        norm_findings = [
+            _diagnostics.normalize_finding(
+                item,
+                source="yf-design.thesis_audit.blind_audit",
+                default_file=str(path.resolve()),
+            )
+            for item in findings
+        ]
+        saved_sarif = _diagnostics.write_sarif_log(
+            sarif_out,
+            norm_findings,
+            tool_name="yf-design-thesis-blind-audit",
+        )
+        result["sarif_out"] = str(saved_sarif)
     if report_html is not None:
         html_res = render_blind_audit_html(result, report_html, palette_name=palette_name)
         result["report_html"] = html_res["output"]
@@ -2557,6 +2596,7 @@ def main(argv: list[str] | None = None) -> int:
         p_ba.add_argument("paper", type=Path, help="待审计的 .docx / .pdf / .tex 文件路径")
         p_ba.add_argument("--terms", action="append", default=[], help="自定义敏感词（逗号分隔，可重复）")
         p_ba.add_argument("--report-html", dest="report_html", type=Path, default=None, help="输出离线 HTML 审计报告")
+        p_ba.add_argument("--sarif", type=Path, default=None, help="可选：导出 OASIS SARIF 2.1.0 诊断报告路径")
         p_ba.add_argument("--palette", default="warm-editorial", help="HTML 报告 OKLCH 色板名")
         p_ba.add_argument("--json", dest="as_json", action="store_true", help="输出 JSON 格式结果")
         p_ba.add_argument("--strict", action="store_true", help="存在任意风险时返回退出码 1")
@@ -2568,6 +2608,7 @@ def main(argv: list[str] | None = None) -> int:
             sensitive_terms=terms,
             report_html=args.report_html,
             palette_name=args.palette,
+            sarif_out=args.sarif,
         )
         if args.as_json:
             print(json.dumps(res, ensure_ascii=False, indent=2))
@@ -2575,6 +2616,10 @@ def main(argv: list[str] | None = None) -> int:
             print(
                 f"[blind-audit] {res['target']} | 类型: {res['file_type'].upper()} | "
                 f"总风险: {res['risk_count']} (高危 {res['high_risk_count']}) | 结论: {'PASS' if res['ok'] else 'FAIL'}"
+            )
+            print(
+                f"SARIF 报告：{res['sarif_out']}" if res.get("sarif_out") else "",
+                end="\n" if res.get("sarif_out") else "",
             )
         if args.strict:
             return 1 if res["risk_count"] > 0 else 0
@@ -2614,12 +2659,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("paper", type=Path, help="待审查的 .docx 或 .pdf 文件路径")
     parser.add_argument("--preset", default=None, help="可选：高校学位论文预设（如 cn-thesis-tsinghua）")
     parser.add_argument("--report-html", dest="report_html", type=Path, default=None, help="可选：输出离线双模式 HTML 审查报告")
+    parser.add_argument("--sarif", type=Path, default=None, help="可选：导出 OASIS SARIF 2.1.0 诊断报告路径")
     parser.add_argument("--palette", default="warm-editorial", help="HTML 报告使用的 OKLCH 色板名")
     parser.add_argument("--json", dest="as_json", action="store_true", help="以 JSON 格式输出完整审查结果")
     parser.add_argument("--strict", action="store_true", help="严格模式：存在任意 error 或 warn 时返回退出码 1")
     args = parser.parse_args(raw_argv)
 
-    report = audit_paper(args.paper, preset=args.preset)
+    report = audit_paper(args.paper, preset=args.preset, sarif_out=args.sarif)
     if args.report_html is not None:
         html_res = render_audit_html(report, args.report_html, palette_name=args.palette)
         report["report_html"] = html_res["output"]
@@ -2628,6 +2674,8 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(report, ensure_ascii=False, indent=2))
     else:
         print(_format_cli_summary(report, html_out=args.report_html))
+        if report.get("sarif_out"):
+            print(f"SARIF 报告：{report['sarif_out']}")
 
     if args.strict:
         return 1 if (report["error_count"] > 0 or report["warning_count"] > 0) else 0

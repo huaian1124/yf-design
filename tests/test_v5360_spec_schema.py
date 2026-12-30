@@ -23,10 +23,9 @@ import yf_design
 
 class TestV5360SpecSchema(unittest.TestCase):
     def test_01_all_six_targets_schema_and_example_complete(self) -> None:
-        self.assertEqual(
-            _spec_schema.SUPPORTED_TARGETS,
-            ("latex", "pdf", "docx", "editorial-chart", "figure", "bundle"),
-        )
+        core_six = ("latex", "pdf", "docx", "editorial-chart", "figure", "bundle")
+        for core_t in core_six:
+            self.assertIn(core_t, _spec_schema.SUPPORTED_TARGETS)
         for target in _spec_schema.SUPPORTED_TARGETS:
             schema = _spec_schema.get_spec_schema(target)
             for key in ("target", "summary", "required_fields", "optional_fields", "aliases", "nested_schemas", "notes"):
