@@ -1,4 +1,4 @@
 interface:
   display_name: "yf-design"
-  short_description: "统一视觉设计、UI 审美审查、海报/PSD、品牌物料、AI 生图与论文/DOCX/表格/PDF/LaTeX 出版引擎"
-  default_prompt: "请按 yf-design 路由选择合适的视觉设计或学术文档排版流水线，使用零 Tailwind OKLCH 色板并完成机器验收后交付。"
+  short_description: "统一视觉设计与学术文档出版技能：UI 25 条门禁与改版、海报防爆框/3D 样机/ONNX 抠图、品牌合规/视觉回归、论文三端互通与 35 类顶刊科研商图"
+  default_prompt: "请按 yf-design 路由并通过统一入口 scripts/yf_design.py 选择对应视觉设计或学术出版流水线，坚持零 Tailwind OKLCH 色板并完成机器门禁（含 SARIF 2.1.0 / 视觉审计）后交付。"

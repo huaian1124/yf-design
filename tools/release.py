@@ -266,6 +266,14 @@ def audit_skill_hygiene() -> dict:
                 break
     version_mismatch = script_version is None or script_version != ver
 
+    readme_version: str | None = None
+    readme_path = REPO / "README.md"
+    if readme_path.is_file():
+        m_rm = re.search(r"^#\s+yf-design\s+v([0-9]+\.[0-9]+\.[0-9]+)\b", readme_path.read_text(encoding="utf-8"), re.MULTILINE)
+        if m_rm:
+            readme_version = m_rm.group(1)
+    readme_version_mismatch = readme_path.is_file() and (readme_version is None or readme_version != ver)
+
     est_total_tokens = skill_est_tokens + sum(r["est_tokens"] for r in ref_stats)
     desc_ok = 0 < skill_desc_chars <= SKILL_DESC_CHAR_LIMIT
     ok = (
@@ -275,12 +283,15 @@ def audit_skill_hygiene() -> dict:
         and not broken_links
         and not missing_scripts
         and not version_mismatch
+        and not readme_version_mismatch
     )
     return {
         "ok": ok,
         "version": ver,
         "script_version": script_version,
         "version_mismatch": version_mismatch,
+        "readme_version": readme_version,
+        "readme_version_mismatch": readme_version_mismatch,
         "skill_md_lines": skill_lines,
         "skill_md_limit": SKILL_MD_LINE_LIMIT,
         "description_chars": skill_desc_chars,

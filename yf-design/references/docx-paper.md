@@ -1,4 +1,4 @@
-# 学术论文、高校学位论文排版、形式审查、双盲脱敏审计与自动修复规范（v5.38.0）
+# 学术论文、高校学位论文排版、形式审查、双盲脱敏审计与自动修复规范（v5.42.0）
 
 ## 核心排版与出版纪律
 
@@ -15,10 +15,11 @@
 ## 常用命令
 
 ```powershell
-# 1. 新建论文脚手架，或将存量 Word/PDF 反向导入为 Markdown 单源后三端翻新编译
+# 1. 新建论文脚手架，或将存量 Word/PDF/LaTeX 反向导入为 Markdown 单源后三端翻新编译
 python -X utf8 "<技能目录>/scripts/paper_ingest.py" init my-paper --template cn-article
 python -X utf8 "<技能目录>/scripts/paper_ingest.py" import-docx legacy.docx --out my-paper/manuscript.md
 python -X utf8 "<技能目录>/scripts/paper_ingest.py" import-pdf legacy.pdf --out my-paper/from_pdf.md
+python -X utf8 "<技能目录>/scripts/paper_ingest.py" import-latex legacy.tex --out my-paper/from_tex.md
 python -X utf8 "<技能目录>/scripts/paper_ingest.py" compile my-paper/manuscript.md --out-dir dist --targets docx,latex,pdf --math-mode omml --visual-audit
 
 # 2. 由 JSON 生成 DOCX（支持 cn-paper / cn-thesis / columns: 2 / --template-docx / --visual-audit）
@@ -35,5 +36,5 @@ python -X utf8 "<技能目录>/scripts/gbt7714.py" lint --bib refs.bib --strict
 python -X utf8 "<技能目录>/scripts/thesis_audit.py" dist/paper.docx --preset cn-thesis-tsinghua --report-html dist/paper_audit.html --strict
 python -X utf8 "<技能目录>/scripts/thesis_audit.py" blind-audit dist/paper.docx --terms "作者名,高校名" --report-html dist/blind_report.html --json
 python -X utf8 "<技能目录>/scripts/thesis_audit.py" anonymize dist/paper.docx --out dist/paper_blind.docx --terms "作者名,高校名" --json
-python -X utf8 "<技能目录>/scripts/thesis_fixer.py" legacy.docx --out dist/legacy_fixed.docx --preset cn-thesis-fudan --html dist/fix_compare.html
+python -X utf8 "<技能目录>/scripts/thesis_fixer.py" legacy.docx --out dist/legacy_fixed.docx --preset cn-thesis-fudan --fix-cjk --html dist/fix_compare.html
 ```

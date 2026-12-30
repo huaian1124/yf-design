@@ -18,7 +18,7 @@ COMMAND_GROUPS: tuple[tuple[str, tuple[tuple[str, str, str], ...]], ...] = (
     (
         "学术出版",
         (
-            ("paper", "paper_ingest.py", "Markdown 单源论文脚手架、OMML→LaTeX 双向无损反向导入（含 2/3 列公式表与多行/where 透传）与多端编排"),
+            ("paper", "paper_ingest.py", "Markdown 单源论文脚手架、DOCX/PDF/LaTeX 三端无损反向导入（import-docx/import-pdf/import-latex 含 OMML↔LaTeX）与多端编排"),
             ("docx", "docx_builder.py", "出版级 Word (.docx) / 高校学位论文排版、批注修订与母版审计"),
             ("pdf", "pdf_builder.py", "出版级 HTML/CSS Paged Media PDF（自动写入元数据）、Distill 网页论文、7 维出版预检与无损修复（audit-pub/fix-pub）及拆合/水印"),
             ("latex", "latex_builder.py", "LaTeX 25 模板（含 10 校学位论文、国际顶刊/顶会 ACL/CVPR/ICLR、NSFC、CV、Rebuttal 与 16:9 Beamer）校验与 Tectonic/XeLaTeX 编译"),
@@ -35,7 +35,7 @@ COMMAND_GROUPS: tuple[tuple[str, tuple[tuple[str, str, str], ...]], ...] = (
             ("table", "table_builder.py", "动态公式 XLSX 工作簿与学术三线表双向转换"),
             ("figure", "figure_chart.py", "300/600 DPI 顶刊 35 类全科与临床组学配图（含肿瘤瀑布/泳道/OncoPrint/GSEA/云雨图/单细胞/RCS/列线图/Circos/UpSet 等）与矢量架构图"),
             ("stats", "stats_engine.py", "科研统计自动假设检验、多重校正与效应量摘要"),
-            ("compose", "figure_composer.py", "期刊复合图组图器（Nature/Science/IEEE 物理栏宽、角标与比例尺）"),
+            ("compose", "figure_composer.py", "期刊复合图组图器（Nature/Science/IEEE 物理栏宽、角标/比例尺、布局审计与 --sarif）"),
             ("editorial-chart", "viz_editorial.py", "FT/Economist/McKinsey/Editorial 级零 CDN 商业 SVG 图表引擎（18 类数据故事图四件套导出）"),
             ("from-data", "data_to_chart.py", "原始 CSV/Excel 智能推断一键出图（商业/科研双引擎）与存量 Word/Excel 丑图无损高清替换"),
             ("storyboard", "viz_storyboard.py", "一页纸高管多图数据简报编排器（A4 打印 / 16:9 汇报，多图网格 + KPI 条 + 结论卡）"),
@@ -46,12 +46,12 @@ COMMAND_GROUPS: tuple[tuple[str, tuple[tuple[str, str, str], ...]], ...] = (
     (
         "海报与抠图",
         (
-            ("poster", "poster.py", "响应式海报构建、2K 导出、3mm 印前出血、N-up 拼版、CMYK 总墨量/分版/半调、PDF 印前体检、分层 PSD 与审美审计"),
+            ("poster", "poster.py", "响应式海报构建、2K 导出、几何防爆框 --auto-fit/--sarif、3mm 出血、N-up 拼版、CMYK 分版/半调、PDF 体检、分层 PSD 与审美审计"),
             ("factory", "poster_factory.py", "5 模板海报、商品实拍直出（product-flow）、6 渠道传播套件（campaign）与 CSV/JSON 数据合并批量印前（vdp-merge）"),
             ("studio", "poster_studio.py", "单文件离线海报可视化调参工作台与参考图抽色闭环"),
             ("cutout", "image_to_psd.py", "原生 ONNX/离线抠图去色溢、Reinhard 光影融合（harmonize）、位图矢量化（vectorize）、智能裁切、调色与 16 位蒙版 PSD"),
             ("mockup", "mockup_engine.py", "7 套 3D 透视与曲面棚拍样机（render）、4 套无缝矢量品牌底纹（pattern）、5 套 FEFCO 包装刀版图（dieline）与矢量条形码"),
-            ("cards", "social_cards.py", "商业社媒多页视觉卡片套组（小红书/IG/方卡/长信息图 4 风格 + PNG/PDF/分层 PSD）"),
+            ("cards", "social_cards.py", "商业社媒多页视觉卡片套组（小红书/IG/方卡/长信息图 4 风格 + 默认防切字 --auto-fit/--sarif + PNG/PDF/分层 PSD）"),
         ),
     ),
     (
@@ -66,13 +66,13 @@ COMMAND_GROUPS: tuple[tuple[str, tuple[tuple[str, str, str], ...]], ...] = (
     (
         "审美与审阅",
         (
-            ("palette", "palette.py", "OKLCH 策展色板、十阶色阶、WCAG 2.1 + APCA-W3 感知对比度与 Brettel-Viénot 色觉缺陷仿真（--cvd）"),
+            ("palette", "palette.py", "OKLCH 策展色板、十阶/Radix 12 阶色阶（--radix12）、Leonardo 对比度反解、WCAG 2.1 + APCA-W3 与 Brettel-Viénot CVD 仿真"),
             ("extract-palette", "extract_palette.py", "从标杆参考图抽取 OKLCH 配色方案"),
             ("audit-image", "aesthetic_audit.py", "图像灰度层次与视觉对比审计"),
             ("visual-diff", "visual_diff.py", "感知像素/目录/多页 PDF 视觉回归比对、动态遮罩与 v2 颜色指纹静默、跨版本趋势（history）与原子基线审批（approve）"),
-            ("ui-audit", "ui_audit.py", "网页/应用 UI 静态 + 浅/深色真浏览器 23 条门禁（R01–R20 + 可选 --focus-audit R21–R23）、CSS 健康度与令牌漂移（token-drift）"),
-            ("ui-kit", "ui_kit.py", "6 端令牌编译（compile-tokens）、DTCG 左移对比度修复与 SARIF（audit-tokens）、三端组件库、6 状态矩阵、演练场、文档站与简报站"),
-            ("ui-fix", "ui_refiner.py", "存量 AI 味网页/目录一键无损自动改版（APCA 护栏、动效降级、320px 修复与批改对比报告）"),
+            ("ui-audit", "ui_audit.py", "网页/应用 UI 静态 + 浅/深色真浏览器 25 条门禁（R01–R25 含 --focus-audit 与 WAI-ARIA 1.2）、CSS 健康度、令牌漂移与 --sarif"),
+            ("ui-kit", "ui_kit.py", "6 端令牌编译（compile-tokens --output-references）、DTCG 左移对比度修复与 SARIF（audit-tokens）、三端组件库、6 状态矩阵、演练场、文档站与简报站"),
+            ("ui-fix", "ui_refiner.py", "存量 AI 味网页/目录一键无损自动改版（R01–R25 语义与无障碍全闭环、APCA 护栏、320px 修复、--sarif 与批改对比报告）"),
             ("review", "review_board.py", "单文件离线交互式双模式图钉批注交付审阅看板 v4（三视图切换 + 坐标落针批注 + review_annotations.json 闭环）"),
         ),
     ),
