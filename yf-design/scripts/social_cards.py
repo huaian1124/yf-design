@@ -1965,6 +1965,9 @@ def init_cards_spec(
     return spec
 
 
+CARD_AUDIT_SELECTOR = "h1,h2,h3,p,li,.card-title,.card-body,.quote-text,.stat-val"
+
+
 def render_cards_deck(
     spec: dict[str, Any],
     out_dir: Path | str,
@@ -1978,6 +1981,9 @@ def render_cards_deck(
     export_pdf: bool = True,
     export_psd: bool = False,
     psd_grouped: bool = False,
+    auto_fit: bool = True,
+    strict_layout: bool = False,
+    sarif_out: Path | str | None = None,
 ) -> dict[str, Any]:
     """单次 Chromium 会话渲染整套多页社媒卡片或垂直长信息图，支持 DOM 溢出自愈、PDF 合订、总览拼图与分层/分组 PSD。"""
     chosen_fmt = str(fmt or spec.get("format") or "xiaohongshu").strip().lower()
@@ -2033,6 +2039,9 @@ def render_cards_deck(
     page_records: list[dict[str, Any]] = []
     png_paths: list[Path] = []
     psd_paths: list[Path] = []
+    layout_issues: list[dict[str, Any]] = []
+    layout_pages: list[dict[str, Any]] = []
+    from _poster_audit import audit_poster_geometry, auto_fit_poster_dom, export_poster_sarif
 
     with open_browser() as browser:
         if auto_height:
@@ -2109,8 +2118,24 @@ def render_cards_deck(
                     page.evaluate("document.fonts.ready")
                     dom_info = page.evaluate(dom_check_js)
                     scale_applied = 1.0
+                    fit_meta: dict[str, Any] | None = None
                     overflow_fixed = False
-                    if dom_info["overflow"]:
+                    if auto_fit:
+                        pre_audit = audit_poster_geometry(
+                            page,
+                            root_selector="[data-yf-poster]",
+                            field_selector=CARD_AUDIT_SELECTOR,
+                        )
+                        if pre_audit["error_count"] > 0:
+                            fit_meta = auto_fit_poster_dom(
+                                page,
+                                root_selector="[data-yf-poster]",
+                                field_selector=CARD_AUDIT_SELECTOR,
+                            )
+                            if fit_meta["applied"]:
+                                overflow_fixed = True
+                        dom_info = page.evaluate(dom_check_js)
+                    if auto_fit and dom_info["overflow"]:
                         for factor in SHRINK_FACTORS:
                             page.evaluate(
                                 "(f) => document.documentElement.style.setProperty('--card-scale', String(f))",
@@ -2127,6 +2152,23 @@ def render_cards_deck(
                             1,
                         )
                     html_path = html_dir / f"card-{idx:02d}.html"
+                    page_audit = audit_poster_geometry(
+                        page,
+                        root_selector="[data-yf-poster]",
+                        field_selector=CARD_AUDIT_SELECTOR,
+                    )
+                    for iss in page_audit.get("issues", []):
+                        annotated = dict(iss)
+                        annotated["file"] = str(html_path)
+                        annotated["page"] = idx
+                        layout_issues.append(annotated)
+                    layout_pages.append({
+                        "index": idx,
+                        "passed": page_audit["passed"],
+                        "error_count": page_audit["error_count"],
+                        "warning_count": page_audit["warning_count"],
+                        "auto_fit_applied": bool(fit_meta and fit_meta["applied"]),
+                    })
                     html_path.write_text(html_str, encoding="utf-8")
 
                     poster_loc = page.locator("[data-yf-poster]")
@@ -2145,6 +2187,7 @@ def render_cards_deck(
                         "scale_applied": scale_applied,
                         "overflow_fixed": overflow_fixed,
                         "dom_check": dom_info,
+                        "layout_audit": page_audit,
                     }
                     if export_psd:
                         psd_dir.mkdir(parents=True, exist_ok=True)
@@ -2174,7 +2217,26 @@ def render_cards_deck(
             page_labels=grid_labels,
         )
 
+    layout_error_count = sum(1 for item in layout_issues if item.get("severity") == "error")
+    layout_warning_count = sum(1 for item in layout_issues if item.get("severity") == "warning")
+    layout_audit_summary: dict[str, Any] = {
+        "passed": layout_error_count == 0,
+        "error_count": layout_error_count,
+        "warning_count": layout_warning_count,
+        "pages": layout_pages,
+        "issues": layout_issues,
+    }
+    sarif_saved: Path | None = None
+    if sarif_out is not None:
+        sarif_saved = export_poster_sarif(
+            layout_issues,
+            out_root / "cards-deck.html",
+            sarif_out,
+            tool_name="yf-design-cards-audit",
+        )
     manifest: dict[str, Any] = {
+        "layout_audit": layout_audit_summary,
+        "sarif": str(sarif_saved) if sarif_saved else None,
         "ok": True,
         "title": series_title,
         "format": chosen_fmt,
@@ -2192,6 +2254,8 @@ def render_cards_deck(
     }
     manifest_path = write_json(out_root / "cards_manifest.json", manifest)
     manifest["manifest"] = str(manifest_path)
+    if strict_layout and layout_error_count > 0:
+        raise RuntimeError(f"社媒卡片存在 {layout_error_count} 个 error 级几何裁切问题（PST001），strict_layout 已阻断。")
     return manifest
 
 
@@ -2208,6 +2272,9 @@ def build_social_cards(
     pdf: bool = True,
     psd: bool = False,
     psd_grouped: bool = False,
+    auto_fit: bool = True,
+    strict_layout: bool = False,
+    sarif_out: Path | str | None = None,
     export_pdf: bool | None = None,
     export_psd: bool | None = None,
 ) -> dict[str, Any]:
@@ -2224,6 +2291,9 @@ def build_social_cards(
         export_pdf=pdf if export_pdf is None else export_pdf,
         export_psd=psd if export_psd is None else export_psd,
         psd_grouped=psd_grouped,
+        auto_fit=auto_fit,
+        strict_layout=strict_layout,
+        sarif_out=sarif_out,
     )
 
 
@@ -2255,6 +2325,9 @@ def main(argv: list[str] | None = None) -> int:
     p_build.add_argument("--no-pdf", action="store_true", help="跳过合订 PDF 生成")
     p_build.add_argument("--psd", action="store_true", help="同步导出每页可编辑分层 PSD")
     p_build.add_argument("--psd-grouped", action="store_true", help="导出真 Photoshop 图层组文件夹（lsct）分组 PSD")
+    p_build.add_argument("--no-auto-fit", action="store_true", help="关闭固定画幅卡片的自动缩字防裁切自愈")
+    p_build.add_argument("--strict-layout", action="store_true", help="存在 error 级几何裁切（PST001）时以非 0 状态阻断")
+    p_build.add_argument("--sarif", type=Path, default=None, help="导出几何排版审计 OASIS SARIF 2.1.0 JSON 文件")
     p_build.add_argument("--json", dest="as_json", action="store_true")
 
     args = parser.parse_args(argv)
@@ -2300,6 +2373,9 @@ def main(argv: list[str] | None = None) -> int:
         export_pdf=not args.no_pdf,
         export_psd=args.psd,
         psd_grouped=args.psd_grouped,
+        auto_fit=not args.no_auto_fit,
+        strict_layout=args.strict_layout,
+        sarif_out=args.sarif,
     )
     if args.as_json:
         print(json.dumps(manifest, ensure_ascii=False, indent=2))

@@ -170,6 +170,18 @@ def _is_text_collectible(t: Any) -> bool:
     return True
 
 
+def _text_only_window_extent(t: Any, renderer: Any) -> Any:
+    """获取纯文本的渲染像素包围盒；对 Annotation 跳过 arrow_patch 矩形避免把引线误判为文字重叠。"""
+    try:
+        from matplotlib.text import Annotation, Text
+
+        if isinstance(t, Annotation):
+            return Text.get_window_extent(t, renderer=renderer)
+    except Exception:
+        pass
+    return t.get_window_extent(renderer=renderer)
+
+
 def _collect_visible_texts(fig: Any, renderer: Any) -> list[dict[str, Any]]:
     """收集图中所有可见且非空的 Text 对象及其像素包围盒与角色信息。"""
     seen_ids: set[int] = set()
@@ -182,7 +194,7 @@ def _collect_visible_texts(fig: Any, renderer: Any) -> list[dict[str, Any]]:
         if tid in seen_ids:
             return
         try:
-            bbox = t.get_window_extent(renderer=renderer)
+            bbox = _text_only_window_extent(t, renderer)
         except Exception:
             return
         if bbox is None:
@@ -507,6 +519,160 @@ def _count_padded_overlaps(
     return overlaps
 
 
+_CVD_SAFE_CANDIDATES: tuple[str, ...] = (
+    "#0072B2",
+    "#E69F00",
+    "#009E73",
+    "#CC79A7",
+    "#56B4E9",
+    "#D55E00",
+    "#F0E442",
+    "#332288",
+    "#88CCEE",
+    "#44AA99",
+    "#117733",
+    "#999933",
+    "#000000",
+)
+
+
+def _cvd_pair_distance(c1: str, c2: str) -> float | None:
+    """计算两色在绿色盲 (deuteranopia) 仿真下的 ΔE76 距离。"""
+    if _palette is None or not hasattr(_palette, "simulate_cvd") or not hasattr(_palette, "delta_e_lab"):
+        return None
+    s1 = _palette.simulate_cvd(c1, "deuteranopia")
+    s2 = _palette.simulate_cvd(c2, "deuteranopia")
+    return float(_palette.delta_e_lab(s1, s2))
+
+
+def heal_cvd_palette(
+    colors: list[str],
+    *,
+    min_delta_e: float = 18.0,
+) -> dict[str, Any]:
+    """对存在红绿色盲冲突的色板执行贪心最小替换自愈，尽量保留非冲突色。"""
+    original = [str(c).strip() for c in colors]
+    before_issues = _check_cvd_palette(original)
+    if (
+        not before_issues
+        or _palette is None
+        or not hasattr(_palette, "simulate_cvd")
+        or not hasattr(_palette, "delta_e_lab")
+    ):
+        return {
+            "changed": False,
+            "original": original,
+            "healed": list(original),
+            "mapping": {},
+            "before_issues": len(before_issues),
+            "after_issues": len(before_issues),
+        }
+
+    healed = list(original)
+    mapping: dict[str, str] = {}
+    n = len(healed)
+    threshold = float(min_delta_e)
+
+    def _pick_replacement(idx: int) -> str:
+        old_color = healed[idx]
+        used_other = {healed[k].upper() for k in range(n) if k != idx}
+        neighbor_indices = [k for k in (idx - 1, idx + 1) if 0 <= k < n]
+        other_indices = [k for k in range(n) if k != idx]
+
+        best_cand: str | None = None
+        best_key: tuple[int, int, float, float] | None = None
+        for cand in _CVD_SAFE_CANDIDATES:
+            if cand.upper() == old_color.upper():
+                continue
+            cand_dist_to_old = float(_palette.delta_e_lab(old_color, cand))
+            neighbor_dists = [
+                _cvd_pair_distance(cand, healed[k]) or 0.0 for k in neighbor_indices
+            ]
+            other_dists = [
+                _cvd_pair_distance(cand, healed[k]) or 0.0 for k in other_indices
+            ]
+            min_neighbor = min(neighbor_dists) if neighbor_dists else 999.0
+            min_other = min(other_dists) if other_dists else 999.0
+            is_unused = 1 if cand.upper() not in used_other else 0
+            meets_threshold = 1 if min_neighbor >= threshold else 0
+            if meets_threshold:
+                score_key = (1, is_unused, -cand_dist_to_old, min_other)
+            else:
+                score_key = (0, is_unused, min_neighbor, min_other)
+            if best_key is None or score_key > best_key:
+                best_key = score_key
+                best_cand = cand
+        return best_cand or old_color
+
+    max_rounds = max(8, n * 3)
+    for _ in range(max_rounds):
+        conflict_idx: int | None = None
+        for i in range(n - 1):
+            dist = _cvd_pair_distance(healed[i], healed[i + 1])
+            if dist is not None and dist < threshold:
+                conflict_idx = i + 1
+                break
+        if conflict_idx is None and not _check_cvd_palette(healed):
+            break
+        if conflict_idx is None:
+            raw_issues = _check_cvd_palette(healed)
+            if not raw_issues:
+                break
+            pair = raw_issues[0].get("color_pair") or []
+            if len(pair) == 2 and pair[1] in healed:
+                conflict_idx = healed.index(pair[1])
+            else:
+                break
+        old_val = original[conflict_idx]
+        new_val = _pick_replacement(conflict_idx)
+        if new_val.upper() == healed[conflict_idx].upper():
+            break
+        healed[conflict_idx] = new_val
+        if new_val.upper() != old_val.upper():
+            mapping[old_val] = new_val
+
+    after_issues = _check_cvd_palette(healed)
+    return {
+        "changed": healed != original,
+        "original": original,
+        "healed": healed,
+        "mapping": mapping,
+        "before_issues": len(before_issues),
+        "after_issues": len(after_issues),
+    }
+
+
+def _is_data_annotation(t: Any) -> bool:
+    """判断是否为 xycoords='data'（或元组含 'data'）的 Matplotlib Annotation。"""
+    try:
+        from matplotlib.text import Annotation
+    except Exception:
+        return False
+    if not isinstance(t, Annotation):
+        return False
+    xycoords = getattr(t, "xycoords", None)
+    if isinstance(xycoords, str):
+        return xycoords.strip().lower() == "data"
+    if isinstance(xycoords, tuple) and xycoords:
+        return any(isinstance(c, str) and c.strip().lower() == "data" for c in xycoords)
+    return False
+
+
+def _get_annotation_textcoords(ann: Any) -> str:
+    """读取 Annotation 的 textcoords / anncoords 字符串（小写）。"""
+    tc = None
+    if hasattr(ann, "get_anncoords"):
+        try:
+            tc = ann.get_anncoords()
+        except Exception:
+            tc = None
+    if tc is None:
+        tc = getattr(ann, "textcoords", None)
+    if isinstance(tc, str):
+        return tc.strip().lower()
+    return ""
+
+
 def repel_figure_labels(
     fig: Any,
     *,
@@ -549,14 +715,30 @@ def repel_figure_labels(
             if not _is_text_collectible(t):
                 continue
             try:
-                trans = t.get_transform()
-                if trans is not ax.transData and trans != ax.transData:
+                is_ann = _is_data_annotation(t)
+                anncoords = ""
+                if is_ann:
+                    xy = t.xy
+                    ox, oy = float(xy[0]), float(xy[1])
+                    anncoords = _get_annotation_textcoords(t)
+                    if anncoords not in ("offset points", "offset pixels", "data", ""):
+                        continue
+                    orig_pos = t.get_position()
+                    pos_x, pos_y = float(orig_pos[0]), float(orig_pos[1])
+                    if not (math.isfinite(ox) and math.isfinite(oy) and math.isfinite(pos_x) and math.isfinite(pos_y)):
+                        continue
+                else:
+                    trans = t.get_transform()
+                    if trans is not ax.transData:
+                        continue
+                    _pos_check = t.get_position()
+                    ox, oy = float(_pos_check[0]), float(_pos_check[1])
+                    pos_x, pos_y = ox, oy
+                    if not (math.isfinite(ox) and math.isfinite(oy)):
+                        continue
+                if not is_ann and (t.get_transform() is not ax.transData and t.get_transform() != ax.transData):
                     continue
-                pos = t.get_position()
-                ox, oy = float(pos[0]), float(pos[1])
-                if not (math.isfinite(ox) and math.isfinite(oy)):
-                    continue
-                bbox = t.get_window_extent(renderer=renderer)
+                bbox = _text_only_window_extent(t, renderer)
                 if bbox is None:
                     continue
                 bx0, by0, bx1, by1 = (
@@ -580,6 +762,11 @@ def repel_figure_labels(
 
             items.append({
                 "obj": t,
+                "is_ann": is_ann,
+                "anncoords": anncoords,
+                "ox": ox,
+                "oy": oy,
+                "orig_pos": (pos_x, pos_y),
                 "ox": ox,
                 "oy": oy,
                 "orig_px": (opx, opy),
@@ -710,6 +897,58 @@ def repel_figure_labels(
 
         for ai in items:
             opx, opy = ai["orig_px"]
+            t = ai["obj"]
+            if ai.get("is_ann"):
+                shift_px_x = ai["cx"] - ai["orig_cx"]
+                shift_px_y = ai["cy"] - ai["orig_cy"]
+                move_dist = math.hypot(shift_px_x, shift_px_y)
+                if move_dist < 0.5:
+                    continue
+                anncoords = ai.get("anncoords", "")
+                orig_px_pos_x, orig_px_pos_y = ai["orig_pos"]
+                if anncoords == "offset points":
+                    pt_per_px = 72.0 / fig_dpi
+                    new_x = orig_px_pos_x + shift_px_x * pt_per_px
+                    new_y = orig_px_pos_y + shift_px_y * pt_per_px
+                elif anncoords == "offset pixels":
+                    new_x = orig_px_pos_x + shift_px_x
+                    new_y = orig_px_pos_y + shift_px_y
+                else:
+                    orig_text_px = ax.transData.transform((orig_px_pos_x, orig_px_pos_y))
+                    new_data = inv_trans.transform((
+                        float(orig_text_px[0]) + shift_px_x,
+                        float(orig_text_px[1]) + shift_px_y,
+                    ))
+                    new_x, new_y = float(new_data[0]), float(new_data[1])
+                if not (math.isfinite(new_x) and math.isfinite(new_y)):
+                    continue
+                t.set_position((new_x, new_y))
+                total_moved += 1
+                if draw_leaders and move_dist >= eff_leader_min_px and getattr(t, "arrowprops", None) is None:
+                    leader_props = {
+                        "arrowstyle": "-",
+                        "color": "#6B7280",
+                        "lw": 0.75,
+                        "alpha": 0.82,
+                        "shrinkA": 2,
+                        "shrinkB": 2,
+                    }
+                    t.arrowprops = dict(leader_props)
+                    if not hasattr(t, "_arrow_relpos"):
+                        t._arrow_relpos = (0.5, 0.5)
+                    if getattr(t, "arrow_patch", None) is None:
+                        from matplotlib.patches import FancyArrowPatch
+                        from matplotlib.transforms import IdentityTransform
+
+                        patch = FancyArrowPatch((0.0, 0.0), (0.0, 0.0), **leader_props)
+                        patch.set_figure(fig)
+                        patch.set_transform(IdentityTransform())
+                        patch.set_clip_box(ax.bbox)
+                        patch.set_clip_on(True)
+                        patch.set_zorder(max(1.0, float(t.get_zorder() or 3.0) - 0.5))
+                        t.arrow_patch = patch
+                    total_leaders += 1
+                continue
             new_anchor_px_x = ai["cx"] - ai["dx_anchor"]
             new_anchor_px_y = ai["cy"] - ai["dy_anchor"]
             move_dist = math.hypot(new_anchor_px_x - opx, new_anchor_px_y - opy)
@@ -764,6 +1003,8 @@ def repel_figure_labels(
 def auto_heal_figure_layout(
     fig: Any,
     initial_audit: dict[str, Any] | None = None,
+    *,
+    heal_cvd: bool = False,
     **audit_kwargs: Any,
 ) -> dict[str, Any]:
     """针对 X 轴刻度碰撞与画布裁切自动执行两阶段渐进式自愈并复检。"""
@@ -771,6 +1012,7 @@ def auto_heal_figure_layout(
     before_overlap_pairs = int(audit.get("overlap_pairs", 0))
     heal_actions: list[str] = []
     repel_stats: dict[str, Any] | None = None
+    cvd_heal: dict[str, Any] | None = None
 
     axes = list(getattr(fig, "axes", []))
 
@@ -815,6 +1057,16 @@ def auto_heal_figure_layout(
         heal_actions.append("expand figure margins (+0.04) to avoid text clipping")
         audit = audit_figure_layout(fig, **audit_kwargs)
 
+    if heal_cvd and any(item.get("code") == "FIG004-CVD-PALETTE" for item in audit.get("issues", [])):
+        pal_colors = audit_kwargs.get("palette_colors")
+        if pal_colors:
+            cvd_heal = heal_cvd_palette(list(pal_colors))
+            if cvd_heal.get("changed"):
+                heal_actions.append(f"heal_cvd_palette: replaced {len(cvd_heal['mapping'])} color(s)")
+                healed_kwargs = dict(audit_kwargs)
+                healed_kwargs["palette_colors"] = cvd_heal["healed"]
+                audit = audit_figure_layout(fig, **healed_kwargs)
+
     result = dict(audit)
     result["auto_healed"] = bool(heal_actions)
     result["heal_actions"] = heal_actions
@@ -822,6 +1074,8 @@ def auto_heal_figure_layout(
     result["after_overlap_pairs"] = int(audit.get("overlap_pairs", 0))
     if repel_stats is not None:
         result["repel_stats"] = repel_stats
+    if cvd_heal is not None:
+        result["cvd_heal"] = cvd_heal
     return result
 
 

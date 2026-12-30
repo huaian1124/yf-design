@@ -3,7 +3,7 @@
 ## 商业社媒多页视觉卡片与长信息图（`scripts/social_cards.py` / `yf_design.py cards`）
 
 - **4 画幅 × 4 艺术母版 × 5 页型**：支持 `xiaohongshu`（`1080×1440` 3:4）、`instagram`（`1080×1350` 4:5）、`square`（`1080×1080` 1:1）与 `long-infographic`（`1080×auto` 公众号/知乎垂直长图），覆盖 `editorial-magazine`、`swiss-grid`、`data-infographic`（内嵌矢量 SVG 趋势折线/对比条形图）与 `product-showcase` 4 套编辑级母版，混排 `cover`/`points`/`data`/`compare`/`cta`（含矢量 QR 码）。
-- **单次 Chromium 批量直出、商图直嵌与溢出自愈**：自动监测每页 DOM 溢出并多档自适应收敛字号；`data`/`chart` 页支持直接传入 `chart_spec`（`viz_editorial.py` 14 类矢量商图）或 `data_path`（`.csv`/`.xlsx` 自动推断），一次性产出高清 PNG、合订多页 PDF、总览拼图 `overview-grid.png`、`cards_manifest.json` 及可选 `--psd --psd-grouped` 真分组 PSD；支持 `--reference-image` 参考图抽色套用。
+- **单次 Chromium 批量直出、商图直嵌与 `--auto-fit` 几何防爆框**：自动监测每页 DOM 溢出并支持 `--auto-fit` 多档自适应收敛字号与间距防爆框；`data`/`chart` 页支持直接传入 `chart_spec`（`viz_editorial.py` 14 类矢量商图）或 `data_path`（`.csv`/`.xlsx` 自动推断），一次性产出高清 PNG、合订多页 PDF、总览拼图 `overview-grid.png`、`cards_manifest.json` 及可选 `--psd --psd-grouped` 真分组 PSD；支持 `--reference-image` 参考图抽色套用。
 
 ## 5 模板工厂、商品实拍直出闭环（`product-flow`）、印前出血与离线调参
 

@@ -2280,6 +2280,10 @@ def render(
     tac_heatmap_out: Path | None = None,
     separate_cmyk: bool = False,
     cmyk_proof_out: Path | None = None,
+    auto_fit: bool = False,
+    min_font_px: float = 12.0,
+    sarif_out: Path | None = None,
+    source_path: Path | str | None = None,
 ) -> dict[str, bytes]:
     with open_browser() as browser:
         return render_in_browser(
@@ -2290,6 +2294,8 @@ def render(
             prepress_swatches=prepress_swatches, check_tac=check_tac,
             max_tac_pct=max_tac_pct, tac_heatmap_out=tac_heatmap_out,
             separate_cmyk=separate_cmyk, cmyk_proof_out=cmyk_proof_out,
+            auto_fit=auto_fit, min_font_px=min_font_px,
+            sarif_out=sarif_out, source_path=source_path,
         )
 
 
@@ -2314,6 +2320,10 @@ def render_in_browser(
     tac_heatmap_out: Path | None = None,
     separate_cmyk: bool = False,
     cmyk_proof_out: Path | None = None,
+    auto_fit: bool = False,
+    min_font_px: float = 12.0,
+    sarif_out: Path | None = None,
+    source_path: Path | str | None = None,
 ) -> dict[str, bytes]:
     dpr = max(1.0, float(scale))
     page = browser.new_page(viewport=size.viewport, offline=True, device_scale_factor=dpr)
@@ -2322,6 +2332,34 @@ def render_in_browser(
         page.emulate_media(media="screen")
         page.evaluate("document.fonts.ready")
         page.add_style_tag(content="#yf-image-editor{display:none!important}")
+        from _poster_audit import audit_poster_geometry, auto_fit_poster_dom, export_poster_sarif
+
+        if auto_fit:
+            fit_res = auto_fit_poster_dom(page, min_font_px=min_font_px)
+            geom_audit = fit_res["after"]
+            if report is not None:
+                report["auto_fit"] = fit_res
+                report["geometry_audit"] = geom_audit
+            if sarif_out is not None:
+                sarif_file = export_poster_sarif(
+                    geom_audit,
+                    source_path or "poster.html",
+                    sarif_out,
+                )
+                if report is not None:
+                    report["sarif_out"] = str(sarif_file)
+        elif sarif_out is not None or report is not None:
+            geom_audit = audit_poster_geometry(page)
+            if report is not None:
+                report["geometry_audit"] = geom_audit
+            if sarif_out is not None:
+                sarif_file = export_poster_sarif(
+                    geom_audit,
+                    source_path or "poster.html",
+                    sarif_out,
+                )
+                if report is not None:
+                    report["sarif_out"] = str(sarif_file)
         issues = page.evaluate("""() => {
             const poster = document.querySelector('[data-yf-poster]');
             const box = poster.getBoundingClientRect();
@@ -2603,6 +2641,9 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--separate-cmyk", action="store_true", help="导出 CMYK 四色印版分色与总墨量校样图（GCR 近似）")
     parser.add_argument("--max-tac-pct", type=float, default=300.0, help="印前总墨量上限百分比（默认 300.0）")
     parser.add_argument("--doctor", action="store_true", help="测试当前环境能否实际启动 Chromium")
+    parser.add_argument("--auto-fit", action="store_true", help="自动缩字自愈溢出的可编辑文本字段（PST001）")
+    parser.add_argument("--min-font-px", type=float, default=12.0, help="auto-fit 缩字自愈的最小字号下限（像素，默认 12.0）")
+    parser.add_argument("--sarif", type=Path, default=None, help="导出几何排版审计 OASIS SARIF 2.1.0 JSON 文件")
     args = parser.parse_args(raw_argv)
     if args.json:
         configure_utf8_stdio()
@@ -2695,6 +2736,8 @@ def main(argv: list[str] | None = None) -> None:
             (args.formats != ("html",))
             or args.audit_aesthetic
             or args.strict_aesthetic
+            or args.auto_fit
+            or (args.sarif is not None)
             or (args.bleed_mm > 0)
             or args.crop_marks
             or args.check_tac
@@ -2720,6 +2763,10 @@ def main(argv: list[str] | None = None) -> None:
                         tac_heatmap_out=tac_heatmap_path,
                         separate_cmyk=args.separate_cmyk,
                         cmyk_proof_out=cmyk_proof_path,
+                        auto_fit=args.auto_fit,
+                        min_font_px=args.min_font_px,
+                        sarif_out=args.sarif,
+                        source_path=args.source,
                     ))
                 data["renders"].append(receipt)
                 out.mkdir(parents=True, exist_ok=True)

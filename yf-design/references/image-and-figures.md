@@ -23,7 +23,7 @@
 - **科研统计引擎与临床基线 Table 1（`scripts/stats_engine.py`）**：覆盖 Welch/Student/Paired t、Mann-Whitney/Wilcoxon、ANOVA/Kruskal + Holm/Bonferroni/FDR-BH + `auto` 诊断、ROC/PR Bootstrap、混淆矩阵、Kaplan-Meier/Log-Rank、Bland-Altman 与 PCA 置信椭圆；新增 **`table1`（`build_table1`，对标 `tableone`）**，自动分型连续/分类变量、Shapiro-Wilk 正态分流（Mean±SD vs Median[IQR]）、卡方/Fisher 精确检验与 SMD 标准化均数差，一步输出出版级三线表至 **Markdown / LaTeX `booktabs` / Word `.docx` / `.xlsx`**。
 - **矢量架构/流程图（`type: "diagram"` + `scripts/diagram_layout.py`）**：支持 `layout: "layered"`（`direction: "LR"|"TB"`）无坐标 Sugiyama 分层 DAG 自动布局、4 轮重心去交叉、`groups` 分组泳道容器、多端口分散附着、跨层/反馈回路圆角正交走廊（0 穿模校验）与防压线边标签。
 - **期刊复合图组图器（`scripts/figure_composer.py` / `yf_design.py compose`）**：内置 11 套顶刊物理毫米栏宽预设（Nature/Science/Cell/IEEE/`cn-thesis`），支持光栅/PDF/SVG 与全部 **35 类内联 `chart_spec`** 跨行跨列拼图、外置防遮挡顶对齐角标、自动反色物理比例尺、有效印刷 DPI 预检及 `--stats-table-md` / `--stats-table-tex` 一键导出统计三线表附表。
-- **渲染后几何布局自检与自动避让（v5.40.0）**：`figure` 支持 `FIG001–FIG004` 几何布局自检（文本重叠、裁切越界、标签碰撞与拥挤度检测）与自动避让微调，CLI 提供 `--strict-layout`（阻塞硬失败）与 `--sarif <path>`（导出 OASIS SARIF 2.1.0）；v5.41.0 增补科研图点标注物理斥力避让与自动细引线（`adjustText` 级自愈）。
+- **渲染后几何布局自检、全谱系避让与色盲自愈（v5.42.0）**：`figure` 与 `compose` 支持 `FIG001–FIG004` 几何布局自检（文本重叠、裁切越界、标签碰撞与拥挤度检测）、科研全谱系点标注物理斥力避让与自动细引线（`adjustText` 级自愈），以及色盲安全配色自愈（CVD ΔE 校正）；CLI 提供 `--strict-layout`（阻塞硬失败）与 `--sarif <path>`（导出 OASIS SARIF 2.1.0）。
 
 ## 常用命令
 

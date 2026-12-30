@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import html
+from html.parser import HTMLParser
 import json
 from pathlib import Path
 import re
@@ -15,6 +16,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from _common import configure_utf8_stdio
+from _ui_audit import aria_semantics as _aria_sem
 import _diagnostics
 import palette
 import ui_audit
@@ -743,6 +745,581 @@ def _fix_positive_tabindex(html_text: str, stats: dict[str, int]) -> str:
     return _SCRIPT_STYLE_OR_OPEN_TAG_RE.sub(_repl_tag, html_text)
 
 
+_REFINER_IDREF_ATTRS: frozenset[str] = _aria_sem._IDREF_ATTRS | frozenset({"aria-owns"})
+_INTERACTIVE_TAGS: frozenset[str] = frozenset({"button", "a", "input", "select", "textarea"})
+_INTERACTIVE_ROLES: frozenset[str] = frozenset({
+    "button", "link", "tab", "menuitem", "checkbox", "radio", "switch", "combobox",
+})
+_BOOL_TRUE_TOKENS: frozenset[str] = frozenset({"yes", "1", "on", "y", "t", "enabled", "checked"})
+_BOOL_FALSE_TOKENS: frozenset[str] = frozenset({"no", "0", "off", "n", "f", "disabled", "unchecked", ""})
+_TRISTATE_MIXED_TOKENS: frozenset[str] = frozenset({"indeterminate", "partial", "both", "half"})
+_ARIA_LIVE_ASSERTIVE: frozenset[str] = frozenset({"high", "loud", "urgent", "error", "alert", "immediate", "critical"})
+_ARIA_LIVE_OFF: frozenset[str] = frozenset({"none", "silent", "quiet", "mute", "false", "0"})
+_ARIA_CURRENT_PAGE: frozenset[str] = frozenset({"yes", "1", "on", "active", "selected", "current"})
+_ARIA_CURRENT_FALSE: frozenset[str] = frozenset({"no", "0", "off", "inactive", "none"})
+
+
+def _levenshtein(a: str, b: str) -> int:
+    """Pure-stdlib Levenshtein edit distance for WAI-ARIA 1.2 attribute correction."""
+    if a == b:
+        return 0
+    if not a:
+        return len(b)
+    if not b:
+        return len(a)
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, start=1):
+        curr = [i]
+        for j, cb in enumerate(b, start=1):
+            cost = 0 if ca == cb else 1
+            curr.append(min(curr[j - 1] + 1, prev[j] + 1, prev[j - 1] + cost))
+        prev = curr
+    return prev[-1]
+
+
+def _closest_valid_aria_attr(attr_name: str, max_dist: int = 2) -> str | None:
+    """Return the unique closest valid WAI-ARIA 1.2 attribute within edit distance <= max_dist."""
+    best_dist = max_dist + 1
+    best_cands: list[str] = []
+    for cand in sorted(_aria_sem.VALID_ARIA_ATTRS):
+        if abs(len(cand) - len(attr_name)) > max_dist:
+            continue
+        d = _levenshtein(attr_name, cand)
+        if d < best_dist:
+            best_dist = d
+            best_cands = [cand]
+        elif d == best_dist:
+            best_cands.append(cand)
+    if best_dist <= max_dist and len(best_cands) == 1:
+        return best_cands[0]
+    return None
+
+
+def _normalize_aria_value(attr_name: str, raw_val: str, *, tag: str) -> str | None:
+    """Normalize invalid boolean/tristate/enum ARIA values. Returns new value or None if already valid."""
+    val = raw_val.strip()
+    if val and _aria_sem._is_template_expr(val):
+        return None
+    low = val.lower()
+    if attr_name in _aria_sem._BOOL_ATTRS:
+        if low in {"true", "false"}:
+            return None
+        if low in _BOOL_TRUE_TOKENS:
+            return "true"
+        return "false"
+    if attr_name in _aria_sem._TRISTATE_ATTRS:
+        if low in {"true", "false", "mixed"}:
+            return None
+        if low in _TRISTATE_MIXED_TOKENS:
+            return "mixed"
+        if low in _BOOL_TRUE_TOKENS or low == "pressed":
+            return "true"
+        return "false"
+    if attr_name in _aria_sem._ENUM_ATTRS:
+        allowed = _aria_sem._ENUM_ATTRS[attr_name]
+        if low in allowed:
+            return None
+        if attr_name == "aria-live":
+            if low in _ARIA_LIVE_ASSERTIVE:
+                return "assertive"
+            if low in _ARIA_LIVE_OFF:
+                return "off"
+            return "polite"
+        if attr_name == "aria-current":
+            if low in _ARIA_CURRENT_FALSE:
+                return "false"
+            if low in _ARIA_CURRENT_PAGE:
+                return "page" if tag == "a" else "true"
+            return "true"
+        if attr_name == "aria-orientation":
+            if low in {"col", "column", "v", "vert", "portrait", "y"}:
+                return "vertical"
+            return "horizontal"
+        if attr_name == "aria-sort":
+            if low in {"asc", "up"}:
+                return "ascending"
+            if low in {"desc", "down"}:
+                return "descending"
+            if low in _ARIA_CURRENT_FALSE or low == "":
+                return "none"
+            return "other"
+        if attr_name == "aria-haspopup":
+            if low in _BOOL_FALSE_TOKENS or low == "none":
+                return "false"
+            if low in {"popup", "modal"}:
+                return "dialog"
+            if low in {"dropdown", "select"}:
+                return "listbox"
+            return "true"
+        if attr_name == "aria-autocomplete":
+            if low in {"suggest", "dropdown"}:
+                return "list"
+            return "none"
+        if attr_name == "aria-invalid":
+            if low in _BOOL_FALSE_TOKENS or low in {"ok", "valid"}:
+                return "false"
+            return "true"
+    return None
+
+
+def _build_line_starts(text: str) -> list[int]:
+    starts = [0]
+    for m in re.finditer(r"\n", text):
+        starts.append(m.end())
+    return starts
+
+
+def _render_open_tag(tag_name: str, attrs: list[tuple[str, str | None]], *, self_closing: bool = False) -> str:
+    parts = [f"<{tag_name}"]
+    for k, v in attrs:
+        if v is None:
+            parts.append(f" {k}")
+        else:
+            escaped = html.escape(v, quote=True)
+            parts.append(f' {k}="{escaped}"')
+    parts.append(" />" if self_closing else ">")
+    return "".join(parts)
+
+
+class _R24R25ScanParser(HTMLParser):
+    """Single-pass HTML span collector for R24 heading outline & R25 ARIA/landmark repair."""
+
+    def __init__(self, html_text: str) -> None:
+        super().__init__(convert_charrefs=True)
+        self.html_text = html_text
+        self._line_starts = _build_line_starts(html_text)
+        self._skip_stack: list[str] = []
+        self._hidden_depth: int = 0
+        self._hidden_stack: list[tuple[str, bool]] = []
+        self._svg_depth: int = 0
+        self._svg_title_depth: int = 0
+
+        self.doc_ids: set[str] = set()
+        self.open_tags: list[dict[str, Any]] = []
+        self.headings: list[dict[str, Any]] = []
+        self._heading_stack: list[dict[str, Any]] = []
+        self.main_landmarks: list[dict[str, Any]] = []
+        self._main_stack: list[dict[str, Any]] = []
+        self.nav_landmarks: list[dict[str, Any]] = []
+
+    def _offset(self) -> int:
+        line, col = self.getpos()
+        if 1 <= line <= len(self._line_starts):
+            return self._line_starts[line - 1] + col
+        return len(self.html_text)
+
+    def _end_of_endtag(self, start: int) -> int:
+        idx = self.html_text.find(">", start)
+        return idx + 1 if idx != -1 else start
+
+    def _in_skip(self) -> bool:
+        return bool(self._skip_stack)
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]], *, _self_closing: bool = False) -> None:
+        t = tag.lower()
+        if t in _aria_sem._SKIP_TAGS:
+            self._skip_stack.append(t)
+            return
+        if self._in_skip():
+            return
+
+        start = self._offset()
+        raw = self.get_starttag_text() or ""
+        end = start + len(raw)
+
+        attr_map: dict[str, str] = {}
+        for k, v in attrs:
+            kl = k.lower()
+            if kl not in attr_map:
+                attr_map[kl] = "" if v is None else v
+
+        el_id = attr_map.get("id", "").strip()
+        if el_id:
+            self.doc_ids.add(el_id)
+
+        is_hidden = _aria_sem._is_element_hidden(attr_map)
+        if t not in _aria_sem._VOID_TAGS and not _self_closing:
+            self._hidden_stack.append((t, is_hidden))
+            if is_hidden:
+                self._hidden_depth += 1
+        in_hidden_subtree = is_hidden or (
+            self._hidden_depth > (1 if (t not in _aria_sem._VOID_TAGS and not _self_closing and is_hidden) else 0)
+        )
+
+        rec: dict[str, Any] = {
+            "tag": t,
+            "raw_tag": tag,
+            "attrs": list(attrs),
+            "attr_map": attr_map,
+            "start": start,
+            "end": end,
+            "self_closing": _self_closing,
+            "hidden": in_hidden_subtree,
+        }
+        self.open_tags.append(rec)
+
+        if t == "svg":
+            self._svg_depth += 1
+        elif t == "title" and self._svg_depth > 0:
+            self._svg_title_depth += 1
+
+        if t == "img" and self._heading_stack:
+            if attr_map.get("alt", "").strip():
+                self._heading_stack[-1]["has_alt_img"] = True
+        if self._heading_stack and t != self._heading_stack[-1]["tag"]:
+            if t in {"svg", "i", "span", "img", "em"}:
+                self._heading_stack[-1]["has_icon_child"] = True
+
+        if t in _aria_sem._HEADING_TAGS:
+            h_frame: dict[str, Any] = {
+                "rec": rec,
+                "tag": t,
+                "level": int(t[1]),
+                "hidden": in_hidden_subtree,
+                "text": "",
+                "aria_label": attr_map.get("aria-label", ""),
+                "aria_labelledby": attr_map.get("aria-labelledby", ""),
+                "has_alt_img": False,
+                "has_svg_title": False,
+                "has_icon_child": False,
+                "close_start": None,
+                "close_end": None,
+            }
+            self._heading_stack.append(h_frame)
+            self.headings.append(h_frame)
+        elif t == "section" and (attr_map.get("aria-label", "").strip() or attr_map.get("aria-labelledby", "").strip()):
+            rec["is_labeled_section"] = True
+
+        if not in_hidden_subtree:
+            role = attr_map.get("role", "").strip().lower()
+            if t == "main" or role == "main":
+                m_frame: dict[str, Any] = {
+                    "rec": rec,
+                    "tag": t,
+                    "role": role,
+                    "close_start": None,
+                    "close_end": None,
+                }
+                self.main_landmarks.append(m_frame)
+                if t == "main" and not _self_closing:
+                    self._main_stack.append(m_frame)
+            if t == "nav" or role == "navigation":
+                self.nav_landmarks.append(rec)
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        t = tag.lower()
+        self.handle_starttag(tag, attrs, _self_closing=True)
+        if t in _aria_sem._SKIP_TAGS and self._skip_stack and self._skip_stack[-1] == t:
+            self._skip_stack.pop()
+        elif t in _aria_sem._HEADING_TAGS and self._heading_stack:
+            self._heading_stack.pop()
+
+    def handle_endtag(self, tag: str) -> None:
+        t = tag.lower()
+        if t in _aria_sem._SKIP_TAGS:
+            if t in self._skip_stack:
+                while self._skip_stack:
+                    if self._skip_stack.pop() == t:
+                        break
+            return
+        if self._in_skip():
+            return
+
+        start = self._offset()
+        end = self._end_of_endtag(start)
+
+        if t == "title" and self._svg_title_depth > 0:
+            self._svg_title_depth -= 1
+        elif t == "svg" and self._svg_depth > 0:
+            self._svg_depth -= 1
+
+        if t in _aria_sem._HEADING_TAGS and self._heading_stack:
+            for idx in range(len(self._heading_stack) - 1, -1, -1):
+                if self._heading_stack[idx]["tag"] == t:
+                    frame = self._heading_stack.pop(idx)
+                    frame["close_start"] = start
+                    frame["close_end"] = end
+                    break
+
+        if t == "main" and self._main_stack:
+            m_frame = self._main_stack.pop()
+            m_frame["close_start"] = start
+            m_frame["close_end"] = end
+
+        if self._hidden_stack:
+            for idx in range(len(self._hidden_stack) - 1, -1, -1):
+                if self._hidden_stack[idx][0] == t:
+                    _, was_hidden = self._hidden_stack.pop(idx)
+                    if was_hidden and self._hidden_depth > 0:
+                        self._hidden_depth -= 1
+                    break
+
+    def handle_data(self, data: str) -> None:
+        if self._in_skip():
+            return
+        if self._heading_stack:
+            if self._svg_title_depth > 0 and data.strip():
+                self._heading_stack[-1]["has_svg_title"] = True
+            elif self._svg_depth == 0:
+                self._heading_stack[-1]["text"] += data
+
+
+def _fix_r24_r25_semantics(html_text: str, stats: dict[str, int]) -> str:
+    """R24 & R25: 自动自愈 ARIA 属性拼写、值域、悬空 IDREF、空标题、标题跳级与地标唯一性。"""
+    parser = _R24R25ScanParser(html_text)
+    parser.feed(html_text)
+    parser.close()
+
+    doc_ids = parser.doc_ids
+    tag_overrides: dict[int, dict[str, Any]] = {}
+    removed_spans: list[tuple[int, int]] = []
+    raw_replacements: list[tuple[int, int, str]] = []
+
+    def _ensure_override(rec: dict[str, Any]) -> dict[str, Any]:
+        key = rec["start"]
+        if key not in tag_overrides:
+            tag_overrides[key] = {
+                "tag": rec["tag"],
+                "attrs": list(rec["attrs"]),
+                "self_closing": rec["self_closing"],
+                "dirty": False,
+                "end": rec["end"],
+            }
+        return tag_overrides[key]
+
+    def _set_attr(ov: dict[str, Any], name: str, val: str) -> None:
+        for i, (k, _) in enumerate(ov["attrs"]):
+            if k.lower() == name.lower():
+                ov["attrs"][i] = (k, val)
+                ov["dirty"] = True
+                return
+        ov["attrs"].append((name, val))
+        ov["dirty"] = True
+
+    def _get_attr(ov: dict[str, Any], name: str) -> str | None:
+        nl = name.lower()
+        for k, v in ov["attrs"]:
+            if k.lower() == nl:
+                return "" if v is None else v
+        return None
+
+    # 1. R25: Fix invalid aria-* attribute names, values, and dangling IDREFs
+    for rec in parser.open_tags:
+        attrs = rec["attrs"]
+        tag = rec["tag"]
+        existing_lower = {k.lower() for k, _ in attrs}
+        new_attrs: list[tuple[str, str | None]] = []
+        seen_names: set[str] = set()
+        dirty = False
+        dropped_labelledby = False
+
+        for orig_k, orig_v in attrs:
+            kl = orig_k.lower()
+            if not kl.startswith("aria-"):
+                new_attrs.append((orig_k, orig_v))
+                seen_names.add(kl)
+                continue
+
+            val = "" if orig_v is None else orig_v
+            if val.strip() and _aria_sem._is_template_expr(val):
+                new_attrs.append((orig_k, orig_v))
+                seen_names.add(kl)
+                continue
+
+            target_k = kl
+            out_k = orig_k
+            if kl not in _aria_sem.VALID_ARIA_ATTRS:
+                suggestion = _closest_valid_aria_attr(kl, max_dist=2)
+                stats["aria_attrs_fixed"] = stats.get("aria_attrs_fixed", 0) + 1
+                dirty = True
+                if suggestion is None:
+                    continue
+                if suggestion in existing_lower or suggestion in seen_names:
+                    continue
+                target_k = suggestion
+                out_k = suggestion
+
+            if target_k in _REFINER_IDREF_ATTRS and val.strip():
+                tokens = val.split()
+                kept = [
+                    tok for tok in tokens
+                    if _aria_sem._is_template_expr(tok) or tok in doc_ids
+                ]
+                if len(kept) != len(tokens):
+                    stats["aria_idrefs_cleaned"] = stats.get("aria_idrefs_cleaned", 0) + 1
+                    dirty = True
+                    if not kept:
+                        if target_k == "aria-labelledby":
+                            dropped_labelledby = True
+                        continue
+                    orig_v = " ".join(kept)
+            else:
+                norm_val = _normalize_aria_value(target_k, val, tag=tag)
+                if norm_val is not None:
+                    stats["aria_values_fixed"] = stats.get("aria_values_fixed", 0) + 1
+                    dirty = True
+                    orig_v = norm_val
+
+            if target_k not in seen_names:
+                new_attrs.append((out_k, orig_v))
+                seen_names.add(target_k)
+
+        if dropped_labelledby and "aria-label" not in seen_names:
+            role_l = rec["attr_map"].get("role", "").strip().lower()
+            if tag in _INTERACTIVE_TAGS or role_l in _INTERACTIVE_ROLES:
+                fb_label = (
+                    rec["attr_map"].get("title", "").strip()
+                    or rec["attr_map"].get("placeholder", "").strip()
+                    or "交互控件"
+                )
+                new_attrs.append(("aria-label", fb_label))
+                seen_names.add("aria-label")
+                dirty = True
+
+        if dirty:
+            ov = _ensure_override(rec)
+            ov["attrs"] = new_attrs
+            ov["dirty"] = True
+
+    # 2. R24: Empty headings cleanup & heading outline normalization
+    removed_heading_starts: set[int] = set()
+    for hf in parser.headings:
+        if hf["hidden"]:
+            continue
+        rec = hf["rec"]
+        has_name = bool(
+            hf["text"].strip()
+            or hf["aria_label"].strip()
+            or hf["aria_labelledby"].strip()
+            or hf["has_alt_img"]
+            or hf["has_svg_title"]
+        )
+        if not has_name:
+            if hf["has_icon_child"]:
+                ov = _ensure_override(rec)
+                _set_attr(ov, "aria-label", "章节标题")
+                stats["empty_headings_fixed"] = stats.get("empty_headings_fixed", 0) + 1
+            elif hf["close_end"] is not None:
+                removed_spans.append((rec["start"], hf["close_end"]))
+                removed_heading_starts.add(rec["start"])
+                stats["empty_headings_fixed"] = stats.get("empty_headings_fixed", 0) + 1
+            elif rec["self_closing"]:
+                removed_spans.append((rec["start"], rec["end"]))
+                removed_heading_starts.add(rec["start"])
+                stats["empty_headings_fixed"] = stats.get("empty_headings_fixed", 0) + 1
+
+    labeled_section_starts = sorted(
+        rec["start"] for rec in parser.open_tags if rec.get("is_labeled_section")
+    )
+    last_level: int | None = None
+    last_h1_start: int = -1
+    for hf in parser.headings:
+        rec = hf["rec"]
+        if hf["hidden"] or rec["start"] in removed_heading_starts:
+            continue
+        lvl = hf["level"]
+        eff_lvl = lvl
+        if last_level is not None and lvl > last_level + 1:
+            has_labeled_sec = any(last_h1_start < s < rec["start"] for s in labeled_section_starts)
+            if not (last_level == 1 and lvl == 3 and has_labeled_sec):
+                eff_lvl = last_level + 1
+                new_tag = f"h{eff_lvl}"
+                ov = _ensure_override(rec)
+                ov["tag"] = new_tag
+                ov["dirty"] = True
+                if hf["close_start"] is not None and hf["close_end"] is not None:
+                    raw_replacements.append((hf["close_start"], hf["close_end"], f"</{new_tag}>"))
+                stats["headings_normalized"] = stats.get("headings_normalized", 0) + 1
+        if eff_lvl == 1:
+            last_h1_start = rec["start"]
+        last_level = eff_lvl
+
+    # 3. R25: Landmark uniqueness — duplicate <main> / role="main"
+    if len(parser.main_landmarks) >= 2:
+        for idx, mf in enumerate(parser.main_landmarks[1:], start=2):
+            rec = mf["rec"]
+            ov = _ensure_override(rec)
+            if mf["tag"] == "main":
+                ov["tag"] = "section"
+                if mf["close_start"] is not None and mf["close_end"] is not None:
+                    raw_replacements.append((mf["close_start"], mf["close_end"], "</section>"))
+            cur_role = _get_attr(ov, "role")
+            if cur_role is None or cur_role.strip().lower() == "main":
+                _set_attr(ov, "role", "region")
+            if not (_get_attr(ov, "aria-label") or "").strip() and not (_get_attr(ov, "aria-labelledby") or "").strip():
+                _set_attr(ov, "aria-label", f"次要内容区 {idx}")
+            ov["dirty"] = True
+            stats["landmarks_disambiguated"] = stats.get("landmarks_disambiguated", 0) + 1
+
+    # 4. R25: Landmark uniqueness — multiple <nav> / role="navigation"
+    if len(parser.nav_landmarks) >= 2:
+        used_nav_labels: set[str] = set()
+        unnamed_counter = 0
+        for rec in parser.nav_landmarks:
+            ov = _ensure_override(rec)
+            cur_aria_label = (_get_attr(ov, "aria-label") or "").strip()
+            cur_labelledby = (_get_attr(ov, "aria-labelledby") or "").strip()
+            cur_key = (cur_aria_label or cur_labelledby).lower()
+            if not cur_key:
+                unnamed_counter += 1
+                cand = "主导航" if unnamed_counter == 1 and "主导航" not in used_nav_labels else f"辅助导航 {unnamed_counter}"
+                bump = unnamed_counter
+                while cand.lower() in used_nav_labels:
+                    bump += 1
+                    cand = f"辅助导航 {bump}"
+                _set_attr(ov, "aria-label", cand)
+                used_nav_labels.add(cand.lower())
+                stats["landmarks_disambiguated"] = stats.get("landmarks_disambiguated", 0) + 1
+            elif cur_key in used_nav_labels:
+                base = cur_aria_label or "导航"
+                bump = 2
+                cand = f"{base} {bump}"
+                while cand.lower() in used_nav_labels:
+                    bump += 1
+                    cand = f"{base} {bump}"
+                _set_attr(ov, "aria-label", cand)
+                used_nav_labels.add(cand.lower())
+                stats["landmarks_disambiguated"] = stats.get("landmarks_disambiguated", 0) + 1
+            else:
+                used_nav_labels.add(cur_key)
+
+    def _inside_removed(s: int, e: int) -> bool:
+        return any(rs <= s and e <= re_ for rs, re_ in removed_spans)
+
+    edits_by_start: dict[int, tuple[int, int, str]] = {}
+    for start_pos, ov in tag_overrides.items():
+        if not ov["dirty"]:
+            continue
+        end_pos = ov["end"]
+        if _inside_removed(start_pos, end_pos):
+            continue
+        edits_by_start[start_pos] = (
+            start_pos,
+            end_pos,
+            _render_open_tag(ov["tag"], ov["attrs"], self_closing=ov["self_closing"]),
+        )
+    for rs, re_, rep in raw_replacements:
+        if _inside_removed(rs, re_):
+            continue
+        edits_by_start[rs] = (rs, re_, rep)
+    for rs, re_ in removed_spans:
+        edits_by_start[rs] = (rs, re_, "")
+
+    if not edits_by_start:
+        return html_text
+
+    out_parts: list[str] = []
+    cursor = 0
+    for s, e, rep in sorted(edits_by_start.values(), key=lambda x: x[0]):
+        if s < cursor:
+            continue
+        out_parts.append(html_text[cursor:s])
+        out_parts.append(rep)
+        cursor = e
+    out_parts.append(html_text[cursor:])
+    return "".join(out_parts)
+
+
 def _wrap_unwrapped_tables(html_text: str, stats: dict[str, int]) -> str:
     """将未被 .table-wrap / .yf-table-wrap 包裹的 <table> 自动外包滚动防塌缩容器。"""
     result_parts: list[str] = []
@@ -823,6 +1400,18 @@ def _summarize_changes(stats: dict[str, int], *, is_html: bool) -> list[str]:
         changes.append(f"为 {stats['tables_wrapped']} 个裸 <table> 外包 .yf-table-wrap 防 320px 塌缩与水平溢出")
     if is_html and stats["emojis_stripped"]:
         changes.append(f"剥离 {stats['emojis_stripped']} 枚标题/按钮装饰性 Emoji")
+    if is_html and stats.get("aria_attrs_fixed"):
+        changes.append(f"纠偏/清理 {stats['aria_attrs_fixed']} 处拼写错误或非标准 ARIA 属性（R25）")
+    if is_html and stats.get("aria_values_fixed"):
+        changes.append(f"规范化 {stats['aria_values_fixed']} 处非法 ARIA 布尔/三态/枚举值（R25）")
+    if is_html and stats.get("aria_idrefs_cleaned"):
+        changes.append(f"清理 {stats['aria_idrefs_cleaned']} 处悬空 ARIA ID 引用（R25）")
+    if is_html and stats.get("empty_headings_fixed"):
+        changes.append(f"修复/移除 {stats['empty_headings_fixed']} 处空标题标签（R24）")
+    if is_html and stats.get("headings_normalized"):
+        changes.append(f"平滑归一化 {stats['headings_normalized']} 处跳级标题层级（R24）")
+    if is_html and stats.get("landmarks_disambiguated"):
+        changes.append(f"消歧 {stats['landmarks_disambiguated']} 处重复/未命名 <main>/<nav> 地标（R25）")
     changes.append("补齐 :focus-visible 焦点环（>=3.0:1）、forced-colors: active 边界护栏（R23）与 prefers-reduced-motion 动效降级规则")
     return changes
 
@@ -883,6 +1472,12 @@ def refine_ui_file(
         "flicker_animations_neutralized": 0,
         "tables_wrapped": 0,
         "emojis_stripped": 0,
+        "aria_attrs_fixed": 0,
+        "aria_values_fixed": 0,
+        "aria_idrefs_cleaned": 0,
+        "headings_normalized": 0,
+        "empty_headings_fixed": 0,
+        "landmarks_disambiguated": 0,
     }
 
     if is_css:
@@ -910,6 +1505,8 @@ def refine_ui_file(
 
         # 3b. R22: Rewrite positive tabindex (>0) to tabindex="0"
         text = _fix_positive_tabindex(text, stats)
+        # 3c. R24 & R25: Auto-heal ARIA attrs/values/IDREFs, heading outline & landmark uniqueness
+        text = _fix_r24_r25_semantics(text, stats)
         # 4. Wrap unwrapped <table> elements
         text = _wrap_unwrapped_tables(text, stats)
 

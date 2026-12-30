@@ -21,6 +21,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+import _figure_audit
 import figure_chart
 from palette import ALL_PALETTES, resolve_theme
 
@@ -930,6 +931,9 @@ def compose_figure(
     base_dir: Path | None = None,
     stats_table_md: Path | str | None = None,
     stats_table_tex: Path | str | None = None,
+    audit_layout: bool = True,
+    strict_layout: bool = False,
+    sarif_out: str | Path | None = None,
 ) -> dict[str, Any]:
     """按顶级期刊物理栏宽规范合成异源多面板科研复合图，导出高分辨率位图与矢量文件并执行印刷 DPI 预检。"""
     if not isinstance(spec, dict):
@@ -1235,6 +1239,24 @@ def compose_figure(
 
         out_base = Path(out_base)
         out_base.parent.mkdir(parents=True, exist_ok=True)
+        layout_audit: dict[str, Any] | None = None
+        if audit_layout or strict_layout or sarif_out is not None:
+            layout_audit = _figure_audit.audit_figure_layout(fig)
+            if sarif_out is not None:
+                _figure_audit.export_figure_audit_sarif(
+                    layout_audit,
+                    Path(sarif_out),
+                    artifact_uri=str(out_base),
+                )
+            if strict_layout and int(layout_audit.get("error_count", 0)) > 0:
+                err_msgs = [
+                    str(item.get("message") or item.get("detail") or item.get("code"))
+                    for item in layout_audit.get("issues", [])
+                    if item.get("severity") == "error"
+                ]
+                raise ValueError(
+                    f"复合图布局审计未通过（{len(err_msgs)} 项错误）：" + "; ".join(err_msgs[:5])
+                )
         outputs: dict[str, str] = {}
         for fmt in formats:
             fmt_clean = fmt.strip().lower().lstrip(".")
@@ -1275,6 +1297,7 @@ def compose_figure(
         "outputs": outputs,
         "panels": panel_reports,
         "warnings": warnings,
+        "layout_audit": layout_audit,
         "stats_summary": stats_export["rows"],
         "stats_tables": stats_export["outputs"],
     }
@@ -1331,6 +1354,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--formats", default="png,pdf", help="逗号分隔输出格式：png,pdf,svg")
     parser.add_argument("--stats-table-md", type=Path, help="可选：导出复合图统计汇总 Markdown 附表路径")
     parser.add_argument("--stats-table-tex", type=Path, help="可选：导出复合图统计汇总 LaTeX 三线表路径")
+    parser.add_argument("--no-audit-layout", action="store_true", help="跳过出图前的多子图布局像素级审计")
+    parser.add_argument("--strict-layout", action="store_true", help="严格布局模式：存在 error 级布局问题时返回非零退出码")
+    parser.add_argument("--sarif", type=Path, help="可选：将布局审计结果导出为 OASIS SARIF 2.1.0 文件")
     parser.add_argument("--list-journals", action="store_true", help="列出全部内置期刊物理栏宽预设")
     parser.add_argument("--json", action="store_true", help="以 JSON 格式输出结果")
     args = parser.parse_args(argv)
@@ -1391,6 +1417,9 @@ def main(argv: list[str] | None = None) -> int:
         base_dir=base_dir,
         stats_table_md=args.stats_table_md,
         stats_table_tex=args.stats_table_tex,
+        audit_layout=not args.no_audit_layout,
+        strict_layout=args.strict_layout,
+        sarif_out=args.sarif,
     )
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0

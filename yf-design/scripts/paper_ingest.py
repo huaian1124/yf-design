@@ -1828,6 +1828,24 @@ def import_pdf_to_markdown(
     }
 
 
+def import_latex_to_markdown(
+    tex_path: str | Path,
+    out_md: str | Path | None = None,
+    *,
+    resolve_inputs: bool = True,
+    max_depth: int = 5,
+) -> dict[str, Any]:
+    """将存量 .tex 反向导入为带 YAML frontmatter 的规范 Markdown（委托 `_latex_ingest`）。"""
+    from _latex_ingest import import_latex_to_markdown as _import_latex_impl
+
+    return _import_latex_impl(
+        tex_path,
+        out_md=out_md,
+        resolve_inputs=resolve_inputs,
+        max_depth=max_depth,
+    )
+
+
 def init_paper_project(out_dir: Path, *, template: str = "cn-article") -> dict[str, Any]:
     """在 out_dir 一键生成开箱即可 compile 的单源 Markdown 论文脚手架（manuscript.md + refs.bib + fig1.chart.json）。"""
     tpl = template.strip().lower()
@@ -2013,6 +2031,12 @@ def main(argv: list[str] | None = None) -> int:
     p_imp_pdf.add_argument("--out", type=Path, required=True, help="输出 .md 路径")
     p_imp_pdf.add_argument("--assets-dir", type=Path, help="可选：抽出图片存放目录（默认 <out同级>/assets）")
 
+    p_imp_tex = sub.add_parser("import-latex", help="将存量 .tex 反向导入为带 YAML frontmatter 的规范 Markdown")
+    p_imp_tex.add_argument("input", type=Path, help="源 .tex 路径")
+    p_imp_tex.add_argument("-o", "--output", type=Path, default=None, help="可选：输出 .md 路径（默认同目录 <stem>.md）")
+    p_imp_tex.add_argument("--no-resolve-inputs", action="store_true", help="禁用 \\input/\\include 递归展平")
+    p_imp_tex.add_argument("--json", action="store_true", help="以 JSON 格式输出导入结果")
+
     args = parser.parse_args(argv)
     if args.cmd == "init":
         res = init_paper_project(args.out_dir, template=args.template)
@@ -2043,6 +2067,14 @@ def main(argv: list[str] | None = None) -> int:
         res = import_docx_to_markdown(args.source, args.out, assets_dir=args.assets_dir)
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return 0 if res["ok"] else 1
+    if args.cmd == "import-latex":
+        res = import_latex_to_markdown(
+            args.input,
+            out_md=args.output,
+            resolve_inputs=not args.no_resolve_inputs,
+        )
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0 if res.get("ok") else 1
     if args.cmd == "import-pdf":
         res = import_pdf_to_markdown(args.source, args.out, assets_dir=args.assets_dir)
         print(json.dumps(res, ensure_ascii=False, indent=2))
