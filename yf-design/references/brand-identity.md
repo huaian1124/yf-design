@@ -48,8 +48,10 @@ python -X utf8 "<技能目录>/scripts/project_bundle.py" run ./flagship-proj --
 python -X utf8 "<技能目录>/scripts/project_bundle.py" preflight ./flagship-proj/dist --palette celadon-craft --render-ui --audit-pdf-pub --baseline-dir ./golden-baseline --sarif ./flagship-proj/dist/preflight.sarif.json --strict --json
 
 # 目录/多页 PDF 视觉回归（suite / pdf-diff）、EC-H 嵌标 QR 与图钉批注审阅看板 v4
-python -X utf8 "<技能目录>/scripts/visual_diff.py" suite ./baseline-shots ./current-shots --ignore-file ./ignore_rules.json --out-dir dist/vdiff-report --fail-on-diff --json
-python -X utf8 "<技能目录>/scripts/visual_diff.py" pdf-diff ./baseline.pdf ./current.pdf --out-dir dist/pdf-diff --fail-on-diff --json
+python -X utf8 "<技能目录>/scripts/visual_diff.py" suite ./baseline-shots ./current-shots --ignore-file ./ignore_rules.json --out-dir dist/vdiff-report --sarif dist/vdiff-report/vdiff.sarif.json --fail-on-diff --json
+python -X utf8 "<技能目录>/scripts/visual_diff.py" pdf-diff ./baseline.pdf ./current.pdf --out-dir dist/pdf-diff --sarif dist/pdf-diff/pdf_diff.sarif.json --fail-on-diff --json
+python -X utf8 "<技能目录>/scripts/aesthetic_audit.py" ./posters --out dist/overview-aesthetic.png --sarif dist/aesthetic.sarif.json --compact
+# 注：v5.40.0 起 visual-diff（compare/suite/pdf-diff）与 aesthetic-audit 全面接入 --sarif，全仓 9/9 审计器贯通 OASIS SARIF 2.1.0。
 python -X utf8 "<技能目录>/scripts/visual_diff.py" history --history-dir ./vdiff-history --out-dir dist/vdiff-dashboard --add-report dist/vdiff-report/diff_report.json --json
 python -X utf8 "<技能目录>/scripts/visual_diff.py" approve ./current-shots ./baseline-shots --reviewer "lead" --note "批准视觉升级" --json
 python -X utf8 "<技能目录>/scripts/brand_kit.py" generate-qr "https://github.com/huaian1124/yf-design" --palette celadon-craft --ec H --logo-style golden-spiral --logo-brand "青瓷工坊" --out qr_branded.svg

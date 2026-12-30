@@ -20,6 +20,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from _common import configure_utf8_stdio, count_pdf_pages, import_pymupdf, open_browser
+from _spec_schema import prepare_runtime_spec
 import aesthetic_audit
 import figure_chart
 import gbt7714
@@ -1810,6 +1811,7 @@ def build_conference_poster(
     visual_audit: bool = False,
 ) -> dict[str, Any]:
     """构建顶会 A0/A1 学术会议展板，输出精确物理尺寸单页 PDF、高分辨率 PNG 与自包含 HTML。"""
+    spec, _spec_aliases, _spec_warnings = prepare_runtime_spec("conference-poster", spec)
     pymupdf = import_pymupdf()
 
     preset_key = (preset or spec.get("preset") or "neurips").strip().lower()
@@ -1955,6 +1957,8 @@ def build_conference_poster(
         "outputs": outputs,
         "layout_audit": layout_audit,
         "pdf_size_mm": pdf_size_mm,
+        **({"spec_aliases": _spec_aliases} if _spec_aliases else {}),
+        **({"spec_warnings": _spec_warnings} if _spec_warnings else {}),
     }
     if audit_res is not None:
         result["aesthetic_audit"] = audit_res
@@ -2434,6 +2438,7 @@ def build_graphical_abstract(
     visual_audit: bool = False,
 ) -> dict[str, Any]:
     """构建顶刊图形摘要（Elsevier/Cell/Nature/ACS 精准像素 300 DPI PNG + 1 页矢量 PDF）。"""
+    spec, _spec_aliases, _spec_warnings = prepare_runtime_spec("graphical-abstract", spec)
     from PIL import Image
 
     preset_key = (preset or spec.get("preset") or "elsevier").strip().lower()
@@ -2570,6 +2575,8 @@ def build_graphical_abstract(
         "layout_audit": layout_audit,
         "png_size_px": png_size_px,
         "png_dpi": png_dpi,
+        **({"spec_aliases": _spec_aliases} if _spec_aliases else {}),
+        **({"spec_warnings": _spec_warnings} if _spec_warnings else {}),
     }
     if audit_res is not None:
         result["aesthetic_audit"] = audit_res

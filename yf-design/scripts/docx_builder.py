@@ -19,6 +19,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+from _spec_schema import prepare_runtime_spec
 from palette import ALL_PALETTES, _parse_hex, resolve_theme
 import gbt7714
 import thesis_presets
@@ -1680,6 +1681,7 @@ def build_docx(
     math_mode: str | None = None,
 ) -> dict[str, Any]:
     """根据结构化论文/报告 JSON 生成符合中文/国际出版规范的 .docx 文档并执行结构与可选视觉审计。"""
+    spec, _spec_aliases, _spec_warnings = prepare_runtime_spec("docx", spec)
     from docx import Document
     from docx.enum.section import WD_SECTION
     from docx.enum.text import WD_ALIGN_PARAGRAPH
@@ -2910,6 +2912,10 @@ def build_docx(
         va = visual_audit_docx(out_path)
         result["visual_audit"] = va
         result["ok"] = result["ok"] and va["ok"]
+    if _spec_aliases:
+        result["spec_aliases"] = _spec_aliases
+    if _spec_warnings:
+        result["spec_warnings"] = _spec_warnings
     return result
 
 

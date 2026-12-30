@@ -14,6 +14,8 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from palette import ALL_PALETTES, colorblind_safe_series, resolve_theme
+import _figure_audit
+import _spec_schema
 import diagram_layout
 import figure_advanced
 import figure_clinical_omics
@@ -806,7 +808,7 @@ def _draw_panel(ax, panel: dict[str, Any], colors: list[str], theme: dict[str, A
             ax.set_xticklabels(labels)
             ax.grid(True, axis="y", linestyle="--", linewidth=0.6, alpha=0.22)
         else:
-            categories = panel.get("categories", [])
+            categories = panel.get("categories") or panel.get("x") or []
             n_series = max(1, len(series))
             idx = np.arange(len(categories))
             total_w = 0.72
@@ -817,7 +819,7 @@ def _draw_panel(ax, panel: dict[str, Any], colors: list[str], theme: dict[str, A
             for i, s in enumerate(series):
                 c = colors[i % len(colors)]
                 offset = (i - (n_series - 1) / 2.0) * bar_w
-                vals = s["values"]
+                vals = s["values"] if "values" in s else s.get("y", [])
                 yerr = s.get("yerr")
                 if n_series == 1 and focus_indices:
                     bar_c: Any = [focus_bar_color if j in focus_indices else muted_bar_color for j in range(len(vals))]
@@ -1336,8 +1338,30 @@ def render_figure(
     formats: tuple[str, ...] = ("png", "svg"),
     dpi: int = 300,
     palette_name: str | None = None,
+    audit_layout: bool = True,
+    auto_heal_layout: bool = True,
+    strict_layout: bool = False,
+    sarif_out: Path | None = None,
 ) -> dict[str, Any]:
     """根据结构化 JSON 规范渲染单图或多子图科研图表/矢量流程图，导出高分辨率 PNG/SVG/PDF。"""
+    _prep_fn = getattr(_spec_schema, "prepare_runtime_spec", None)
+    spec_aliases: list[dict[str, str]] = []
+    spec_warnings: list[str] = []
+    if callable(_prep_fn):
+        _prep_res = _prep_fn("figure", spec)
+        if isinstance(_prep_res, tuple) and len(_prep_res) == 3:
+            spec, spec_aliases, spec_warnings = _prep_res
+        elif isinstance(_prep_res, dict):
+            spec = _prep_res
+    else:
+        _norm_res = _spec_schema.normalize_and_validate_spec("figure", spec, strict=False)
+        _norm_spec = _norm_res.get("normalized") if isinstance(_norm_res, dict) else None
+        if isinstance(_norm_spec, dict):
+            merged = dict(spec)
+            merged.update(_norm_spec)
+            spec = merged
+            spec_aliases = list(_norm_res.get("aliases_applied") or [])
+            spec_warnings = list(_norm_res.get("warnings") or [])
     pal_name = palette_name or spec.get("palette") or "academic-paper"
     theme = resolve_theme(palette_name=pal_name)
     assert theme is not None
@@ -1400,6 +1424,19 @@ def render_figure(
             fig.suptitle(figure_advanced.sanitize_mpl_text(spec["suptitle"]), fontsize=13, fontweight="bold", y=0.99)
         fig.tight_layout(rect=(0, 0, 1, 0.93 if spec.get("suptitle") else 0.98))
 
+        layout_audit: dict[str, Any] | None = None
+        if audit_layout:
+            layout_audit = _figure_audit.audit_figure_layout(fig, palette_colors=colors)
+            if auto_heal_layout and (
+                layout_audit.get("overlap_pairs", 0) > 0
+                or layout_audit.get("clipped_count", 0) > 0
+            ):
+                layout_audit = _figure_audit.auto_heal_figure_layout(
+                    fig,
+                    initial_audit=layout_audit,
+                    palette_colors=colors,
+                )
+
         out_base.parent.mkdir(parents=True, exist_ok=True)
         outputs: dict[str, str] = {}
         for fmt in formats:
@@ -1413,7 +1450,11 @@ def render_figure(
     finally:
         plt.close(fig)
     return {
-        "ok": True,
+        "ok": (
+            False
+            if (strict_layout and layout_audit is not None and not layout_audit.get("ok", True))
+            else True
+        ),
         "palette": pal_name,
         "dpi": dpi,
         "panels": n_panels,
@@ -1424,6 +1465,22 @@ def render_figure(
         "panel_titles": panel_titles,
         "diagram_nodes": diagram_nodes,
         "diagram_layouts": diagram_layouts,
+        **({"spec_aliases": spec_aliases} if spec_aliases else {}),
+        **({"spec_warnings": spec_warnings} if spec_warnings else {}),
+        **({"layout_audit": layout_audit} if layout_audit is not None else {}),
+        **(
+            {
+                "sarif": str(
+                    _figure_audit.export_figure_audit_sarif(
+                        layout_audit,
+                        sarif_out,
+                        artifact_uri=str(outputs.get("png") or next(iter(outputs.values()), out_base)),
+                    )
+                )
+            }
+            if (layout_audit is not None and sarif_out is not None)
+            else {}
+        ),
     }
 
 
@@ -1448,6 +1505,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--xlabel", default="", help="X 轴标签（默认空，不裸贴英文 CSV 列名）")
     parser.add_argument("--ylabel", default="", help="Y 轴标签")
     parser.add_argument("--stats-out", type=Path, help="可选：将统计检验 JSON 结果落盘至指定路径")
+    parser.add_argument("--no-audit-layout", action="store_true", help="跳过像素包围盒布局自检")
+    parser.add_argument("--no-auto-heal", action="store_true", help="禁用布局碰撞与裁切自动避让自愈")
+    parser.add_argument("--strict-layout", action="store_true", help="严格布局门禁：存在 error 级排版问题时返回 ok=false")
+    parser.add_argument("--sarif", type=Path, default=None, help="可选：导出 OASIS SARIF 2.1.0 布局审计日志路径")
     args = parser.parse_args(argv)
 
     if args.csv:
@@ -1486,13 +1547,23 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("必须提供 spec JSON 文件或 --csv 数据文件")
 
     formats = tuple(f.strip() for f in args.formats.split(",") if f.strip())
-    result = render_figure(spec, args.out, formats=formats, dpi=args.dpi, palette_name=args.palette)
+    result = render_figure(
+        spec,
+        args.out,
+        formats=formats,
+        dpi=args.dpi,
+        palette_name=args.palette,
+        audit_layout=not args.no_audit_layout,
+        auto_heal_layout=not args.no_auto_heal,
+        strict_layout=args.strict_layout,
+        sarif_out=args.sarif,
+    )
     if args.stats_out and result.get("stats_results"):
         args.stats_out.parent.mkdir(parents=True, exist_ok=True)
         payload = result["stats_results"][0] if len(result["stats_results"]) == 1 else result["stats_results"]
         args.stats_out.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     print(json.dumps(result, ensure_ascii=False, indent=2))
-    return 0
+    return 0 if result.get("ok", True) else 1
 
 
 if __name__ == "__main__":

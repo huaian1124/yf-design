@@ -15,6 +15,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from _common import configure_utf8_stdio
+import _diagnostics
 import palette
 import ui_audit
 import ui_kit
@@ -57,6 +58,18 @@ _EXTERNAL_CDN_SCRIPT_RE = re.compile(
 )
 _STYLE_BLOCK_RE = re.compile(r"(<style\b[^>]*>)(.*?)(</style>)", re.IGNORECASE | re.DOTALL)
 _INLINE_STYLE_RE = re.compile(r"""(\bstyle\s*=\s*)(["'])(.*?)\2""", re.IGNORECASE | re.DOTALL)
+_TAG_WITH_INLINE_STYLE_RE = re.compile(
+    r"""(<([a-zA-Z][\w-]*)\b[^>]*?\bstyle\s*=\s*)(["'])(.*?)\3""",
+    re.IGNORECASE | re.DOTALL,
+)
+_SCRIPT_STYLE_OR_OPEN_TAG_RE = re.compile(
+    r"(<script\b[^>]*>.*?</script>|<style\b[^>]*>.*?</style>)|(<[a-zA-Z][^>]*>)",
+    re.IGNORECASE | re.DOTALL,
+)
+_POSITIVE_TABINDEX_RE = re.compile(
+    r"""(\btabindex\s*=\s*)(["']?)(\+?0*[1-9]\d*)\2(?=[\s/>])""",
+    re.IGNORECASE,
+)
 _TABLE_BLOCK_RE = re.compile(r"(<table\b[^>]*>.*?</table>)", re.IGNORECASE | re.DOTALL)
 _HEADING_BTN_EMOJI_RE = re.compile(
     r"(<(?:h[1-6]|button)\b[^>]*>)(.*?)(</(?:h[1-6]|button)>)",
@@ -175,6 +188,38 @@ _SKIP_DIR_NAMES: frozenset[str] = frozenset({
 })
 
 
+def _ensure_focus_ring_contrast(
+    ring_hex: str,
+    bg_hex: str,
+    surface_hex: str,
+    fallback_fg: str,
+    *,
+    dark_bg: bool,
+    min_wcag: float = 3.0,
+) -> str:
+    """确保焦点环颜色与页面背景及主表面的 WCAG 2.1 对比度均严格 >= 3.0:1（WCAG 2.2 R21）。"""
+    cand = palette.format_hex(ring_hex)
+    bg_rgb = palette.parse_hex(bg_hex)
+    surf_rgb = palette.parse_hex(surface_hex)
+
+    def _ok(hex_val: str) -> bool:
+        rgb = palette.parse_hex(hex_val)
+        return (
+            palette.contrast_ratio(rgb, bg_rgb) >= min_wcag
+            and palette.contrast_ratio(rgb, surf_rgb) >= min_wcag
+        )
+
+    if _ok(cand):
+        return cand
+    fb = palette.format_hex(fallback_fg)
+    if _ok(fb):
+        return fb
+    adjusted = palette.ensure_apca_contrast(cand, bg_hex, dark_bg=dark_bg, min_lc=45.0, min_wcag=3.5)
+    if _ok(adjusted):
+        return adjusted
+    return "#F8F8F8" if dark_bg else "#121212"
+
+
 def _ensure_apca_bundle_vars(bundle: dict[str, Any]) -> tuple[dict[str, str], dict[str, str]]:
     """对浅/深双模式核心文字与按钮文字施加 APCA-W3 感知对比度护栏（正文 |Lc|>=75，辅文/按钮 |Lc|>=60）。"""
     lv = dict(bundle["light_vars"])
@@ -183,6 +228,9 @@ def _ensure_apca_bundle_vars(bundle: dict[str, Any]) -> tuple[dict[str, str], di
     lv["--fg"] = palette.ensure_apca_contrast(lv["--fg"], lv["--bg"], dark_bg=False, min_lc=75.0, min_wcag=7.0)
     lv["--fg-sec"] = palette.ensure_apca_contrast(lv["--fg-sec"], lv["--bg"], dark_bg=False, min_lc=60.0, min_wcag=4.85)
     lv["--fg-muted"] = palette.ensure_apca_contrast(lv["--fg-muted"], lv["--bg"], dark_bg=False, min_lc=60.0, min_wcag=4.85)
+    lv["--focus-ring"] = _ensure_focus_ring_contrast(
+        lv.get("--focus-ring") or lv["--accent"], lv["--bg"], lv["--surface"], lv["--fg"], dark_bg=False
+    )
     lv["--accent-btn-fg"] = palette.ensure_apca_contrast(
         lv["--accent-btn-fg"], lv["--accent-btn-bg"], dark_bg=True, min_lc=60.0, min_wcag=4.85
     )
@@ -190,6 +238,9 @@ def _ensure_apca_bundle_vars(bundle: dict[str, Any]) -> tuple[dict[str, str], di
     dv["--fg"] = palette.ensure_apca_contrast(dv["--fg"], dv["--bg"], dark_bg=True, min_lc=75.0, min_wcag=7.0)
     dv["--fg-sec"] = palette.ensure_apca_contrast(dv["--fg-sec"], dv["--bg"], dark_bg=True, min_lc=60.0, min_wcag=4.85)
     dv["--fg-muted"] = palette.ensure_apca_contrast(dv["--fg-muted"], dv["--bg"], dark_bg=True, min_lc=60.0, min_wcag=4.85)
+    dv["--focus-ring"] = _ensure_focus_ring_contrast(
+        dv.get("--focus-ring") or dv["--accent"], dv["--bg"], dv["--surface"], dv["--fg"], dark_bg=True
+    )
     dv["--accent-btn-fg"] = palette.ensure_apca_contrast(
         dv["--accent-btn-fg"], dv["--accent-btn-bg"], dark_bg=False, min_lc=60.0, min_wcag=4.85
     )
@@ -352,8 +403,30 @@ def _build_refiner_tokens_css(bundle: dict[str, Any], *, include_html_guards: bo
 
     css += (
         ":focus-visible {\n"
-        "  outline: 2px solid var(--yf-focus-ring);\n"
+        "  outline: 3px solid var(--yf-focus-ring) !important;\n"
         "  outline-offset: 2px;\n"
+        "}\n"
+        "html {\n"
+        "  scroll-padding-top: max(var(--yf-sticky-offset, 96px), 96px);\n"
+        "  scroll-padding-bottom: 64px;\n"
+        "}\n"
+        "a, button, input, select, textarea, summary, [tabindex] {\n"
+        "  outline-color: var(--yf-focus-ring);\n"
+        "  scroll-margin-top: max(var(--yf-sticky-offset, 96px), 96px);\n"
+        "  scroll-margin-bottom: 64px;\n"
+        "}\n"
+        ":where(a, button, input, select, textarea, summary, [tabindex]):focus-visible {\n"
+        "  outline: 3px solid var(--yf-focus-ring) !important;\n"
+        "  outline-offset: 2px !important;\n"
+        "}\n"
+        "@media (forced-colors: active) {\n"
+        "  button, [role=\"button\"], a.btn, a[class*=\"btn\"], input, select, textarea, summary, [tabindex] {\n"
+        "    border: 1.5px solid ButtonText !important;\n"
+        "  }\n"
+        "  :where(a, button, input, select, textarea, summary, [tabindex]):focus-visible {\n"
+        "    outline: 3px solid Highlight !important;\n"
+        "    outline-offset: 2px !important;\n"
+        "  }\n"
         "}\n"
         "@media (prefers-reduced-motion: reduce) {\n"
         "  *, *::before, *::after {\n"
@@ -408,6 +481,13 @@ def _transform_declarations(
     ))
     is_spinner = bool(re.search(r"(?:spinner|loader|loading-icon|spin-icon)", sel_lower))
     is_table_inner = "table-wrap" in sel_lower
+    is_top_bar = bool(re.search(r"(?:^|[,\s>+~])(?:header|nav)(?:$|[,\s.#:\[])", sel_lower)) and not bool(
+        re.search(r"(?:dialog|modal|drawer|toast|tooltip|overlay|backdrop|popover|lightbox|menu-panel)", sel_lower)
+    )
+    has_fixed_pos = bool(re.search(r"\bposition\s*:\s*fixed\b", decl_text, re.IGNORECASE))
+    has_top_zero = bool(re.search(r"(?<![-\w])top\s*:\s*0(?:px|rem|em|%)?(?:\s*!important)?(?:\s*;|\s*$)", decl_text, re.IGNORECASE))
+    downgrade_fixed_topbar = is_top_bar and has_fixed_pos and has_top_zero
+    seen_z_index = False
     low_kf = low_opacity_keyframes or set()
 
     # Split declarations by semicolon cleanly
@@ -443,8 +523,18 @@ def _transform_declarations(
             val = _PSEUDO_MONO_RE.sub(MONO_REPLACEMENT, val)
             stats["pseudo_mono_fixed"] += 1
 
-        # 3. Replace outline: none / 0
-        if prop_l == "outline" and re.fullmatch(r"(?:none|0)(?:\s*!important)?", val, re.IGNORECASE):
+        # 3. Replace outline: none / 0 / outline-style: none + R22 fixed topbar downgrade
+        if downgrade_fixed_topbar and prop_l == "position" and re.fullmatch(r"fixed(?:\s*!important)?", val, re.IGNORECASE):
+            prop = "position"
+            val = "sticky"
+            stats["sticky_focus_guard_added"] = stats.get("sticky_focus_guard_added", 0) + 1
+        if prop_l == "z-index":
+            seen_z_index = True
+        if prop_l == "outline-style" and re.fullmatch(r"none(?:\s*!important)?", val, re.IGNORECASE):
+            prop = "outline-offset"
+            val = "2px"
+            stats["focus_restored"] += 1
+        if prop_l == "outline" and re.fullmatch(r"(?:none|0(?:px)?)(?:\s*!important)?", val, re.IGNORECASE):
             prop = "outline-offset"
             val = "2px"
             stats["focus_restored"] += 1
@@ -515,6 +605,26 @@ def _transform_declarations(
         if "#" in val:
             val = _HEX_TOKEN_RE.sub(_repl_hex, val)
 
+        # Map Tailwind/neutral rgb()/rgba() backgrounds to OKLCH tokens for dark-mode & R21 focus-ring contrast safety
+        if prop_l in {"background", "background-color"}:
+            m_rgb = re.fullmatch(
+                r"rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})(?:\s*,\s*([0-9.]+))?\s*\)",
+                val,
+                re.IGNORECASE,
+            )
+            if m_rgb:
+                rr, gg, bb = (min(255, int(m_rgb.group(i))) for i in (1, 2, 3))
+                aa = float(m_rgb.group(4)) if m_rgb.group(4) is not None else 1.0
+                if aa >= 0.05:
+                    rgb_hex = f"{rr:02X}{gg:02X}{bb:02X}"
+                    tok = _map_hex_to_token(rgb_hex, prop_l, is_heading=is_heading)
+                    if tok is not None:
+                        val = tok
+                        if rgb_hex in _ALL_BANNED_HEXES:
+                            stats["tailwind_hexes_replaced"] += 1
+                        else:
+                            stats["neutral_hexes_normalized"] += 1
+
         # Named white/black keywords on color/background for dark-mode safety
         if prop_l in {"background", "background-color"} and val.lower() in {"white", "snow", "whitesmoke", "ivory"}:
             val = "var(--yf-surface)"
@@ -568,6 +678,8 @@ def _transform_declarations(
         if "var(--yf-fg-muted)" in cur_col:
             out_parts[seen_color_idx] = " color: var(--yf-fg)"
 
+    if downgrade_fixed_topbar and not seen_z_index:
+        out_parts.append(" z-index: 40")
     joined = ";".join(out_parts)
     if joined and not joined.endswith(";"):
         joined += ";"
@@ -613,6 +725,22 @@ def _transform_css(css_text: str, stats: dict[str, int]) -> str:
         return f"{selector}{{{new_body}}}"
 
     return re.sub(r"([^{}@;]+)\{([^{}]*)\}", _repl_block, css_text)
+
+
+def _fix_positive_tabindex(html_text: str, stats: dict[str, int]) -> str:
+    """R22: 将破坏自然 DOM 焦点顺序的正数 tabindex 安全重写为 tabindex=\"0\"（绝不触碰 0 或 -1）。"""
+    def _repl_tag(m: re.Match[str]) -> str:
+        if m.group(1) is not None:
+            return m.group(1)
+        open_tag = m.group(2)
+
+        def _repl_attr(am: re.Match[str]) -> str:
+            stats["positive_tabindex_fixed"] = stats.get("positive_tabindex_fixed", 0) + 1
+            return f'{am.group(1)}"0"'
+
+        return _POSITIVE_TABINDEX_RE.sub(_repl_attr, open_tag)
+
+    return _SCRIPT_STYLE_OR_OPEN_TAG_RE.sub(_repl_tag, html_text)
 
 
 def _wrap_unwrapped_tables(html_text: str, stats: dict[str, int]) -> str:
@@ -683,6 +811,10 @@ def _summarize_changes(stats: dict[str, int], *, is_html: bool) -> list[str]:
         changes.append(f"将 {stats['fixed_widths_fixed']} 处硬编码超宽固定宽度改写为 320px 安全响应式宽度")
     if stats["focus_restored"]:
         changes.append(f"恢复 {stats['focus_restored']} 处被移除的键盘焦点轮廓并注入高对比 :focus-visible")
+    if stats.get("positive_tabindex_fixed"):
+        changes.append(f"修正 {stats['positive_tabindex_fixed']} 处正数 tabindex 为 tabindex=\"0\" 恢复自然 DOM 焦点顺序（R22）")
+    if stats.get("sticky_focus_guard_added"):
+        changes.append(f"降级 {stats['sticky_focus_guard_added']} 处 fixed 顶栏为 sticky 并注入 scroll-padding 防遮挡（R22）")
     if stats["contrast_pairs_fixed"]:
         changes.append(f"修复 {stats['contrast_pairs_fixed']} 处静态低对比前景/背景组合")
     if stats.get("flicker_animations_neutralized"):
@@ -691,7 +823,7 @@ def _summarize_changes(stats: dict[str, int], *, is_html: bool) -> list[str]:
         changes.append(f"为 {stats['tables_wrapped']} 个裸 <table> 外包 .yf-table-wrap 防 320px 塌缩与水平溢出")
     if is_html and stats["emojis_stripped"]:
         changes.append(f"剥离 {stats['emojis_stripped']} 枚标题/按钮装饰性 Emoji")
-    changes.append("补齐 :focus-visible 焦点环与 prefers-reduced-motion 动效降级规则")
+    changes.append("补齐 :focus-visible 焦点环（>=3.0:1）、forced-colors: active 边界护栏（R23）与 prefers-reduced-motion 动效降级规则")
     return changes
 
 
@@ -705,6 +837,7 @@ def refine_ui_file(
     compare_dir: Path | str | None = None,
     render_audit: bool = False,
     title: str = "网页自动改版诊断与前后对比报告",
+    sarif_out: Path | str | None = None,
     font_style: str | None = None,
 ) -> dict[str, Any]:
     """对存量 AI 味 HTML 或 CSS 文件执行非破坏性自动改版与静态/渲染双层复检。"""
@@ -744,6 +877,8 @@ def refine_ui_file(
         "touch_targets_fixed": 0,
         "fixed_widths_fixed": 0,
         "focus_restored": 0,
+        "positive_tabindex_fixed": 0,
+        "sticky_focus_guard_added": 0,
         "contrast_pairs_fixed": 0,
         "flicker_animations_neutralized": 0,
         "tables_wrapped": 0,
@@ -768,11 +903,13 @@ def refine_ui_file(
         )
 
         # 3. Transform inline style="..." attributes
-        text = _INLINE_STYLE_RE.sub(
-            lambda m: f'{m.group(1)}{m.group(2)}{_transform_declarations(m.group(3), selector="", stats=stats).strip()}{m.group(2)}',
+        text = _TAG_WITH_INLINE_STYLE_RE.sub(
+            lambda m: f'{m.group(1)}{m.group(3)}{_transform_declarations(m.group(4), selector=m.group(2), stats=stats).strip()}{m.group(3)}',
             text,
         )
 
+        # 3b. R22: Rewrite positive tabindex (>0) to tabindex="0"
+        text = _fix_positive_tabindex(text, stats)
         # 4. Wrap unwrapped <table> elements
         text = _wrap_unwrapped_tables(text, stats)
 
@@ -826,11 +963,13 @@ def refine_ui_file(
         before_render = ui_audit.audit_rendered_html(
             src,
             out_dir=out.parent / f"{out.stem}_before_audit",
+            check_focus=True,
             check_dark=True,
         )
         after_render = ui_audit.audit_rendered_html(
             out,
             out_dir=out.parent / f"{out.stem}_after_audit",
+            check_focus=True,
             check_dark=True,
         )
 
@@ -845,6 +984,23 @@ def refine_ui_file(
             light_lc = float(ren_m["apca_light_lc"])
         if ren_m.get("apca_dark_lc") is not None:
             dark_lc = float(ren_m["apca_dark_lc"])
+    before_fa = (before_render.get("metrics") or {}).get("focus_audit") if before_render else None
+    after_fa = (after_render.get("metrics") or {}).get("focus_audit") if after_render else None
+    focus_audit_summary: dict[str, Any] = {
+        "before": before_fa,
+        "after": after_fa,
+        "passed": bool(after_fa.get("passed")) if isinstance(after_fa, dict) else None,
+    }
+    sarif_path: Path | None = None
+    if sarif_out is not None:
+        residual_findings: list[dict[str, Any]] = list(after_static.get("findings") or [])
+        if after_render is not None:
+            residual_findings.extend(after_render.get("findings") or [])
+        sarif_path = _diagnostics.write_sarif_log(
+            sarif_out,
+            residual_findings,
+            tool_name="yf-design/ui_refiner",
+        )
     apca_info = {
         "light_lc": light_lc,
         "dark_lc": dark_lc,
@@ -864,6 +1020,8 @@ def refine_ui_file(
         "manual_review_items": manual_review_items,
         "compare": compare_res,
         "apca": apca_info,
+        "focus_audit": focus_audit_summary,
+        "sarif": str(sarif_path) if sarif_path is not None else None,
         "stats": dict(stats),
     }
 
@@ -897,6 +1055,12 @@ def _render_batch_refine_report_html(
             ren_cell = "-"
         apca = item["apca"]
         apca_cell = f"{apca['light_lc']:+.1f} / {apca['dark_lc']:+.1f}"
+        if run_render_audit and item["kind"] == "html" and item.get("after_focus_passed") is not None:
+            b_fa_lbl = "通过" if item.get("before_focus_passed") else "未过"
+            a_fa_lbl = "通过" if item.get("after_focus_passed") else "未过"
+            fa_cell = f"{b_fa_lbl} → {a_fa_lbl}"
+        else:
+            fa_cell = "-"
         status_cls = "badge-pass" if item["ok"] and apca["ok"] else "badge-fail"
         status_txt = "通过" if item["ok"] and apca["ok"] else "待核查"
         rows_html.append(
@@ -906,6 +1070,7 @@ def _render_batch_refine_report_html(
             f'<td data-label="改版前静态" class="num">{st_before}</td>'
             f'<td data-label="改版后静态" class="num">{st_after}</td>'
             f'<td data-label="渲染审计" class="num">{ren_cell}</td>'
+            f'<td data-label="R21-R23 焦点" class="num">{fa_cell}</td>'
             f'<td data-label="清 Tailwind 色" class="num num-right">{item["tailwind_hexes_replaced"]}</td>'
             f'<td data-label="APCA Lc（浅 / 深）" class="num">{apca_cell}</td>'
             f'<td data-label="状态"><span class="badge {status_cls}">{status_txt}</span></td>'
@@ -913,7 +1078,7 @@ def _render_batch_refine_report_html(
         )
 
     rows_joined = "\n          ".join(rows_html) if rows_html else (
-        "<tr><td colspan=\"8\">源目录中未发现可改版的 .html / .htm / .css 文件。</td></tr>"
+        "<tr><td colspan=\"9\">源目录中未发现可改版的 .html / .htm / .css 文件。</td></tr>"
     )
 
     manual_items: list[str] = []
@@ -942,7 +1107,7 @@ def _render_batch_refine_report_html(
   </style>
   <style>
     .report-shell {{
-      max-width: 1180px;
+      max-width: 1260px;
       margin: 0 auto;
       padding: 28px 20px 56px;
     }}
@@ -1048,6 +1213,8 @@ def _render_batch_refine_report_html(
       overflow-wrap: normal;
       word-break: normal;
       font-variant-numeric: tabular-nums;
+      padding: 8px 9px;
+      font-size: 0.85rem;
     }}
     .yf-table-wrap th.num-right,
     .yf-table-wrap td.num-right {{
@@ -1189,6 +1356,7 @@ def _render_batch_refine_report_html(
               <th>改版前静态</th>
               <th>改版后静态</th>
               <th>渲染审计</th>
+              <th>R21-R23 焦点</th>
               <th class="num-right">清 Tailwind 色</th>
               <th>APCA Lc（浅 / 深）</th>
               <th>状态</th>
@@ -1234,6 +1402,7 @@ def refine_ui_directory(
     font_style: str | None = None,
     run_render_audit: bool = False,
     title: str = "多页面项目 AI 味自动改版汇总报告",
+    sarif_out: Path | str | None = None,
 ) -> dict[str, Any]:
     """对整个前端目录执行非破坏性批量改版，输出共享 OKLCH 令牌、改版页面与零 CDN 汇总报告。"""
     src_root = Path(src_dir).resolve()
@@ -1260,6 +1429,7 @@ def refine_ui_directory(
 
     file_results: list[dict[str, Any]] = []
     copied_assets: list[str] = []
+    residual_sarif_findings: list[dict[str, Any]] = []
 
     for child in sorted(src_root.rglob("*")):
         if not child.is_file():
@@ -1281,6 +1451,13 @@ def refine_ui_directory(
             )
             b_ren = res["before_render"]
             a_ren = res["after_render"]
+            if sarif_out is not None:
+                residual_sarif_findings.extend(res["after_static"].get("findings") or [])
+                if a_ren is not None:
+                    residual_sarif_findings.extend(a_ren.get("findings") or [])
+            fa_info = res.get("focus_audit") or {}
+            b_fa = fa_info.get("before")
+            a_fa = fa_info.get("after")
             file_results.append({
                 "rel_path": rel.as_posix(),
                 "src": res["src"],
@@ -1295,6 +1472,9 @@ def refine_ui_directory(
                 "before_render_warnings": int(b_ren["warning_count"]) if b_ren is not None else None,
                 "after_render_errors": int(a_ren["error_count"]) if a_ren is not None else None,
                 "after_render_warnings": int(a_ren["warning_count"]) if a_ren is not None else None,
+                "before_focus_passed": bool(b_fa["passed"]) if isinstance(b_fa, dict) and "passed" in b_fa else None,
+                "after_focus_passed": bool(a_fa["passed"]) if isinstance(a_fa, dict) and "passed" in a_fa else None,
+                "focus_audit": fa_info,
                 "tailwind_hexes_replaced": int(res["stats"]["tailwind_hexes_replaced"]),
                 "apca": res["apca"],
                 "changes_applied": res["changes_applied"],
@@ -1329,6 +1509,13 @@ def refine_ui_directory(
         encoding="utf-8",
     )
 
+    sarif_path: Path | None = None
+    if sarif_out is not None:
+        sarif_path = _diagnostics.write_sarif_log(
+            sarif_out,
+            residual_sarif_findings,
+            tool_name="yf-design/ui_refiner",
+        )
     all_ok = all(item["ok"] for item in file_results) and summary["apca_all_ok"]
     manifest: dict[str, Any] = {
         "ok": all_ok,
@@ -1338,6 +1525,7 @@ def refine_ui_directory(
         "tokens_css": str(tokens_css_path),
         "report_html": str(report_html_path),
         "manifest_json": str(out_root / "batch_refine_manifest.json"),
+        "sarif": str(sarif_path) if sarif_path is not None else None,
         "summary": summary,
         "files": file_results,
         "copied_assets": copied_assets,
@@ -1363,6 +1551,7 @@ def main(argv: list[str] | None = None) -> int:
     p_fix.add_argument("--compare-dir", type=Path, help="可选：输出 1440px/320px 浅/深前后对比看板目录")
     p_fix.add_argument("--render-audit", action="store_true", help="对改版前后 HTML 执行 Playwright 浅/深真渲染复检")
     p_fix.add_argument("--title", default="网页自动改版诊断与前后对比报告", help="对比看板报告标题")
+    p_fix.add_argument("--sarif", type=Path, help="可选：将修复后残留审计 findings 导出为 OASIS SARIF 2.1.0 文件")
     p_fix.add_argument("--json", action="store_true", help="以 JSON 格式输出结果")
 
     p_dir = sub.add_parser("fix-dir", help="对整个前端项目目录执行非破坏性批量自动改版与汇总报告生成")
@@ -1374,6 +1563,7 @@ def main(argv: list[str] | None = None) -> int:
     p_dir.add_argument("--font-style", help="字体预设名（如 editorial-tech / poster-bold / literary / academic）")
     p_dir.add_argument("--render-audit", action="store_true", help="对每个改版前后 HTML 执行 Playwright 浅/深真渲染复检")
     p_dir.add_argument("--title", default="多页面项目 AI 味自动改版汇总报告", help="汇总报告标题")
+    p_dir.add_argument("--sarif", type=Path, help="可选：将批改后残留审计 findings 导出为 OASIS SARIF 2.1.0 文件")
     p_dir.add_argument("--json", action="store_true", help="以 JSON 格式输出汇总清单")
 
     args = parser.parse_args(argv)
@@ -1385,6 +1575,7 @@ def main(argv: list[str] | None = None) -> int:
             accent_hex=args.accent,
             reference_image=args.reference_image,
             compare_dir=args.compare_dir,
+            sarif_out=args.sarif,
             render_audit=args.render_audit,
             title=args.title,
         )
@@ -1406,6 +1597,7 @@ def main(argv: list[str] | None = None) -> int:
             reference_image=args.reference_image,
             font_style=args.font_style,
             run_render_audit=args.render_audit,
+            sarif_out=args.sarif,
             title=args.title,
         )
         if args.json:

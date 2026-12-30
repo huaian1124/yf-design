@@ -17,7 +17,9 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+import _diagnostics
 import _intl_bib
+import _spec_schema
 import gbt7714
 from palette import ALL_PALETTES, export_latex_xcolor, resolve_theme
 from table_builder import export_academic_table
@@ -1014,7 +1016,7 @@ def _render_academic_beamer_body_tex(
     return out
 
 
-def generate_latex_project(
+def _generate_latex_project_impl(
     spec: dict[str, Any],
     out_dir: Path,
     *,
@@ -2656,7 +2658,7 @@ def generate_latex_project(
     }
 
 
-def lint_latex(tex_path: Path) -> dict[str, Any]:
+def _lint_latex_impl(tex_path: Path) -> dict[str, Any]:
     """对 .tex 执行静态质量门禁：花括号平衡、环境匹配、引用键核对、图片路径核查、三线表竖线预警与占位符扫描。"""
     text = tex_path.read_text(encoding="utf-8", errors="replace")
     base_dir = tex_path.parent
@@ -2829,7 +2831,7 @@ def _build_tex_env() -> dict[str, str]:
     return env
 
 
-def compile_latex(
+def _compile_latex_impl(
     tex_path: Path,
     *,
     spec_path: Path | None = None,
@@ -2952,6 +2954,323 @@ def compile_latex(
     }
 
 
+_MATH_ENV_NAMES = frozenset({
+    "equation", "equation*",
+    "align", "align*",
+    "aligned", "aligned*",
+    "gather", "gather*",
+    "multline", "multline*",
+    "eqnarray", "eqnarray*",
+    "flalign", "flalign*",
+    "math", "displaymath",
+})
+
+
+def _count_tabular_columns(colspec: str) -> int:
+    """估算 LaTeX tabular 列定义中的总列数（支持 *{N}{...} 展开并忽略 @{}/!{}/{>}{<}）。"""
+    s = colspec
+    for _ in range(5):
+        new_s = re.sub(
+            r"\*\{(\d+)\}\{([^{}]*)\}",
+            lambda m: m.group(2) * min(int(m.group(1)), 40),
+            s,
+        )
+        if new_s == s:
+            break
+        s = new_s
+    for prefix in (r"@", r"!", r">", r"<"):
+        s = re.sub(rf"{prefix}\{{[^{{}}]*\}}", "", s)
+    s = re.sub(r"([pmb])\{[^{}]*\}", r"\1", s)
+    return len(re.findall(r"[lcrpmbX]", s))
+
+
+def _strip_tex_comment_lines(text: str) -> list[str]:
+    """剥离注释与 lstlisting 代码块内容，保留与原文件 1-based 一致的行号。"""
+    clean_lines: list[str] = []
+    in_listing = False
+    for raw_line in text.splitlines():
+        if not in_listing:
+            if re.search(r"\\begin\{lstlisting\}", raw_line):
+                clean_lines.append(re.sub(r"(?<!\\)%.*$", "", raw_line))
+                if not re.search(r"\\end\{lstlisting\}", raw_line):
+                    in_listing = True
+            else:
+                clean_lines.append(re.sub(r"(?<!\\)%.*$", "", raw_line))
+        else:
+            if re.search(r"\\end\{lstlisting\}", raw_line):
+                in_listing = False
+                clean_lines.append(re.sub(r"(?<!\\)%.*$", "", raw_line))
+            else:
+                clean_lines.append("")
+    return clean_lines
+
+
+def _lint_findings_to_sarif_records(lint: dict[str, Any], tex_path: Path) -> list[dict[str, Any]]:
+    records: list[dict[str, Any]] = []
+    fpath = str(tex_path)
+    for item in lint.get("issues") or []:
+        records.append(
+            _diagnostics.normalize_finding(
+                {
+                    "code": item.get("code") or "latex-lint-error",
+                    "severity": "error",
+                    "detail": item.get("detail") or "",
+                    "fix": item.get("fix") or "",
+                    "line": item.get("line"),
+                },
+                source="yf-design.latex_lint",
+                default_file=fpath,
+            )
+        )
+    for item in lint.get("warnings") or []:
+        records.append(
+            _diagnostics.normalize_finding(
+                {
+                    "code": item.get("code") or "latex-lint-warning",
+                    "severity": "warning",
+                    "detail": item.get("detail") or "",
+                    "fix": item.get("fix") or "",
+                    "line": item.get("line"),
+                },
+                source="yf-design.latex_lint",
+                default_file=fpath,
+            )
+        )
+    return records
+
+
+def _tex_log_diag_to_sarif_records(diag: dict[str, Any], tex_path: Path) -> list[dict[str, Any]]:
+    records: list[dict[str, Any]] = []
+    fpath = str(tex_path)
+    for err in diag.get("errors") or []:
+        records.append(
+            _diagnostics.normalize_finding(
+                {"code": "tex-compile-error", "severity": "error", "detail": str(err)},
+                source="yf-design.latex_build",
+                default_file=fpath,
+            )
+        )
+    for cite in diag.get("undefined_cites") or []:
+        records.append(
+            _diagnostics.normalize_finding(
+                {
+                    "code": "undefined-cite",
+                    "severity": "warning",
+                    "detail": f"编译日志报告未定义文献引用：{cite}",
+                    "fix": "请在 references.bib 中补充对应条目并重新编译。",
+                },
+                source="yf-design.latex_build",
+                default_file=fpath,
+            )
+        )
+    for ref in diag.get("undefined_refs") or []:
+        records.append(
+            _diagnostics.normalize_finding(
+                {
+                    "code": "undefined-ref",
+                    "severity": "warning",
+                    "detail": f"编译日志报告未定义交叉引用：{ref}",
+                    "fix": f"请检查是否存在对应的 \\label{{{ref}}}。",
+                },
+                source="yf-design.latex_build",
+                default_file=fpath,
+            )
+        )
+    for item in diag.get("overfull_hbox") or []:
+        overflow = item.get("overflow", "")
+        raw_lines = str(item.get("lines") or "")
+        line_num = raw_lines.split("--")[0] if raw_lines else None
+        records.append(
+            _diagnostics.normalize_finding(
+                {
+                    "code": "overfull-hbox",
+                    "severity": "warning",
+                    "detail": f"Overfull \\hbox ({overflow} too wide)" + (f" at lines {raw_lines}" if raw_lines else ""),
+                    "fix": "建议微调段落断行、缩短超长公式或为宽表格添加 \\resizebox{\\columnwidth}{!}{...}。",
+                    "line": line_num,
+                },
+                source="yf-design.latex_build",
+                default_file=fpath,
+            )
+        )
+    return records
+
+
+def generate_latex_project(
+    spec: dict[str, Any],
+    out_dir: Path,
+    *,
+    template: str | None = None,
+    palette_name: str | None = None,
+) -> dict[str, Any]:
+    """兼容接入 _spec_schema 归一（保留全部扩展键），并调用底层生成 LaTeX 工程。"""
+    _prep_fn = getattr(_spec_schema, "prepare_runtime_spec", None)
+    spec_aliases: list[Any] = []
+    spec_warnings: list[str] = []
+    norm_spec = spec
+    if callable(_prep_fn):
+        _norm_res = _prep_fn("latex", spec)
+        if isinstance(_norm_res, tuple) and len(_norm_res) == 3 and isinstance(_norm_res[0], dict):
+            norm_spec = _norm_res[0]
+            spec_aliases = list(_norm_res[1] or [])
+            spec_warnings = list(_norm_res[2] or [])
+        elif isinstance(_norm_res, tuple) and len(_norm_res) >= 2:
+            if isinstance(_norm_res[0], dict):
+                norm_spec = _norm_res[0]
+            if isinstance(_norm_res[1], dict):
+                spec_aliases = list(_norm_res[1].get("aliases_applied") or [])
+                spec_warnings = list(_norm_res[1].get("warnings") or [])
+        elif isinstance(_norm_res, dict) and isinstance(_norm_res.get("normalized"), dict):
+            norm_spec = _norm_res["normalized"]
+            spec_aliases = list(_norm_res.get("aliases_applied") or [])
+            spec_warnings = list(_norm_res.get("warnings") or [])
+    else:
+        _norm_res = _spec_schema.normalize_and_validate_spec("latex", spec, strict=False)
+        if isinstance(_norm_res, dict):
+            if isinstance(_norm_res.get("normalized"), dict) and _norm_res["normalized"]:
+                norm_spec = _norm_res["normalized"]
+            spec_aliases = list(_norm_res.get("aliases_applied") or [])
+            spec_warnings = list(_norm_res.get("warnings") or [])
+    result = _generate_latex_project_impl(norm_spec, out_dir, template=template, palette_name=palette_name)
+    if spec_aliases:
+        result["spec_aliases"] = spec_aliases
+    if spec_warnings:
+        result["spec_warnings"] = spec_warnings
+    return result
+
+
+def lint_latex(tex_path: Path, *, sarif_out: Path | None = None) -> dict[str, Any]:
+    """增强版静态校验：在既有 7 项检查基础上新增裸货币 $ 漏转义、双栏超宽表无防护与可选 SARIF 2.1.0 导出。"""
+    lint_result = _lint_latex_impl(tex_path)
+    warnings: list[dict[str, Any]] = list(lint_result.get("warnings") or [])
+    clean_lines = _strip_tex_comment_lines(tex_path.read_text(encoding="utf-8", errors="replace"))
+
+    # 8. 裸货币 $ 漏转义检测（排除数学环境、$$...$$、\(...\)、\[...\] 与已转义 \$）
+    math_depth = 0
+    in_display_dollars = False
+    in_bracket_math = False
+    for idx, line in enumerate(clean_lines, start=1):
+        for m_env in re.finditer(r"\\(begin|end)\{([^}]+)\}", line):
+            if m_env.group(2).strip() in _MATH_ENV_NAMES:
+                if m_env.group(1) == "begin":
+                    math_depth += 1
+                elif math_depth > 0:
+                    math_depth -= 1
+        if math_depth > 0:
+            continue
+        probe = re.sub(r"\\\\", "  ", line)
+        probe = re.sub(r"\\\$", "  ", probe)
+        probe = re.sub(r"\\verb\|[^|]*\|", "", probe)
+        probe = re.sub(r"\\url\{[^}]*\}", "", probe)
+        if in_display_dollars:
+            if "$$" in probe:
+                in_display_dollars = False
+            continue
+        if in_bracket_math:
+            if r"\]" in probe:
+                in_bracket_math = False
+            continue
+        probe = re.sub(r"\$\$[^$]*\$\$", "", probe)
+        probe = re.sub(r"\\\[.*?\\\]", "", probe)
+        probe = re.sub(r"\\\(.*?\\\)", "", probe)
+        if "$$" in probe:
+            in_display_dollars = True
+            probe = probe.split("$$", 1)[0]
+        if r"\[" in probe:
+            in_bracket_math = True
+            probe = probe.split(r"\[", 1)[0]
+
+        def _keep_or_strip_math(match: re.Match[str]) -> str:
+            inner = match.group(1)
+            if re.match(r"^\d[\d,]*(?:\.\d+)?\s+[A-Za-z]{2,}\b", inner):
+                return match.group(0)
+            if re.match(r"^[\d.,+\-*/^_=<>\s\\A-Za-z(){}\[\]]+$", inner):
+                return " " * len(match.group(0))
+            return match.group(0)
+
+        probe = re.sub(r"\$([^$\n]+)\$", _keep_or_strip_math, probe)
+        for m_cur in re.finditer(
+            r"(?<![A-Za-z0-9_\\])\$(\d[\d,]*(?:\.\d+)?)(?=$|[\s,.;:!?)」』，。；：！？%kKmMbB]|USD|usd)",
+            probe,
+        ):
+            warnings.append({
+                "line": idx,
+                "code": "unescaped-currency",
+                "detail": f"检测到未转义的货币符号 '${m_cur.group(1)}'，LaTeX 正文中应转义为 '\\${m_cur.group(1)}'",
+                "fix": f"将 '${m_cur.group(1)}' 修改为 '\\${m_cur.group(1)}'。",
+            })
+
+    # 9. 双栏模式下 >=5 列 tabular 无防越界包裹检测
+    full_clean = "\n".join(clean_lines)
+    is_two_col = bool(
+        re.search(r"\\documentclass\[[^\]]*\btwocolumn\b[^\]]*\]", full_clean)
+        or re.search(r"\\documentclass(?:\[[^\]]*\])?\{(?:IEEEtran|cvpr|acl|acmart)\}", full_clean)
+        or re.search(r"(?<!\\)\\twocolumn\b", full_clean)
+    )
+    if is_two_col:
+        in_table_star = False
+        for idx, line in enumerate(clean_lines, start=1):
+            if re.search(r"\\begin\{table\*\}", line):
+                in_table_star = True
+            if re.search(r"\\end\{table\*\}", line):
+                in_table_star = False
+            m_tab = re.search(r"\\begin\{tabular\}(?:\[[^\]]*\])?\{([^}]+)\}", line)
+            if m_tab and not in_table_star:
+                ncols = _count_tabular_columns(m_tab.group(1))
+                if ncols >= 5:
+                    ctx_window = "\n".join(clean_lines[max(0, idx - 4): idx])
+                    if not re.search(r"\\(?:resizebox|adjustbox|scalebox)\b", ctx_window):
+                        warnings.append({
+                            "line": idx,
+                            "code": "wide-table-unwrapped",
+                            "detail": f"双栏模式下检测到 {ncols} 列宽表格未包裹 \\resizebox 或 tabularx，可能导致越界",
+                            "fix": "建议使用 \\resizebox{\\columnwidth}{!}{...} 包裹，或改用 \\begin{table*} 跨双栏排版。",
+                        })
+
+    lint_result["warnings"] = warnings
+    if sarif_out is not None:
+        sarif_records = _lint_findings_to_sarif_records(lint_result, tex_path)
+        saved_sarif = _diagnostics.write_sarif_log(
+            sarif_out,
+            sarif_records,
+            tool_name="yf-design-latex-lint",
+        )
+        lint_result["sarif_out"] = str(saved_sarif)
+    return lint_result
+
+
+def compile_latex(
+    tex_path: Path,
+    *,
+    spec_path: Path | None = None,
+    fallback_pdf: bool = False,
+    out_pdf: Path | None = None,
+    visual_audit: bool = False,
+    sarif_out: Path | None = None,
+) -> dict[str, Any]:
+    """双引擎编译封装：支持将 lint 与编译日志诊断统一导出为 OASIS SARIF 2.1.0。"""
+    res = _compile_latex_impl(
+        tex_path,
+        spec_path=spec_path,
+        fallback_pdf=fallback_pdf,
+        out_pdf=out_pdf,
+        visual_audit=visual_audit,
+    )
+    if sarif_out is not None:
+        lint_obj = res.get("lint") if isinstance(res.get("lint"), dict) else {}
+        records = _lint_findings_to_sarif_records(lint_obj, tex_path)
+        diag_obj = res.get("log_diagnostics") if isinstance(res.get("log_diagnostics"), dict) else None
+        if diag_obj:
+            records.extend(_tex_log_diag_to_sarif_records(diag_obj, tex_path))
+        saved_sarif = _diagnostics.write_sarif_log(
+            sarif_out,
+            records,
+            tool_name="yf-design-latex-build",
+        )
+        res["sarif_out"] = str(saved_sarif)
+    return res
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="yf-design LaTeX 论文生成、静态校验、日志诊断与双引擎编译工具")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -2964,6 +3283,7 @@ def main(argv: list[str] | None = None) -> int:
 
     p_lint = sub.add_parser("lint", help="对已有 .tex 文件执行语法/引用/图路径/三线表静态校验")
     p_lint.add_argument("tex", type=Path)
+    p_lint.add_argument("--sarif", type=Path, default=None, help="可选：导出 OASIS SARIF 2.1.0 诊断报告路径")
 
     p_build = sub.add_parser("build", help="双引擎编译 .tex（优先真编译并诊断日志，支持 --fallback-pdf 与 --visual-audit）")
     p_build.add_argument("tex", type=Path)
@@ -2971,6 +3291,7 @@ def main(argv: list[str] | None = None) -> int:
     p_build.add_argument("--fallback-pdf", action="store_true")
     p_build.add_argument("--out", type=Path)
     p_build.add_argument("--visual-audit", action="store_true", help="编译成功后对输出 PDF 执行逐页栅格化与灰度视觉审计")
+    p_build.add_argument("--sarif", type=Path, default=None, help="可选：导出 OASIS SARIF 2.1.0 诊断报告路径")
 
     args = parser.parse_args(argv)
     if args.cmd == "generate":
@@ -2979,7 +3300,7 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return 0 if res["ok"] else 1
     if args.cmd == "lint":
-        res = lint_latex(args.tex)
+        res = lint_latex(args.tex, sarif_out=args.sarif)
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return 0 if res["ok"] else 1
     if args.cmd == "build":
@@ -2989,6 +3310,7 @@ def main(argv: list[str] | None = None) -> int:
             fallback_pdf=args.fallback_pdf,
             out_pdf=args.out,
             visual_audit=args.visual_audit,
+            sarif_out=args.sarif,
         )
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return 0 if res["ok"] else 1

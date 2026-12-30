@@ -11,12 +11,19 @@ import argparse
 import json
 from pathlib import Path
 import sys
+from typing import Any
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from _common import configure_utf8_stdio
+from _visual_diff.sarif_export import (
+    compare_result_to_findings as _compare_result_to_findings,
+    export_compare_sarif,
+    export_pdf_diff_sarif,
+    export_suite_sarif,
+)
 from _visual_diff.metrics import (  # noqa: F401
     _AA_AMBER_RGB,
     _DIFF_MAGENTA_RGB,
@@ -40,7 +47,7 @@ from _visual_diff.metrics import (  # noqa: F401
     _parse_ignore_regions,
     _render_heatmap_png,
     _rgb_slice_to_lab,
-    compare_images,
+    compare_images as _compare_images_impl,
 )
 from _visual_diff.report_html import (  # noqa: F401
     _css_var_lines,
@@ -56,9 +63,53 @@ from _visual_diff.workflows import (  # noqa: F401
     _scan_raster_tree,
     approve_visual_baseline,
     build_regression_history,
-    compare_directories,
-    compare_pdfs,
+    compare_directories as _compare_directories_impl,
+    compare_pdfs as _compare_pdfs_impl,
 )
+
+
+def compare_images(
+    before_path: Path | str,
+    after_path: Path | str,
+    *,
+    sarif_out: Path | str | None = None,
+    **kwargs: Any,
+) -> dict[str, Any]:
+    """感知像素级比对封装（100% 兼容原返回结构，支持可选 sarif_out 导出 SARIF 2.1.0）。"""
+    res = _compare_images_impl(before_path, after_path, **kwargs)
+    if sarif_out is not None:
+        res["sarif_out"] = export_compare_sarif(res, str(after_path), sarif_out)
+    return res
+
+
+def compare_directories(
+    baseline_dir: Path | str,
+    current_dir: Path | str,
+    out_dir: Path | str,
+    *,
+    sarif_out: Path | str | None = None,
+    **kwargs: Any,
+) -> dict[str, Any]:
+    """目录级视觉回归套件封装（支持可选 sarif_out 导出 SARIF 2.1.0）。"""
+    res = _compare_directories_impl(baseline_dir, current_dir, out_dir, **kwargs)
+    if sarif_out is not None:
+        res["sarif_out"] = export_suite_sarif(res, sarif_out)
+    return res
+
+
+def compare_pdfs(
+    baseline_pdf: Path | str,
+    current_pdf: Path | str,
+    out_dir: Path | str,
+    *,
+    sarif_out: Path | str | None = None,
+    **kwargs: Any,
+) -> dict[str, Any]:
+    """多页 PDF 视觉与文本双层回归封装（支持可选 sarif_out 导出 SARIF 2.1.0）。"""
+    res = _compare_pdfs_impl(baseline_pdf, current_pdf, out_dir, **kwargs)
+    if sarif_out is not None:
+        res["sarif_out"] = export_pdf_diff_sarif(res, str(current_pdf), sarif_out)
+    return res
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -79,6 +130,7 @@ def main(argv: list[str] | None = None) -> int:
     p_cmp.add_argument("--resize-mode", choices=("pad", "resize"), default="pad", help="尺寸不一致时的对齐策略")
     p_cmp.add_argument("--ignore-regions", action="append", default=None, help="忽略区域（可重复），支持像素 x,y,w,h 或百分比 0..1")
     p_cmp.add_argument("--ignore-fingerprints", action="append", default=None, help="静默已知变更指纹（逗号分隔或 JSON 文件路径，可重复）")
+    p_cmp.add_argument("--sarif", type=Path, default=None, help="可选：导出 OASIS SARIF 2.1.0 诊断报告路径")
     p_cmp.add_argument("--fail-on-diff", action="store_true", help="当差异超出阈值（ok=False）时返回退出码 1")
     p_cmp.add_argument("--json", dest="as_json", action="store_true", help="输出 JSON 格式结果")
 
@@ -96,6 +148,7 @@ def main(argv: list[str] | None = None) -> int:
     p_suite.add_argument("--update-baseline", action="store_true", help="将 FAIL 与 ADDED 图像写回基线目录（不删除 MISSING）")
     p_suite.add_argument("--palette", default="warm-editorial", help="报告看板 OKLCH 预设色板名")
     p_suite.add_argument("--title", default="视觉回归测试套件报告", help="HTML 报告主标题")
+    p_suite.add_argument("--sarif", type=Path, default=None, help="可选：导出 OASIS SARIF 2.1.0 诊断报告路径")
     p_suite.add_argument("--fail-on-diff", action="store_true", help="存在 FAIL 或 MISSING（ok=False）时返回退出码 1")
     p_suite.add_argument("--json", dest="as_json", action="store_true", help="输出 JSON 格式结果")
 
@@ -109,6 +162,7 @@ def main(argv: list[str] | None = None) -> int:
     p_pdf.add_argument("--include-aa", action="store_true", help="将抗锯齿边缘像素计入硬差异（默认自动忽略）")
     p_pdf.add_argument("--palette", default="warm-editorial", help="报告看板 OKLCH 预设色板名")
     p_pdf.add_argument("--title", default="多页 PDF 视觉与文本回归报告", help="HTML 报告主标题")
+    p_pdf.add_argument("--sarif", type=Path, default=None, help="可选：导出 OASIS SARIF 2.1.0 诊断报告路径")
     p_pdf.add_argument("--fail-on-diff", action="store_true", help="存在任意页面视觉或文本变更（ok=False）时返回退出码 1")
     p_pdf.add_argument("--json", dest="as_json", action="store_true", help="输出 JSON 格式结果")
 
@@ -141,6 +195,7 @@ def main(argv: list[str] | None = None) -> int:
             resize_mode=args.resize_mode,
             ignore_regions=args.ignore_regions,
             ignore_fingerprints=args.ignore_fingerprints,
+            sarif_out=args.sarif,
         )
         if args.as_json:
             print(json.dumps(res, ensure_ascii=False, indent=2))
@@ -175,6 +230,7 @@ def main(argv: list[str] | None = None) -> int:
             title=args.title,
             ignore_regions=args.ignore_regions,
             ignore_fingerprints=args.ignore_fingerprints,
+            sarif_out=args.sarif,
             ignore_file=args.ignore_file,
         )
         if args.as_json:
@@ -198,6 +254,7 @@ def main(argv: list[str] | None = None) -> int:
             args.current_pdf,
             args.out_dir,
             dpi=args.dpi,
+            sarif_out=args.sarif,
             delta_e_threshold=args.delta_e_threshold,
             max_diff_ratio=args.max_diff_ratio,
             ignore_antialiasing=not args.include_aa,

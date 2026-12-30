@@ -22,6 +22,7 @@ from _common import (
     open_browser,
     read_json,
 )
+from _spec_schema import prepare_runtime_spec
 import data_to_chart
 from palette import (
     check_wcag_contrast,
@@ -757,6 +758,7 @@ def render_storyboard(
     """渲染一页纸高管多图数据简报（支持交互 HTML、300 DPI / 4K PNG 与等比单页 PDF）。"""
     if not isinstance(spec, dict):
         raise ValueError("spec 须为字典对象。")
+    spec, _spec_aliases, _spec_warnings = prepare_runtime_spec("storyboard", spec)
     lay_key = str(layout or spec.get("layout") or "a4-portrait").strip().lower()
     if lay_key not in STORYBOARD_LAYOUTS:
         raise ValueError(f"未知画布比例 {lay_key!r}，可选：{', '.join(STORYBOARD_LAYOUTS)}")
@@ -836,6 +838,8 @@ def render_storyboard(
         "height": h,
         "scale": int(scale),
         "outputs": outputs,
+        **({"spec_aliases": _spec_aliases} if _spec_aliases else {}),
+        **({"spec_warnings": _spec_warnings} if _spec_warnings else {}),
         "meta": {
             "palette_name": tokens["palette_name"],
             "theme_mode": tokens["theme_mode"],

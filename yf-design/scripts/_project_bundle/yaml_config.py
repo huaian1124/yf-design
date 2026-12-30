@@ -858,6 +858,18 @@ def validate_bundle_config(config_path: Path) -> dict[str, Any]:
     if not any(s != "review" for s in enabled_stages):
         warnings.append("配置中未启用任何内容生成阶段，仅启用了 review 看板阶段。")
 
+    try:
+        from _spec_schema import normalize_and_validate_spec
+        if isinstance(config, dict):
+            spec_res = normalize_and_validate_spec("bundle", config, strict=False)
+            seen = set(warnings)
+            for w in spec_res.get("warnings") or []:
+                if w not in seen:
+                    warnings.append(w)
+                    seen.add(w)
+    except Exception:
+        pass
+
     return {
         "ok": len(errors) == 0,
         "config_path": str(cfg_file),

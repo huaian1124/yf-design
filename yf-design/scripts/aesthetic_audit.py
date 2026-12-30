@@ -10,6 +10,7 @@ from typing import Any
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from _common import find_system_font, has_cjk
+from _diagnostics import normalize_finding, write_sarif_log
 
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp"}
 
@@ -134,7 +135,7 @@ def render_compare_sheet(
     return out_path
 
 
-def audit_targets(targets: list[Path], *, out_sheet: Path | None = None) -> dict[str, Any]:
+def _audit_targets_impl(targets: list[Path], *, out_sheet: Path | None = None) -> dict[str, Any]:
     files: list[Path] = []
     for t in targets:
         if t.is_dir():
@@ -173,15 +174,80 @@ def audit_targets(targets: list[Path], *, out_sheet: Path | None = None) -> dict
     }
 
 
+def audit_targets(
+    targets: list[Path],
+    *,
+    out_sheet: Path | None = None,
+    sarif_out: Path | None = None,
+) -> dict[str, Any]:
+    """对海报/图像目标执行灰度动态跨度与三区曝光分层审计（支持可选 sarif_out 导出 SARIF 2.1.0）。"""
+    result = _audit_targets_impl(targets, out_sheet=out_sheet)
+    if sarif_out is not None:
+        sarif_findings: list[dict[str, Any]] = []
+        for item in result.get("items") or []:
+            fname = str(item.get("file") or "")
+            zones = item.get("zones") or {}
+            span = int(item.get("dynamic_span") or 0)
+            if not item.get("clear_hierarchy"):
+                sarif_findings.append(
+                    normalize_finding(
+                        {
+                            "code": "aesthetic-low-dynamic-span",
+                            "severity": "warning",
+                            "detail": (
+                                f"{fname} 灰度动态跨度仅 {span}（P99={item.get('p99')}, "
+                                f"P01={item.get('p01')} < 110），画面偏灰易糊成一团。"
+                            ),
+                            "fix": "建议拉开暗部与亮部的明度反差，使灰度动态跨度 P99-P01 ≥ 110。",
+                        },
+                        source="yf-design.aesthetic_audit",
+                        default_file=fname,
+                    )
+                )
+            if span < 40:
+                sarif_findings.append(
+                    normalize_finding(
+                        {
+                            "code": "aesthetic-low-contrast",
+                            "severity": "warning",
+                            "detail": f"{fname} 对比度极低（P99-P01={span} < 40），存在层次塌缩风险。",
+                            "fix": "增强主视觉与背景的明暗对比。",
+                        },
+                        source="yf-design.aesthetic_audit",
+                        default_file=fname,
+                    )
+                )
+            if float(zones.get("dark_pct", 0.0)) > 92.0 or float(zones.get("light_pct", 0.0)) > 95.0:
+                sarif_findings.append(
+                    normalize_finding(
+                        {
+                            "code": "aesthetic-exposure-imbalance",
+                            "severity": "warning",
+                            "detail": (
+                                f"{fname} 曝光分布严重失衡（暗区 {zones.get('dark_pct', 0)}% / "
+                                f"中灰 {zones.get('mid_pct', 0)}% / 亮区 {zones.get('light_pct', 0)}%）。"
+                            ),
+                            "fix": "适当增加反色文字或提亮/压暗主体以均衡三区色调分布。",
+                        },
+                        source="yf-design.aesthetic_audit",
+                        default_file=fname,
+                    )
+                )
+        saved = write_sarif_log(sarif_out, sarif_findings, tool_name="yf-design-aesthetic-audit")
+        result["sarif_out"] = str(saved)
+    return result
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("paths", nargs="+", type=Path, help="待审计的海报文件或输出目录")
     parser.add_argument("--out", type=Path, help="全彩+黑白灰度对照图输出路径")
+    parser.add_argument("--sarif", type=Path, default=None, help="可选：导出 OASIS SARIF 2.1.0 诊断报告路径")
     parser.add_argument("--compact", action="store_true", help="输出单行紧凑 JSON 摘要")
     args = parser.parse_args(argv)
 
     try:
-        result = audit_targets(args.paths, out_sheet=args.out)
+        result = audit_targets(args.paths, out_sheet=args.out, sarif_out=args.sarif)
     except (OSError, ValueError) as error:
         parser.error(str(error))
     if args.compact:
@@ -191,6 +257,8 @@ def main(argv: list[str] | None = None) -> int:
             "all_clear_hierarchy": result["all_clear_hierarchy"],
             "compare_sheet": result["compare_sheet"], "warnings": result["warnings"],
         }
+        if result.get("sarif_out"):
+            slim["sarif_out"] = result["sarif_out"]
         print(json.dumps(slim, ensure_ascii=False))
     else:
         print(json.dumps(result, ensure_ascii=False, indent=2))

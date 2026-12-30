@@ -24,6 +24,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from _common import configure_utf8_stdio, open_browser, read_json
+from _spec_schema import prepare_runtime_spec
 from palette import ALL_PALETTES, check_wcag_contrast
 
 from _viz_editorial import (  # noqa: F401
@@ -182,6 +183,7 @@ def render_editorial_chart(
     animate: bool = True,
 ) -> dict[str, Any]:
     """一键导出出版级图表四件套（SVG / 300 DPI 超清 PNG / 等比矢量 PDF / 零 CDN 交互 HTML）。"""
+    spec, _spec_aliases, _spec_warnings = prepare_runtime_spec("editorial-chart", spec)
     chosen_style = str(style or spec.get("style") or "ft").strip().lower()
     chosen_palette = palette_name or spec.get("palette")
     chosen_mode = str(theme_mode or spec.get("theme_mode") or "light").strip().lower()
@@ -258,6 +260,8 @@ def render_editorial_chart(
         "scale": int(scale),
         "outputs": outputs,
         "meta": rendered["meta"],
+        **({"spec_aliases": _spec_aliases} if _spec_aliases else {}),
+        **({"spec_warnings": _spec_warnings} if _spec_warnings else {}),
     }
 
 

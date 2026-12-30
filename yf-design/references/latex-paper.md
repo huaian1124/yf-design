@@ -36,7 +36,7 @@
 ## 代码块、交叉引用、分组表头与质量闭环
 
 1. **代码块、学术高频块、多子图、交叉引用与表注**：存在 `code_blocks` 时自动加载 `listings` 并定义与 `yf-colors.tex` 一致的 `yfcode` 样式，代码正文原样输出不转义（未识别语言省略 `language=` 防 TeX 报错）；支持 `ordered_bullets` 有序列表、`callouts`（`theorem`/`lemma`/`algorithm`/`note` 五模板全兼容环境与 `@thm:`/`@lem:`/`@alg:`/`@note:` 交叉引用）、`figures[].subfigures` 按需加载 `subcaption` 输出 `(a)(b)` 子图题注与 `\label`、`@fig:`/`@tab:`/`@eq:` → `\ref`/`\eqref`、`[^1]` → `\footnote{}` 及表格 `header_groups`（`\multicolumn` + `\cmidrule(lr)`）与表底 `note` 注脚。
-2. **静态 Linter（`lint`）**：自动跳过 `\begin{lstlisting}...\end{lstlisting}` 正文防止代码 `{}`/`%` 误报，拦截花括号失衡、`\begin`/`\end` 错配、`.bib` 未定义 `\cite`、缺失 `\includegraphics`、占位符残留，并预警表格竖线 `|` 与未定义 `\ref`/`\eqref`（第 7 项非阻塞 `undefined-ref` 预警）。
+2. **静态 Linter（`lint`）**：自动跳过 `\begin{lstlisting}...\end{lstlisting}` 正文防止代码 `{}`/`%` 误报，拦截花括号失衡、`\begin`/`\end` 错配、`.bib` 未定义 `\cite`、缺失 `\includegraphics`、占位符残留，预警表格竖线 `|` 与未定义 `\ref`/`\eqref`（第 7 项非阻塞），并新增第 8 项**裸货币 `$` 漏转义检测**（排除数学环境、`$$...$$`、`\(...\)`、`\[...\]` 与 `\$`）和第 9 项**双栏模式 ≥5 列 `tabular` 无 `\resizebox`/`tabularx`/`table*` 防护预警**；`lint` 与 `build` 均支持 `--sarif <path>` 导出 OASIS SARIF 2.1.0。
 3. **文内引用 ↔ 参考文献双向核对与多格式互转去重（`gbt7714.py cross-check / convert / dedupe`）**：`cross-check` 自动剥离代码块与注释后提取引文键并检出缺失/未被引/重复键；**`convert`** 纯标准库实现 BibTeX ↔ RIS ↔ CSL-JSON 六向无损互转；**`dedupe`** 跨异构文件按 DOI/arXiv 与归一化标题+首作者+年份两级智能去重并自动补全最全字段。
 4. **日志诊断 + 视觉审计（`--visual-audit`）**：调用 Tectonic `--keep-logs` / XeLaTeX 真编译后解析 `.log`（`Overfull \hbox`、未定义引用与致命错误）；开启 `--visual-audit` 时自动执行 `inspect_pdf` + 逐页栅格化 + 灰度对照图（白底页沿用 `(dark_pct + mid_pct) > 0.05` 墨色判定）；无 TeX 编译器时 `--fallback-pdf --spec paper.json` 透传视觉审计。
 
@@ -53,6 +53,6 @@ python -X utf8 "<技能目录>/scripts/latex_builder.py" generate paper.json --o
 python -X utf8 "<技能目录>/scripts/gbt7714.py" cross-check --text paper.md --bib refs.bib --strict
 python -X utf8 "<技能目录>/scripts/gbt7714.py" convert refs.bib --out dist/refs.ris --json
 python -X utf8 "<技能目录>/scripts/gbt7714.py" dedupe refs_a.bib refs_b.ris refs_c.json --out dist/merged.bib --json
-python -X utf8 "<技能目录>/scripts/latex_builder.py" lint dist/tex/main.tex
-python -X utf8 "<技能目录>/scripts/latex_builder.py" build dist/tex/main.tex --spec paper.json --fallback-pdf --visual-audit --out dist/tex/main.pdf
+python -X utf8 "<技能目录>/scripts/latex_builder.py" lint dist/tex/main.tex --sarif dist/tex/lint.sarif.json
+python -X utf8 "<技能目录>/scripts/latex_builder.py" build dist/tex/main.tex --spec paper.json --fallback-pdf --visual-audit --sarif dist/tex/build.sarif.json --out dist/tex/main.pdf
 ```

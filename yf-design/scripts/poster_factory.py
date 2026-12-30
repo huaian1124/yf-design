@@ -17,6 +17,7 @@ SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
+from _spec_schema import prepare_runtime_spec
 import aesthetic_audit
 import brand_kit
 import extract_palette
@@ -1530,6 +1531,7 @@ def build_poster_package(
     crop_marks: bool = False,
 ) -> dict[str, Any]:
     """生成海报源稿并在单次 Chromium 实例内批量渲染多尺寸/多平台交付物与审美/灰度门禁。"""
+    spec, _spec_aliases, _spec_warnings = prepare_runtime_spec("poster", spec)
     out_root = Path(out_dir).resolve()
     out_root.mkdir(parents=True, exist_ok=True)
     fmt_tuple = tuple(dict.fromkeys(str(f).strip().lower() for f in formats))
@@ -1690,6 +1692,10 @@ def build_poster_package(
         result["extracted_theme"] = str(extracted_theme_path)
     if studio_html_path is not None:
         result["studio_html"] = studio_html_path
+    if _spec_aliases:
+        result["spec_aliases"] = _spec_aliases
+    if _spec_warnings:
+        result["spec_warnings"] = _spec_warnings
     return result
 
 

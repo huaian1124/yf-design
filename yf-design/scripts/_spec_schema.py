@@ -616,10 +616,10 @@ def get_spec_example(target: str) -> dict[str, Any]:
                 },
                 {
                     "title": "问题分布",
-                    "data_path": "data/issues.csv",
-                    "chart_type": "bar_ranked",
-                    "x_col": "category",
-                    "y_cols": ["count"],
+                    "chart_spec": {"type": "bar_ranked", "labels": ["字段拼写", "别名混用", "路径缺失"], "values": [42, 31, 18]},
+                    # replaced by inline chart_spec
+                    # replaced by inline chart_spec
+                    # replaced by inline chart_spec
                 },
             ],
             "takeaways": [{"title": "核心结论", "body": "别名归一消除 80% 以上的常见拼写错误。"}],
@@ -699,6 +699,23 @@ def _normalize_paper_section(
         sec["heading"] = sec.pop("title")
         _record_alias(aliases_applied, warnings, sec_path, "title", "heading")
 
+    # content / body / text -> paragraphs（仅当 paragraphs 缺失或为空时，绝不覆盖已有 paragraphs）
+    if not sec.get("paragraphs"):
+        for body_alias in ("content", "body", "text"):
+            if body_alias not in sec:
+                continue
+            raw_body = sec[body_alias]
+            if isinstance(raw_body, str):
+                sec["paragraphs"] = [raw_body] if raw_body.strip() else []
+                sec.pop(body_alias)
+                _record_alias(aliases_applied, warnings, sec_path, body_alias, "paragraphs")
+                break
+            elif isinstance(raw_body, list):
+                sec["paragraphs"] = [str(item) for item in raw_body if item is not None]
+                sec.pop(body_alias)
+                _record_alias(aliases_applied, warnings, sec_path, body_alias, "paragraphs")
+                break
+
     # equations[].tex / latex -> expr
     equations = sec.get("equations")
     if isinstance(equations, list):
@@ -762,6 +779,18 @@ def _known_top_aliases(target: str) -> set[str]:
     return set()
 
 
+def prepare_runtime_spec(
+    target: str,
+    spec: dict[str, Any],
+) -> tuple[dict[str, Any], list[dict[str, str]], list[str]]:
+    """深拷贝 Spec 并执行非破坏性别名归一与拼写建议校验，绝对保留所有未知高级扩展键。"""
+    res = normalize_and_validate_spec(target, spec, strict=False)
+    normalized = res["normalized"] if isinstance(res.get("normalized"), dict) else {}
+    aliases_applied = list(res.get("aliases_applied") or [])
+    warnings = list(res.get("warnings") or [])
+    return normalized, aliases_applied, warnings
+
+
 def normalize_and_validate_spec(
     target: str,
     spec: dict[str, Any],
@@ -814,6 +843,8 @@ def normalize_and_validate_spec(
             normalized["type"] = normalized.pop("chart_type")
             _record_alias(aliases_applied, warnings, "$", "chart_type", "type")
         chart_type = str(normalized.get("type") or "").strip().lower()
+        if chart_type == "bar":
+            warnings.append("图表类型 'bar' 在 editorial-chart 中不受支持，建议改用 'bar_ranked'。")
         if chart_type in _X_SERIES_CHART_TYPES and not normalized.get("x"):
             if "x_labels" in normalized:
                 normalized["x"] = normalized.pop("x_labels")
@@ -993,7 +1024,10 @@ def normalize_and_validate_spec(
     for field_name in normalized:
         if field_name in allowed_set or field_name in known_aliases:
             continue
-        matches = difflib.get_close_matches(field_name, allowed_top, n=1, cutoff=0.55)
+        if isinstance(field_name, str):
+            matches = difflib.get_close_matches(field_name, allowed_top, n=1, cutoff=0.55)
+        else:
+            matches = []
         if matches:
             msg = f"未知顶层字段 {field_name!r}，did you mean '{matches[0]}'?"
         else:

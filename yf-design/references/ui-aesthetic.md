@@ -60,8 +60,9 @@ python -X utf8 "<技能目录>/scripts/ui_kit.py" brief-site brief.json --out-di
 python -X utf8 "<技能目录>/scripts/ui_kit.py" compare legacy.html dist/landing.html --out-dir dist/compare --json
 
 # 6. 存量 AI 味单页或整个多文件项目目录一键无损自动改版（APCA 护栏 + 动效降级 + 320px 修复 + 汇总对比报告）
-python -X utf8 "<技能目录>/scripts/ui_refiner.py" fix legacy.html --out dist/refined.html --palette celadon-craft --compare-dir dist/compare --render-audit --json
-python -X utf8 "<技能目录>/scripts/ui_refiner.py" fix-dir ./legacy-site --out-dir ./refined-site --palette celadon-craft --render-audit --json
+python -X utf8 "<技能目录>/scripts/ui_refiner.py" fix legacy.html --out dist/refined.html --palette celadon-craft --compare-dir dist/compare --render-audit --sarif dist/ui-fix.sarif.json --json
+python -X utf8 "<技能目录>/scripts/ui_refiner.py" fix-dir ./legacy-site --out-dir ./refined-site --palette celadon-craft --render-audit --sarif dist/ui-fix-dir.sarif.json --json
+# 注：v5.40.0 起 ui-fix 闭环联动 R21（焦点环对比度 ≥3:1）、R22（正 tabindex/顶栏遮挡）与 R23（forced-colors 边界），支持 --sarif 导出统一诊断报告。
 
 # 7. 导出零外链 WAI-ARIA APG 生产级 React/TSX、Vue 3 SFC 或原生零框架 Web Components（Shadow DOM）组件库
 python -X utf8 "<技能目录>/scripts/ui_kit.py" react-kit --out-dir dist/react-kit --palette warm-editorial --brand "澄明设计系统" --json

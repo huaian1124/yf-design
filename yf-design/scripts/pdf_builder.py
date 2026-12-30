@@ -17,6 +17,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from _common import find_system_font, import_pymupdf, open_browser
+from _spec_schema import prepare_runtime_spec
 import aesthetic_audit
 import gbt7714
 from palette import ALL_PALETTES, _parse_hex, build_poster_palette, ensure_apca_contrast, ensure_contrast_all, resolve_theme
@@ -1732,6 +1733,7 @@ def build_paper_pdf(
     template: str | None = None,
 ) -> dict[str, Any]:
     """一站式由论文 JSON 生成出版级 PDF、保存同源 HTML、执行结构审计并可选生成灰度对照图。"""
+    spec, _spec_aliases, _spec_warnings = prepare_runtime_spec("pdf", spec)
     eff_spec = {**spec, "template": template} if template else spec
     html_text = render_paper_html(
         eff_spec,
@@ -1785,6 +1787,10 @@ def build_paper_pdf(
         sheet = preview_dir / "overview-aesthetic.png"
         result["visual_audit"] = aesthetic_audit.audit_targets(pngs, out_sheet=sheet)
         result["preview_pages"] = [str(p) for p in pngs]
+    if _spec_aliases:
+        result["spec_aliases"] = _spec_aliases
+    if _spec_warnings:
+        result["spec_warnings"] = _spec_warnings
     return result
 
 
