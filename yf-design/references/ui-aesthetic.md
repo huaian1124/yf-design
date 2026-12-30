@@ -63,6 +63,7 @@ python -X utf8 "<技能目录>/scripts/ui_kit.py" compare legacy.html dist/landi
 python -X utf8 "<技能目录>/scripts/ui_refiner.py" fix legacy.html --out dist/refined.html --palette celadon-craft --compare-dir dist/compare --render-audit --sarif dist/ui-fix.sarif.json --json
 python -X utf8 "<技能目录>/scripts/ui_refiner.py" fix-dir ./legacy-site --out-dir ./refined-site --palette celadon-craft --render-audit --sarif dist/ui-fix-dir.sarif.json --json
 # 注：v5.40.0 起 ui-fix 闭环联动 R21（焦点环对比度 ≥3:1）、R22（正 tabindex/顶栏遮挡）与 R23（forced-colors 边界），支持 --sarif 导出统一诊断报告。
+# 注：v5.41.0 升级 R24–R25 ARIA/标题结构门禁、Radix 12 阶语义色阶（palette.py --radix12）、Leonardo OKLCH 对比度反解（solve_oklch_contrast）与 DTCG 别名引用链输出（ui_kit.py compile-tokens --output-references）。
 
 # 7. 导出零外链 WAI-ARIA APG 生产级 React/TSX、Vue 3 SFC 或原生零框架 Web Components（Shadow DOM）组件库
 python -X utf8 "<技能目录>/scripts/ui_kit.py" react-kit --out-dir dist/react-kit --palette warm-editorial --brand "澄明设计系统" --json

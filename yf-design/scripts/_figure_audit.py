@@ -436,6 +436,331 @@ def _apply_safe_layout_adjust(fig: Any, *, bottom_floor: float | None = None, ma
         pass
 
 
+_GOLDEN_ANGLE = math.pi * (3.0 - math.sqrt(5.0))
+
+
+def _has_annotation_overlaps(audit: dict[str, Any]) -> bool:
+    """判断审计结果中是否存在 annotation/text 级别的 FIG001 重叠。"""
+    for item in audit.get("issues", []):
+        if item.get("code") != "FIG001-TEXT-OVERLAP":
+            continue
+        roles = item.get("role_pair") or []
+        if "annotation" in roles:
+            return True
+    return False
+
+
+def _collect_data_points_px(ax: Any) -> list[tuple[float, float]]:
+    """从 Axes 的 PathCollection (scatter) 与 Line2D 采集数据点像素坐标作为排斥源。"""
+    pts: list[tuple[float, float]] = []
+    for col in getattr(ax, "collections", []):
+        try:
+            offsets = col.get_offsets()
+            if offsets is None or len(offsets) == 0:
+                continue
+            trans = col.get_offset_transform()
+            if trans is None:
+                trans = ax.transData
+            px_arr = trans.transform(offsets)
+            for row in px_arr:
+                x, y = float(row[0]), float(row[1])
+                if math.isfinite(x) and math.isfinite(y):
+                    pts.append((x, y))
+        except Exception:
+            continue
+    for line in getattr(ax, "lines", []):
+        try:
+            xy = line.get_xydata()
+            if xy is None or len(xy) == 0:
+                continue
+            px_arr = line.get_transform().transform(xy)
+            for row in px_arr:
+                x, y = float(row[0]), float(row[1])
+                if math.isfinite(x) and math.isfinite(y):
+                    pts.append((x, y))
+        except Exception:
+            continue
+    return pts
+
+
+def _count_padded_overlaps(
+    items: list[dict[str, Any]],
+    pad_px: float,
+) -> int:
+    """统计像素包围盒四周扩 pad_px 后的重叠对数。"""
+    n = len(items)
+    overlaps = 0
+    for i in range(n):
+        ai = items[i]
+        ax0 = ai["cx"] - ai["hw"] - pad_px
+        ay0 = ai["cy"] - ai["hh"] - pad_px
+        ax1 = ai["cx"] + ai["hw"] + pad_px
+        ay1 = ai["cy"] + ai["hh"] + pad_px
+        for j in range(i + 1, n):
+            aj = items[j]
+            bx0 = aj["cx"] - aj["hw"] - pad_px
+            by0 = aj["cy"] - aj["hh"] - pad_px
+            bx1 = aj["cx"] + aj["hw"] + pad_px
+            by1 = aj["cy"] + aj["hh"] + pad_px
+            if min(ax1, bx1) > max(ax0, bx0) and min(ay1, by1) > max(ay0, by0):
+                overlaps += 1
+    return overlaps
+
+
+def repel_figure_labels(
+    fig: Any,
+    *,
+    max_iter: int = 180,
+    force_text: float = 0.58,
+    force_points: float = 0.36,
+    pull_origin: float = 0.015,
+    pad_px: float = 5.0,
+    draw_leaders: bool = True,
+    leader_min_dist_px: float = 12.0,
+) -> dict[str, Any]:
+    """物理斥力标注避让与自动细引线引擎（仅作用 ax.transData 可见文本，按 DPI 自适应净空）。"""
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()
+    fig_dpi = float(getattr(fig, "dpi", 100.0) or 100.0)
+    dpi_scale = max(1.0, fig_dpi / 100.0)
+    eff_pad_px = max(float(pad_px), fig_dpi * 0.048)
+    eff_pt_pad_px = max(eff_pad_px * 1.45, fig_dpi * 0.072)
+    eff_leader_min_px = max(float(leader_min_dist_px), 8.0 * dpi_scale)
+
+    total_moved = 0
+    total_leaders = 0
+    max_iterations = 0
+    total_before_overlaps = 0
+    total_after_overlaps = 0
+
+    for ax in getattr(fig, "axes", []):
+        ax_bbox = ax.bbox
+        ax_x0, ax_y0, ax_x1, ax_y1 = (
+            float(ax_bbox.x0),
+            float(ax_bbox.y0),
+            float(ax_bbox.x1),
+            float(ax_bbox.y1),
+        )
+        if not all(math.isfinite(v) for v in (ax_x0, ax_y0, ax_x1, ax_y1)):
+            continue
+
+        items: list[dict[str, Any]] = []
+        for t in getattr(ax, "texts", []):
+            if not _is_text_collectible(t):
+                continue
+            try:
+                trans = t.get_transform()
+                if trans is not ax.transData and trans != ax.transData:
+                    continue
+                pos = t.get_position()
+                ox, oy = float(pos[0]), float(pos[1])
+                if not (math.isfinite(ox) and math.isfinite(oy)):
+                    continue
+                bbox = t.get_window_extent(renderer=renderer)
+                if bbox is None:
+                    continue
+                bx0, by0, bx1, by1 = (
+                    float(bbox.x0),
+                    float(bbox.y0),
+                    float(bbox.x1),
+                    float(bbox.y1),
+                )
+                if not all(math.isfinite(v) for v in (bx0, by0, bx1, by1)):
+                    continue
+                w = bx1 - bx0
+                h = by1 - by0
+                if w <= 0.5 or h <= 0.5:
+                    continue
+                orig_px = ax.transData.transform((ox, oy))
+                opx, opy = float(orig_px[0]), float(orig_px[1])
+                cx = 0.5 * (bx0 + bx1)
+                cy = 0.5 * (by0 + by1)
+            except Exception:
+                continue
+
+            items.append({
+                "obj": t,
+                "ox": ox,
+                "oy": oy,
+                "orig_px": (opx, opy),
+                "orig_cx": cx,
+                "orig_cy": cy,
+                "cx": cx,
+                "cy": cy,
+                "hw": 0.5 * w,
+                "hh": 0.5 * h,
+                "dx_anchor": cx - opx,
+                "dy_anchor": cy - opy,
+            })
+
+        n = len(items)
+        if n == 0:
+            continue
+
+        before_ov = _count_padded_overlaps(items, eff_pad_px)
+        total_before_overlaps += before_ov
+        if before_ov == 0:
+            continue
+
+        data_pts = _collect_data_points_px(ax)
+        clamp_margin = max(6.0, 4.0 * dpi_scale)
+        iters_used = 0
+        inv_trans = ax.transData.inverted()
+
+        for it in range(1, max(1, int(max_iter)) + 1):
+            iters_used = it
+            disp_x = [0.0] * n
+            disp_y = [0.0] * n
+            iter_ov = 0
+            pt_ov = 0
+
+            for i in range(n):
+                ai = items[i]
+                ax0 = ai["cx"] - ai["hw"] - eff_pad_px
+                ay0 = ai["cy"] - ai["hh"] - eff_pad_px
+                ax1 = ai["cx"] + ai["hw"] + eff_pad_px
+                ay1 = ai["cy"] + ai["hh"] + eff_pad_px
+                for j in range(i + 1, n):
+                    aj = items[j]
+                    bx0 = aj["cx"] - aj["hw"] - eff_pad_px
+                    by0 = aj["cy"] - aj["hh"] - eff_pad_px
+                    bx1 = aj["cx"] + aj["hw"] + eff_pad_px
+                    by1 = aj["cy"] + aj["hh"] + eff_pad_px
+                    ov_x = min(ax1, bx1) - max(ax0, bx0)
+                    ov_y = min(ay1, by1) - max(ay0, by0)
+                    if ov_x <= 0.0 or ov_y <= 0.0:
+                        continue
+                    iter_ov += 1
+                    vx = aj["cx"] - ai["cx"]
+                    vy = aj["cy"] - ai["cy"]
+                    dist = math.hypot(vx, vy)
+                    if dist < 1e-6:
+                        ang = _GOLDEN_ANGLE * (i + 1 + j * 0.61803398875)
+                        ux, uy = math.cos(ang), math.sin(ang)
+                    else:
+                        ux, uy = vx / dist, vy / dist
+                    push_mag = max(min(ov_x, ov_y), 3.0 * dpi_scale)
+                    fx = ux * (push_mag * force_text + ov_x * 0.32 * force_text)
+                    fy = uy * (push_mag * force_text + ov_y * 0.32 * force_text)
+                    disp_x[i] -= fx
+                    disp_y[i] -= fy
+                    disp_x[j] += fx
+                    disp_y[j] += fy
+
+            if force_points > 0.0 and data_pts:
+                pt_pad = eff_pt_pad_px
+                max_pt_step = 18.0 * dpi_scale
+                for i in range(n):
+                    ai = items[i]
+                    px0 = ai["cx"] - ai["hw"] - pt_pad
+                    py0 = ai["cy"] - ai["hh"] - pt_pad
+                    px1 = ai["cx"] + ai["hw"] + pt_pad
+                    py1 = ai["cy"] + ai["hh"] + pt_pad
+                    rep_x = 0.0
+                    rep_y = 0.0
+                    for p_idx, (px, py) in enumerate(data_pts):
+                        if px0 < px < px1 and py0 < py < py1:
+                            pt_ov += 1
+                            vx = ai["cx"] - px
+                            vy = ai["cy"] - py
+                            dist = math.hypot(vx, vy)
+                            if dist < 1e-6:
+                                ang = _GOLDEN_ANGLE * (i + 1 + p_idx)
+                                ux, uy = math.cos(ang), math.sin(ang)
+                            else:
+                                ux, uy = vx / dist, vy / dist
+                            rep_x += ux * force_points * 10.0 * dpi_scale
+                            rep_y += uy * force_points * 10.0 * dpi_scale
+                    rep_mag = math.hypot(rep_x, rep_y)
+                    if rep_mag > max_pt_step:
+                        scale = max_pt_step / rep_mag
+                        rep_x *= scale
+                        rep_y *= scale
+                    disp_x[i] += rep_x
+                    disp_y[i] += rep_y
+
+            if iter_ov == 0 and pt_ov == 0:
+                break
+
+            for i in range(n):
+                ai = items[i]
+                if pull_origin > 0.0 and iter_ov > 0:
+                    disp_x[i] += (ai["orig_cx"] - ai["cx"]) * pull_origin
+                    disp_y[i] += (ai["orig_cy"] - ai["cy"]) * pull_origin
+                ncx = ai["cx"] + disp_x[i]
+                ncy = ai["cy"] + disp_y[i]
+                min_cx = ax_x0 + clamp_margin + ai["hw"]
+                max_cx = ax_x1 - clamp_margin - ai["hw"]
+                min_cy = ax_y0 + clamp_margin + ai["hh"]
+                max_cy = ax_y1 - clamp_margin - ai["hh"]
+                if min_cx <= max_cx:
+                    ncx = min(max(ncx, min_cx), max_cx)
+                else:
+                    ncx = 0.5 * (ax_x0 + ax_x1)
+                if min_cy <= max_cy:
+                    ncy = min(max(ncy, min_cy), max_cy)
+                else:
+                    ncy = 0.5 * (ax_y0 + ax_y1)
+                ai["cx"] = ncx
+                ai["cy"] = ncy
+
+        after_ov = _count_padded_overlaps(items, eff_pad_px)
+        total_after_overlaps += after_ov
+        max_iterations = max(max_iterations, iters_used)
+
+        for ai in items:
+            opx, opy = ai["orig_px"]
+            new_anchor_px_x = ai["cx"] - ai["dx_anchor"]
+            new_anchor_px_y = ai["cy"] - ai["dy_anchor"]
+            move_dist = math.hypot(new_anchor_px_x - opx, new_anchor_px_y - opy)
+            if move_dist < 0.5:
+                continue
+            new_data = inv_trans.transform((new_anchor_px_x, new_anchor_px_y))
+            new_x, new_y = float(new_data[0]), float(new_data[1])
+            if not (math.isfinite(new_x) and math.isfinite(new_y)):
+                continue
+            t = ai["obj"]
+            t.set_position((new_x, new_y))
+            total_moved += 1
+            if draw_leaders and move_dist >= eff_leader_min_px:
+                bx0 = ai["cx"] - ai["hw"]
+                bx1 = ai["cx"] + ai["hw"]
+                by0 = ai["cy"] - ai["hh"]
+                by1 = ai["cy"] + ai["hh"]
+                edge_px_x = min(max(opx, bx0), bx1)
+                edge_px_y = min(max(opy, by0), by1)
+                edge_data = inv_trans.transform((edge_px_x, edge_px_y))
+                ex, ey = float(edge_data[0]), float(edge_data[1])
+                if math.isfinite(ex) and math.isfinite(ey):
+                    t_z = float(t.get_zorder() or 3.0)
+                    ax.annotate(
+                        "",
+                        xy=(ai["ox"], ai["oy"]),
+                        xytext=(ex, ey),
+                        arrowprops={
+                            "arrowstyle": "-",
+                            "color": "#475569",
+                            "lw": 0.85,
+                            "alpha": 0.82,
+                            "shrinkA": 2,
+                            "shrinkB": 2,
+                        },
+                        zorder=max(1.0, t_z - 1.0),
+                    )
+                    total_leaders += 1
+
+    if total_moved > 0:
+        fig.canvas.draw()
+
+    return {
+        "moved_count": total_moved,
+        "leaders_drawn": total_leaders,
+        "iterations": max_iterations,
+        "before_overlaps": total_before_overlaps,
+        "after_overlaps": total_after_overlaps,
+    }
+
+
 def auto_heal_figure_layout(
     fig: Any,
     initial_audit: dict[str, Any] | None = None,
@@ -445,8 +770,17 @@ def auto_heal_figure_layout(
     audit = initial_audit if initial_audit is not None else audit_figure_layout(fig, **audit_kwargs)
     before_overlap_pairs = int(audit.get("overlap_pairs", 0))
     heal_actions: list[str] = []
+    repel_stats: dict[str, Any] | None = None
 
     axes = list(getattr(fig, "axes", []))
+
+    if _has_annotation_overlaps(audit):
+        repel_stats = repel_figure_labels(fig)
+        if repel_stats.get("moved_count", 0) > 0:
+            heal_actions.append(
+                f"repel_labels: moved {repel_stats['moved_count']}, leaders {repel_stats['leaders_drawn']}"
+            )
+            audit = audit_figure_layout(fig, **audit_kwargs)
 
     xtick_axes = _affected_xtick_axes(audit)
     if xtick_axes:
@@ -486,6 +820,8 @@ def auto_heal_figure_layout(
     result["heal_actions"] = heal_actions
     result["before_overlap_pairs"] = before_overlap_pairs
     result["after_overlap_pairs"] = int(audit.get("overlap_pairs", 0))
+    if repel_stats is not None:
+        result["repel_stats"] = repel_stats
     return result
 
 

@@ -570,6 +570,7 @@ def audit_file(path: Path) -> list[dict[str, Any]]:
     if path.suffix.lower() in {".html", ".htm"}:
         a11y_findings, _ = _audit_html_a11y(text, rel)
         findings.extend(a11y_findings)
+        findings.extend(audit_aria_and_headings(text, rel))
 
     cvd_findings, _, _ = _audit_cvd_separation(_extract_pass_fail_pairs(text), rel)
     findings.extend(cvd_findings)
@@ -1416,6 +1417,7 @@ from _ui_audit.css_health import (
 )
 
 
+from _ui_audit.aria_semantics import audit_aria_and_headings
 from _ui_audit.token_drift import (
     _DRIFT_SCAN_EXTS,
     _DRIFT_SKIP_DIRS,

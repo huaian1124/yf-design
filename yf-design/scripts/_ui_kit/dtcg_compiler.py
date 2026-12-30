@@ -537,6 +537,88 @@ def _stringify_token_value(val: Any) -> str:
     return str(val)
 
 
+def resolve_dtcg_references(
+    flat_tokens: dict[str, dict[str, Any]],
+    *,
+    strict_cycles: bool = True,
+) -> tuple[dict[str, dict[str, Any]], dict[str, str], list[str]]:
+    """W3C DTCG `{token.path}` 别名引用解析器：支持多跳、循环引用检测（strict_cycles=True 时抛 ValueError）与悬空引用告警。"""
+    resolved_tokens: dict[str, dict[str, Any]] = {k: dict(v) for k, v in flat_tokens.items()}
+    direct_ref_map: dict[str, str] = {}
+    warnings: list[str] = []
+    resolved_cache: dict[str, Any] = {}
+
+    def _resolve_one(path: str, stack: list[str]) -> tuple[Any, bool]:
+        if path in resolved_cache:
+            return resolved_cache[path], True
+        entry = resolved_tokens[path]
+        raw_val = entry.get("raw_value")
+        if not isinstance(raw_val, str) or "{" not in raw_val:
+            resolved_cache[path] = raw_val
+            return raw_val, True
+
+        stripped = raw_val.strip()
+        exact_m = _DTCG_ALIAS_RE.fullmatch(stripped)
+        if exact_m:
+            target = exact_m.group(1)
+            direct_ref_map[path] = target
+            if target not in resolved_tokens:
+                msg = f"{path} -> {target} (悬空引用：目标令牌不存在)"
+                if msg not in warnings:
+                    warnings.append(msg)
+                return raw_val, False
+            if target in stack:
+                cycle = stack[stack.index(target):] + [target]
+                if strict_cycles:
+                    raise ValueError(f"检测到 W3C DTCG 循环引用: {' -> '.join(cycle)}")
+                msg = f"{path} -> {' -> '.join(cycle)} (循环引用)"
+                if msg not in warnings:
+                    warnings.append(msg)
+                return raw_val, False
+            val, ok_flag = _resolve_one(target, stack + [target])
+            if ok_flag:
+                resolved_cache[path] = val
+            return val, ok_flag
+
+        ok_all = True
+
+        def _repl(m: re.Match[str]) -> str:
+            nonlocal ok_all
+            target = m.group(1)
+            if target not in resolved_tokens:
+                msg = f"{path} -> {target} (悬空引用：目标令牌不存在)"
+                if msg not in warnings:
+                    warnings.append(msg)
+                ok_all = False
+                return m.group(0)
+            if target in stack:
+                cycle = stack[stack.index(target):] + [target]
+                if strict_cycles:
+                    raise ValueError(f"检测到 W3C DTCG 循环引用: {' -> '.join(cycle)}")
+                msg = f"{path} -> {' -> '.join(cycle)} (循环引用)"
+                if msg not in warnings:
+                    warnings.append(msg)
+                ok_all = False
+                return m.group(0)
+            sub_val, sub_ok = _resolve_one(target, stack + [target])
+            if not sub_ok:
+                ok_all = False
+                return m.group(0)
+            return _stringify_token_value(sub_val)
+
+        replaced = _DTCG_ALIAS_RE.sub(_repl, raw_val)
+        if ok_all:
+            resolved_cache[path] = replaced
+        return replaced, ok_all
+
+    for tpath, entry in resolved_tokens.items():
+        val, ok_flag = _resolve_one(tpath, [tpath])
+        entry["resolved_value"] = val
+        entry["resolved_ok"] = ok_flag
+
+    return resolved_tokens, direct_ref_map, warnings
+
+
 def compile_dtcg_tokens(
     input_path: Path | str,
     out_dir: Path | str,
@@ -547,6 +629,8 @@ def compile_dtcg_tokens(
     fix_contrast: bool = False,
     contrast_level: str = "AA",
     sarif_out: Path | str | None = None,
+    output_references: bool = False,
+    strict_cycles: bool = False,
 ) -> dict[str, Any]:
     """Style Dictionary 级六端令牌编译器：解析 W3C DTCG JSON（含 {a.b.c} 递归别名、环路/缺失检测）并输出 6 端生产产物。"""
     in_path = Path(input_path)
@@ -576,6 +660,7 @@ def compile_dtcg_tokens(
     out_root.mkdir(parents=True, exist_ok=True)
 
     flat = _flatten_dtcg_tree(raw_doc)
+    flat, direct_ref_map, unresolved_warnings = resolve_dtcg_references(flat, strict_cycles=strict_cycles)
     unresolved_refs: list[dict[str, str]] = []
     cycle_refs: list[dict[str, Any]] = []
     resolved_map: dict[str, Any] = {}
@@ -688,6 +773,13 @@ def compile_dtcg_tokens(
 
     files_map: dict[str, str] = {}
 
+    def _css_val_for(tpath: str, entry: dict[str, Any]) -> str:
+        if output_references and tpath in direct_ref_map:
+            target = direct_ref_map[tpath]
+            if target in flat:
+                return f"var(--{_to_kebab(target)})"
+        return _stringify_token_value(entry["resolved_value"])
+
     # 1. tokens.css
     if "css" in selected_formats:
         css_lines = [
@@ -695,13 +787,20 @@ def compile_dtcg_tokens(
             ":root {",
         ]
         emitted_root: set[str] = set()
+
+        def _css_val_for(tpath: str, entry: dict[str, Any]) -> str:
+            if output_references and tpath in direct_ref_map:
+                target = direct_ref_map[tpath]
+                if target in flat:
+                    return f"var(--{_to_kebab(target)})"
+            return _stringify_token_value(entry["resolved_value"])
         for tpath, entry in base_tokens:
             var_name = f"--{_to_kebab(tpath)}"
             if var_name not in emitted_root:
-                css_lines.append(f"  {var_name}: {_stringify_token_value(entry['resolved_value'])};")
+                css_lines.append(f"  {var_name}: {_css_val_for(tpath, entry)};")
                 emitted_root.add(var_name)
         for sem_key, tpath, entry in light_tokens:
-            val_s = _stringify_token_value(entry["resolved_value"])
+            val_s = _css_val_for(tpath, entry)
             for var_name in (f"--{sem_key}", f"--{_to_kebab(tpath)}"):
                 if var_name not in emitted_root:
                     css_lines.append(f"  {var_name}: {val_s};")
@@ -713,7 +812,7 @@ def compile_dtcg_tokens(
             css_lines.append("  :root {")
             seen_dark: set[str] = set()
             for sem_key, tpath, entry in dark_tokens:
-                val_s = _stringify_token_value(entry["resolved_value"])
+                val_s = _css_val_for(tpath, entry)
                 for var_name in (f"--{sem_key}", f"--{_to_kebab(tpath)}"):
                     if var_name not in seen_dark:
                         css_lines.append(f"    {var_name}: {val_s};")
@@ -724,7 +823,7 @@ def compile_dtcg_tokens(
             css_lines.append('[data-theme="dark"] {')
             seen_dark_attr: set[str] = set()
             for sem_key, tpath, entry in dark_tokens:
-                val_s = _stringify_token_value(entry["resolved_value"])
+                val_s = _css_val_for(tpath, entry)
                 for var_name in (f"--{sem_key}", f"--{_to_kebab(tpath)}"):
                     if var_name not in seen_dark_attr:
                         css_lines.append(f"  {var_name}: {val_s};")
@@ -742,7 +841,7 @@ def compile_dtcg_tokens(
         ]
         seen_tw: set[str] = set()
         for tpath, entry in flat.items():
-            val_s = _stringify_token_value(entry["resolved_value"])
+            val_s = _css_val_for(tpath, entry)
             kebab = _to_kebab(tpath)
             ttype = entry["type"].lower()
             if ttype == "color" and not kebab.startswith("color-"):
@@ -756,7 +855,7 @@ def compile_dtcg_tokens(
             else:
                 tw_var = f"--{kebab}"
             if tw_var not in seen_tw:
-                tw_lines.append(f"  {tw_var}: {val_s};")
+                tw_lines.append(f"  {tw_var}: {_stringify_token_value(entry['resolved_value'])};")
                 seen_tw.add(tw_var)
         tw_lines.append("}")
         tw_path = out_root / "tailwind-v4.css"
@@ -767,20 +866,27 @@ def compile_dtcg_tokens(
     if "scss" in selected_formats:
         scss_lines = [f"// Generated by yf-design compile_dtcg_tokens — {brand_name}"]
         seen_scss: set[str] = set()
+
+        def _scss_val_for(tpath: str, entry: dict[str, Any]) -> str:
+            if output_references and tpath in direct_ref_map:
+                target = direct_ref_map[tpath]
+                if target in flat:
+                    return f"${_to_kebab(target)}"
+            return _stringify_token_value(entry["resolved_value"])
         for tpath, entry in flat.items():
             sname = f"${_to_kebab(tpath)}"
             if sname not in seen_scss:
-                scss_lines.append(f"{sname}: {_stringify_token_value(entry['resolved_value'])};")
+                scss_lines.append(f"{sname}: {_scss_val_for(tpath, entry)};")
                 seen_scss.add(sname)
         if light_tokens:
             scss_lines.extend(["", "$tokens-light: ("])
-            for sem_key, _, entry in light_tokens:
-                scss_lines.append(f"  '{sem_key}': {_stringify_token_value(entry['resolved_value'])},")
+            for sem_key, tpath, entry in light_tokens:
+                scss_lines.append(f"  '{sem_key}': {_scss_val_for(tpath, entry)},")
             scss_lines.append(");")
         if dark_tokens:
             scss_lines.extend(["", "$tokens-dark: ("])
-            for sem_key, _, entry in dark_tokens:
-                scss_lines.append(f"  '{sem_key}': {_stringify_token_value(entry['resolved_value'])},")
+            for sem_key, tpath, entry in dark_tokens:
+                scss_lines.append(f"  '{sem_key}': {_scss_val_for(tpath, entry)},")
             scss_lines.append(");")
         scss_path = out_root / "tokens.scss"
         scss_path.write_text("\n".join(scss_lines) + "\n", encoding="utf-8")
@@ -910,6 +1016,9 @@ def compile_dtcg_tokens(
         "token_count": len(flat),
         "alias_count": alias_count,
         "resolved_count": resolved_count,
+        "references_resolved": resolved_count,
+        "unresolved_references": unresolved_warnings,
+        "output_references": bool(output_references),
         "unresolved_refs": unresolved_refs,
         "cycle_refs": cycle_refs,
         "contrast_checks": contrast_checks,

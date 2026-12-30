@@ -16,6 +16,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+import _cjk_typography
 from _common import find_system_font, import_pymupdf, open_browser
 from _spec_schema import prepare_runtime_spec
 import aesthetic_audit
@@ -897,6 +898,7 @@ p {{
 }}
 ul, ol {{ margin: 4pt 0 8pt; padding-left: 1.5em; }}
 li {{ margin-bottom: 3pt; }}
+{_cjk_typography.build_heti_cjk_css()}
 .callout-box {{
   margin: 9pt 0;
   padding: 8pt 11pt;

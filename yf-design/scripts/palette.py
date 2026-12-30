@@ -621,6 +621,208 @@ def _solve_oklch_for_contrast(
     return ensure_contrast_all(cand, norm_bgs, dark_bg=dark_bg, min_ratio=min_wcag)
 
 
+RADIX_12_ROLES: dict[str, str] = {
+    "1": "App background",
+    "2": "Subtle background",
+    "3": "UI element background",
+    "4": "Hovered UI element",
+    "5": "Active/Selected UI element",
+    "6": "Subtle border/separator",
+    "7": "UI element border & focus ring",
+    "8": "Hovered UI element border",
+    "9": "Solid background",
+    "10": "Hovered solid background",
+    "11": "Low-contrast text",
+    "12": "High-contrast text",
+}
+
+
+def solve_oklch_contrast(
+    base_hex: str,
+    bg_hex: str,
+    *,
+    target_wcag: float = 4.5,
+    target_lc: float | None = None,
+    prefer_darker: bool | None = None,
+) -> dict[str, Any]:
+    """对标 Adobe Leonardo：保持原色 OKLCH 色相角，二分搜索最接近目标 WCAG/APCA 对比度的明度 L。"""
+    norm_bg = format_hex(bg_hex)
+    bg_rgb = parse_hex(norm_bg)
+    norm_base = format_hex(base_hex)
+    L0, C0, h0 = hex_to_oklch(norm_base)
+
+    def _metrics(hx: str) -> tuple[float, float]:
+        return contrast_ratio(parse_hex(hx), bg_rgb), apca_contrast(hx, norm_bg)
+
+    def _passes(wcag_val: float, lc_val: float) -> bool:
+        if wcag_val < target_wcag:
+            return False
+        if target_lc is not None and abs(lc_val) < target_lc:
+            return False
+        return True
+
+    def _search_direction(go_darker: bool) -> dict[str, Any] | None:
+        extreme_L = 0.015 if go_darker else 0.992
+        chroma_scales = (1.0, 0.92, 0.80, 0.65, 0.45, 0.25, 0.0)
+        for scale in chroma_scales:
+            c_try = C0 * scale
+            ext_hex = oklch_to_hex(extreme_L, c_try, h0)
+            ext_w, ext_lc = _metrics(ext_hex)
+            if not _passes(ext_w, ext_lc):
+                continue
+            if go_darker:
+                lo, hi = extreme_L, min(0.992, max(extreme_L, L0))
+                best_hex, best_w, best_lc = ext_hex, ext_w, ext_lc
+                for _ in range(28):
+                    mid = (lo + hi) * 0.5
+                    trial = oklch_to_hex(mid, c_try, h0)
+                    tw, tlc = _metrics(trial)
+                    if _passes(tw, tlc):
+                        best_hex, best_w, best_lc = trial, tw, tlc
+                        lo = mid
+                    else:
+                        hi = mid
+            else:
+                lo, hi = max(0.015, min(extreme_L, L0)), extreme_L
+                best_hex, best_w, best_lc = ext_hex, ext_w, ext_lc
+                for _ in range(28):
+                    mid = (lo + hi) * 0.5
+                    trial = oklch_to_hex(mid, c_try, h0)
+                    tw, tlc = _metrics(trial)
+                    if _passes(tw, tlc):
+                        best_hex, best_w, best_lc = trial, tw, tlc
+                        hi = mid
+                    else:
+                        lo = mid
+            nudged = nudge_away_from_tailwind(best_hex)
+            nw, nlc = _metrics(nudged)
+            if _passes(nw, nlc):
+                best_hex, best_w, best_lc = nudged, nw, nlc
+            bL, bC, bh = hex_to_oklch(best_hex)
+            return {
+                "hex": best_hex,
+                "oklch": [round(bL, 4), round(bC, 4), round(bh, 2)],
+                "wcag": round(best_w, 4),
+                "apca_lc": round(best_lc, 2),
+                "target_met": True,
+                "bg": norm_bg,
+            }
+        return None
+
+    base_w, base_lc = _metrics(norm_base)
+    if _passes(base_w, base_lc):
+        nudged = nudge_away_from_tailwind(norm_base)
+        nw, nlc = _metrics(nudged)
+        final_hex, final_w, final_lc = (nudged, nw, nlc) if _passes(nw, nlc) else (norm_base, base_w, base_lc)
+        fL, fC, fh = hex_to_oklch(final_hex)
+        return {
+            "hex": final_hex,
+            "oklch": [round(fL, 4), round(fC, 4), round(fh, 2)],
+            "wcag": round(final_w, 4),
+            "apca_lc": round(final_lc, 2),
+            "target_met": True,
+            "bg": norm_bg,
+        }
+
+    if prefer_darker is None:
+        go_darker_primary = relative_luminance(bg_rgb) > 0.179
+    else:
+        go_darker_primary = bool(prefer_darker)
+
+    found = _search_direction(go_darker_primary)
+    if found is None:
+        found = _search_direction(not go_darker_primary)
+    if found is not None:
+        return found
+
+    bw, blc = _metrics("#000000")
+    ww, wlc = _metrics("#FFFFFF")
+    pick = ("#000000", bw, blc) if bw >= ww else ("#FFFFFF", ww, wlc)
+    pL, pC, ph = hex_to_oklch(pick[0])
+    return {
+        "hex": pick[0],
+        "oklch": [round(pL, 4), round(pC, 4), round(ph, 2)],
+        "wcag": round(pick[1], 4),
+        "apca_lc": round(pick[2], 2),
+        "target_met": _passes(pick[1], pick[2]),
+        "bg": norm_bg,
+    }
+
+
+def generate_radix_12_scale(seed_hex: str, *, polarity: str = "light") -> dict[str, Any]:
+    """对标 Radix Colors 12 阶精确分工体系生成语义色阶，并经 solve_oklch_contrast 实测校准 11/12 阶文字对比度。"""
+    pol = str(polarity or "light").strip().lower()
+    if pol not in ("light", "dark"):
+        raise ValueError(f"polarity 仅支持 'light' 或 'dark'，当前为: {polarity!r}")
+    norm_seed = format_hex(seed_hex)
+    aL, aC, ah = hex_to_oklch(norm_seed)
+    base_c = max(0.03, min(0.22, aC))
+    is_dark = pol == "dark"
+
+    if not is_dark:
+        raw_stops: list[tuple[float, float]] = [
+            (0.992, base_c * 0.04),
+            (0.974, base_c * 0.08),
+            (0.946, base_c * 0.16),
+            (0.912, base_c * 0.24),
+            (0.876, base_c * 0.32),
+            (0.830, base_c * 0.36),
+            (0.758, base_c * 0.44),
+            (0.676, base_c * 0.56),
+            (max(0.46, min(0.60, aL)), base_c),
+            (max(0.40, min(0.54, aL - 0.05)), min(0.24, base_c * 1.04)),
+            (0.42, base_c * 0.78),
+            (0.21, base_c * 0.36),
+        ]
+    else:
+        raw_stops = [
+            (0.115, base_c * 0.10),
+            (0.145, base_c * 0.14),
+            (0.195, base_c * 0.22),
+            (0.235, base_c * 0.28),
+            (0.275, base_c * 0.35),
+            (0.325, base_c * 0.40),
+            (0.395, base_c * 0.48),
+            (0.485, base_c * 0.62),
+            (max(0.50, min(0.64, aL)), base_c),
+            (max(0.56, min(0.70, aL + 0.05)), min(0.24, base_c * 1.04)),
+            (0.74, base_c * 0.62),
+            (0.92, base_c * 0.20),
+        ]
+
+    steps: dict[str, str] = {}
+    for idx, (L, C) in enumerate(raw_stops, start=1):
+        steps[str(idx)] = nudge_away_from_tailwind(oklch_to_hex(L, C, ah))
+
+    def _calibrate_against_bg12(base_hex_val: str, target_ratio: float) -> str:
+        c1 = solve_oklch_contrast(base_hex_val, steps["1"], target_wcag=target_ratio, prefer_darker=(not is_dark))
+        c2 = solve_oklch_contrast(base_hex_val, steps["2"], target_wcag=target_ratio, prefer_darker=(not is_dark))
+        l1, l2 = relative_luminance(parse_hex(c1["hex"])), relative_luminance(parse_hex(c2["hex"]))
+        if not is_dark:
+            return c1["hex"] if l1 <= l2 else c2["hex"]
+        return c1["hex"] if l1 >= l2 else c2["hex"]
+
+    steps["11"] = _calibrate_against_bg12(steps["11"], 4.5)
+    steps["12"] = _calibrate_against_bg12(steps["12"], 7.0)
+
+    r11_1 = contrast_ratio(parse_hex(steps["11"]), parse_hex(steps["1"]))
+    r12_1 = contrast_ratio(parse_hex(steps["12"]), parse_hex(steps["1"]))
+    r11_2 = contrast_ratio(parse_hex(steps["11"]), parse_hex(steps["2"]))
+    r12_2 = contrast_ratio(parse_hex(steps["12"]), parse_hex(steps["2"]))
+    return {
+        "seed": norm_seed,
+        "polarity": pol,
+        "steps": steps,
+        "roles": dict(RADIX_12_ROLES),
+        "contrast_checks": {
+            "step11_vs_1": round(r11_1, 4),
+            "step12_vs_1": round(r12_1, 4),
+            "step11_vs_2": round(r11_2, 4),
+            "step12_vs_2": round(r12_2, 4),
+        },
+    }
+
+
 def _calibrate_semantic_cvd(
     *,
     is_dark: bool,
@@ -1190,6 +1392,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--accent", help="自定义品牌强调色 #RRGGBB（覆盖预设）")
     parser.add_argument("--seed", help="单种子色 #RGB/#RRGGBB，动态生成完整 OKLCH 主题与色阶")
     parser.add_argument("--scheme", choices=SEED_SCHEMES, default="tonal", help="配合 --seed 使用的和谐方案")
+    parser.add_argument("--radix12", action="store_true", help="输出对标 Radix Colors 的 12 阶语义色阶 JSON（可配合 --seed 或 --palette）")
     parser.add_argument("--polarity", choices=("light", "dark"), default="light")
     parser.add_argument("--target-lc", type=float, default=75.0, help="配合 --seed 使用的正文目标 APCA |Lc|（默认 75.0）")
     parser.add_argument("--format", choices=("json", "css", "latex", "tokens"), default="json")
@@ -1199,6 +1402,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--cvd", action="store_true", help="输出 Brettel/Viénot 色觉缺陷（CVD）仿真与可分性审计 JSON")
     parser.add_argument("--cvd-colors", help="配合 --cvd 使用逗号分隔的自定义颜色列表，如 \"#CC2222,#229944,#1F4E79\"")
     args = parser.parse_args(argv)
+
+    if args.radix12:
+        seed_val = args.seed or args.accent or ALL_PALETTES.get(args.palette, {}).get("accent", "#B84A27")
+        radix_report = generate_radix_12_scale(seed_val, polarity=args.polarity)
+        print(json.dumps(radix_report, ensure_ascii=False, indent=2))
+        return 0
 
     if args.seed:
         theme = generate_theme_from_seed(

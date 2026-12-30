@@ -18,6 +18,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+import _cjk_typography
 import _diagnostics
 import gbt7714
 from palette import (
@@ -1128,6 +1129,56 @@ def audit_docx(docx_path: Path, *, preset: str | None = None, sarif_out: Path | 
                 evidence=f"检测到未渲染的裸露 LaTeX 公式源码：{m_leak.group(0)[:120]}",
                 fix="请使用 Pandoc OMML 转换（--math-mode omml）、MathType Toggle TeX（\\[...\\]）或 LaTeX 编译渲染公式。",
             )
+
+    # 中文出版微排版轻量抽检（仅普通正文段落；统一记为 info 以避免干扰既有单测 error/warn 断言）
+    cjk_total = 0
+    cjk_counts: Counter[str] = Counter()
+    cjk_sample_loc = ""
+    cjk_sample_snippet = ""
+    in_refs_section = False
+    for p_idx, p in enumerate(doc.paragraphs, start=1):
+        txt = (p.text or "").strip()
+        if not txt:
+            continue
+        if _REF_HEADING_RE.match(txt):
+            in_refs_section = True
+            continue
+        if in_refs_section and _POST_REF_HEADING_RE.match(txt):
+            in_refs_section = False
+            continue
+        if in_refs_section or _REF_ITEM_RE.match(txt) or _TOC_LINE_RE.search(txt):
+            continue
+        style_name = (p.style.name or "") if p.style is not None else ""
+        if _is_code_style_name(style_name):
+            continue
+        if re.match(r"^(?:Heading|标题)\s*\d", style_name, re.IGNORECASE):
+            continue
+        if p._p.find(f".//{{{_M_NS}}}oMath") is not None:
+            continue
+        res_cjk = _cjk_typography.audit_cjk_typography(txt)
+        if res_cjk["issue_count"] > 0:
+            cjk_total += int(res_cjk["issue_count"])
+            for k, v in res_cjk["counts"].items():
+                if v:
+                    cjk_counts[k] += int(v)
+            if not cjk_sample_loc:
+                cjk_sample_loc = f"第 {p_idx} 段"
+                cjk_sample_snippet = str(res_cjk["issues"][0].get("snippet") or "")[:80]
+    if cjk_total > 0:
+        detail_parts = [f"{k}={v}" for k, v in sorted(cjk_counts.items()) if v > 0]
+        _add_finding(
+            findings,
+            rule="R04",
+            code="CJK_TYPOGRAPHY_ISSUES",
+            severity="info",
+            category="typography",
+            location=cjk_sample_loc or "正文",
+            evidence=(
+                f"正文共检测到 {cjk_total} 处中文微排版可优化项（{', '.join(detail_parts)}）"
+                + (f"，示例：「{cjk_sample_snippet}」" if cjk_sample_snippet else "")
+            ),
+            fix="运行 thesis_fixer.py --fix-cjk 一键安全修复中西文间距、混用标点、全角字母数字与重复标点。",
+        )
 
     applicable_rules = ("R01", "R02", "R03", "R04", "R05", "R06", "R07", "R08", "R09", "R10", "R11", "R12")
     return _finalize_report(

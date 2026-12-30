@@ -1815,6 +1815,7 @@ def main(argv: list[str] | None = None) -> int:
     p_ct.add_argument("--fix-contrast", action="store_true", help="审计并启用 OKLCH 色相保持自动修复后编译")
     p_ct.add_argument("--contrast-level", choices=("AA", "AAA"), default="AA", help="无障碍对比度目标等级")
     p_ct.add_argument("--sarif", type=Path, default=None, help="SARIF 2.1.0 CI 报告输出路径")
+    p_ct.add_argument("--output-references", action="store_true", help="在 CSS/SCSS 产物中保留语义引用链（var(--...)/$...）")
     p_ct.add_argument("--json", action="store_true", help="以 JSON 格式输出结果")
 
     p_at = sub.add_parser("audit-tokens", help="W3C DTCG 令牌左移无障碍门禁、OKLCH 自动修复、SARIF 2.1.0 与对比看板")
@@ -1989,6 +1990,7 @@ def main(argv: list[str] | None = None) -> int:
             audit_contrast=bool(args.audit_contrast),
             fix_contrast=bool(args.fix_contrast),
             contrast_level=args.contrast_level,
+            output_references=bool(args.output_references),
             sarif_out=args.sarif,
         )
     elif args.cmd == "audit-tokens":

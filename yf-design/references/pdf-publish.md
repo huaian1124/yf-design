@@ -8,7 +8,7 @@
 - **PDF 工程处理、反向导入翻新与水印**：基于 `PyMuPDF (pymupdf)` 零额外系统依赖执行合并（`merge`）、按页拆分（`split`）、逐页转 PNG（`to-images`）、结构核查（`inspect`）、**元信息/目录/逐页文本抽取（`extract`）**、**中文/英文水印叠加（`stamp`，支持 `diagonal`/`header`/`footer`，绝不覆盖原文件）**，并可经 `scripts/paper_ingest.py import-pdf`（出版级升级：表格识别、双栏阅读序重排与自动剥离页眉页脚）反向抽取标题层级与内嵌图片为 Markdown 单源重新排版。
 - **Distill.pub 级离线交互式学术网页论文（`web-paper` / `build_web_paper`）**：直接接受单源 Markdown（复用 `paper_ingest.py` 解析）或论文 JSON，渲染为零 CDN 双模式（Light/Dark）交互式学术网页——桌面端采用三栏编辑栅格（左侧 sticky 交互目录 + 中栏 68ch 正文与离线公式/三线表/代码框 + 右侧 Margin Sidenotes 边注栏），内置点击/悬浮引用预览卡、原生 `<dialog>` 图表高清灯箱、一键复制 BibTeX 与阅读进度条（遵守 `prefers-reduced-motion`），320px 零横向溢出且严格通过 `ui_audit --render` 0E/0W + APCA + R17–R20 无障碍门禁。
 - **学术/出版 PDF 7 维深度预检与一键无损修复闭环（`audit-pub` / `fix-pub`，v5.38.0）**：`audit-pub` 基于 PyMuPDF 实测检查文件完整性（`PDF001`）、纯白空白页（`PDF002`）、内嵌位图有效 DPI（`PDF003`，附带 `xref`/`bbox`/`recommended_min_px`）、非 Base-14 字体嵌入率（`PDF004`，严排 `"n/a"` 假通过）、扫描件无文本层（`PDF005`）、页面物理尺寸一致性（`PDF006`）与出版元数据/页边距安全区（`PDF007`）；**`fix-pub`（严禁覆盖原文件）** 可 100% 诚实无损自动剔除纯空白页、补全缺失元数据（支持首页最大字号启发式标题提取）、可选 `--normalize-size` 等比居中归一化异形页（保留矢量与文本层）、以及按 `--replace-images`/`--image-map` 原位高清替换低 DPI 位图，对不可机修项诚实输出 `manual_items` 清单（严禁伪造超分），并同步生成零 CDN 双模式前后对比 HTML 报告（`--report-html`）与 OASIS SARIF 2.1.0（`--sarif`）。
-- **视觉灰度与对比度闭环**：`render --audit` 自动栅格化为逐页 PNG 并调用 `aesthetic_audit.py` 输出全彩/灰度并排对照图，复核黑白打印层次与视觉重心。
+- **视觉灰度与对比度闭环及中文微排版底座（v5.41.0）**：`render --audit` 自动栅格化为逐页 PNG 并调用 `aesthetic_audit.py` 输出全彩/灰度并排对照图，复核黑白打印层次与视觉重心；集成中文微排版底座（`heti` 避头尾 CSS、`pangu` 盘古之白与 `thesis_fixer --fix-cjk`）。
 
 ## 命令示例
 

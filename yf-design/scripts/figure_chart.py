@@ -1149,6 +1149,40 @@ def _draw_panel(ax, panel: dict[str, Any], colors: list[str], theme: dict[str, A
                 edgecolors=theme["bg"], linewidths=0.55,
                 marker=markers[i % len(markers)], label=_series_label(s, f"Series {i + 1}"), zorder=3,
             )
+            pt_labels = s.get("point_labels")
+            if pt_labels:
+                if isinstance(pt_labels, list) and pt_labels and isinstance(pt_labels[0], dict):
+                    for item in pt_labels:
+                        txt = str(item.get("text", "")).strip()
+                        if not txt or "x" not in item or "y" not in item:
+                            continue
+                        ax.text(
+                            float(item["x"]),
+                            float(item["y"]),
+                            figure_advanced.sanitize_mpl_text(txt),
+                            fontsize=float(item.get("fontsize", 8.0)),
+                            color=item.get("color") or theme["ink"],
+                            ha=item.get("ha", "left"),
+                            va=item.get("va", "bottom"),
+                            zorder=5,
+                        )
+                elif isinstance(pt_labels, list):
+                    xs = s.get("x") or []
+                    ys = s.get("y") or []
+                    for px, py, lbl_txt in zip(xs, ys, pt_labels):
+                        txt = str(lbl_txt).strip()
+                        if not txt:
+                            continue
+                        ax.text(
+                            float(px),
+                            float(py),
+                            figure_advanced.sanitize_mpl_text(txt),
+                            fontsize=8.0,
+                            color=theme["ink"],
+                            ha="left",
+                            va="bottom",
+                            zorder=5,
+                        )
             if panel.get("regression") or s.get("regression"):
                 x_arr = np.asarray(s["x"], dtype=float)
                 y_arr = np.asarray(s["y"], dtype=float)
@@ -1170,6 +1204,56 @@ def _draw_panel(ax, panel: dict[str, Any], colors: list[str], theme: dict[str, A
                     ax.plot(x_line, y_line, color=c, linestyle="--", linewidth=1.6, label=eq_lbl, zorder=4)
                     has_reg = True
         ax.grid(True, axis="y", linestyle="--", linewidth=0.6, alpha=0.22)
+        panel_pt_labels = panel.get("point_labels")
+        if panel_pt_labels and isinstance(panel_pt_labels, list):
+            if panel_pt_labels and isinstance(panel_pt_labels[0], dict):
+                for item in panel_pt_labels:
+                    txt = str(item.get("text", "")).strip()
+                    if not txt or "x" not in item or "y" not in item:
+                        continue
+                    ax.text(
+                        float(item["x"]),
+                        float(item["y"]),
+                        figure_advanced.sanitize_mpl_text(txt),
+                        fontsize=float(item.get("fontsize", 8.0)),
+                        color=item.get("color") or theme["ink"],
+                        ha=item.get("ha", "left"),
+                        va=item.get("va", "bottom"),
+                        zorder=5,
+                    )
+            elif series and not series[0].get("point_labels"):
+                xs = series[0].get("x") or []
+                ys = series[0].get("y") or []
+                for px, py, lbl_txt in zip(xs, ys, panel_pt_labels):
+                    txt = str(lbl_txt).strip()
+                    if not txt:
+                        continue
+                    ax.text(
+                        float(px),
+                        float(py),
+                        figure_advanced.sanitize_mpl_text(txt),
+                        fontsize=8.0,
+                        color=theme["ink"],
+                        ha="left",
+                        va="bottom",
+                        zorder=5,
+                    )
+        for ann in panel.get("annotations") or []:
+            if not isinstance(ann, dict) or "x" not in ann or "y" not in ann:
+                continue
+            txt = str(ann.get("text", "")).strip()
+            if not txt:
+                continue
+            ax.text(
+                float(ann["x"]),
+                float(ann["y"]),
+                figure_advanced.sanitize_mpl_text(txt),
+                fontsize=float(ann.get("fontsize", 8.2)),
+                color=ann.get("color") or theme["ink"],
+                ha=ann.get("ha", "left"),
+                va=ann.get("va", "bottom"),
+                zorder=6,
+            )
         if has_reg and len(series) == 1:
             ax.legend(fontsize=8.6, frameon=False, loc=panel.get("legend_loc", "best"))
 
@@ -1311,6 +1395,12 @@ def _draw_panel(ax, panel: dict[str, Any], colors: list[str], theme: dict[str, A
         ax.set_xlabel(figure_advanced.sanitize_mpl_text(xlabel), fontsize=9.8, labelpad=6)
     if ylabel:
         ax.set_ylabel(figure_advanced.sanitize_mpl_text(ylabel), fontsize=9.8, labelpad=6)
+    xlim = panel.get("xlim")
+    if isinstance(xlim, (list, tuple)) and len(xlim) == 2:
+        ax.set_xlim(float(xlim[0]), float(xlim[1]))
+    ylim = panel.get("ylim")
+    if isinstance(ylim, (list, tuple)) and len(ylim) == 2:
+        ax.set_ylim(float(ylim[0]), float(ylim[1]))
     if (
         kind not in ("heatmap", "box", "violin", "raincloud")
         and not panel.get("y2_series")

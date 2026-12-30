@@ -18,6 +18,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+import _cjk_typography
 import docx_builder
 from palette import build_poster_palette, build_semantic_tokens, resolve_theme
 import thesis_audit
@@ -887,6 +888,7 @@ def fix_docx(
     preset: str = "cn-thesis",
     annotate_manual: bool = True,
     fix_math: bool = True,
+    fix_cjk: bool = False,
     html_out: Path | None = None,
     json_out: Path | None = None,
     palette_name: str = "warm-editorial",
@@ -1193,6 +1195,74 @@ def fix_docx(
                 }
             )
 
+    # 第 5.6 步：可选中文出版微排版一键安全修复（默认关闭保持 100% 向后兼容）
+    cjk_typography_stats: dict[str, int] = {
+        "pangu_spaces_added": 0,
+        "mixed_punct_fixed": 0,
+        "fullwidth_alnum_fixed": 0,
+        "repeat_punct_fixed": 0,
+    }
+    cjk_typography_fixed = 0
+    if fix_cjk:
+        in_refs_cjk = False
+        for p in doc.paragraphs:
+            raw_p_text = (p.text or "").strip()
+            if not raw_p_text:
+                continue
+            if thesis_audit._REF_HEADING_RE.match(raw_p_text):
+                in_refs_cjk = True
+                continue
+            if in_refs_cjk and thesis_audit._POST_REF_HEADING_RE.match(raw_p_text):
+                in_refs_cjk = False
+                continue
+            if in_refs_cjk or thesis_audit._REF_ITEM_RE.match(raw_p_text) or thesis_audit._TOC_LINE_RE.search(raw_p_text):
+                continue
+            style_name = (p.style.name or "") if p.style is not None else ""
+            if thesis_audit._is_code_style_name(style_name) or _is_heading_paragraph(p):
+                continue
+            if _paragraph_has_complex_xml(p._p):
+                continue
+            text_runs = [r for r in p.runs if r.text]
+            if not text_runs:
+                continue
+            # 逐 run 原位修复：100% 保留每个 run 自身的加粗、斜体、字体、颜色与上下标格式
+            for r in text_runs:
+                if r.font.superscript or r.font.subscript:
+                    continue
+                fixed_r, st = _cjk_typography.fix_cjk_typography(r.text)
+                if fixed_r != r.text:
+                    r.text = fixed_r
+                    for k, v in st.items():
+                        cjk_typography_stats[k] += int(v)
+                        cjk_typography_fixed += int(v)
+            # 相邻非上下标文本 run 边界补齐盘古之白（不合并 run，绝不丢弃内联样式）
+            for r_prev, r_next in zip(text_runs, text_runs[1:]):
+                if r_prev.font.superscript or r_prev.font.subscript or r_next.font.superscript or r_next.font.subscript:
+                    continue
+                if not r_prev.text or not r_next.text:
+                    continue
+                pair_raw = r_prev.text[-1] + r_next.text[0]
+                pair_fixed = _cjk_typography.apply_pangu_spacing(pair_raw)
+                if pair_fixed == f"{r_prev.text[-1]} {r_next.text[0]}":
+                    r_prev.text = r_prev.text + " "
+                    cjk_typography_stats["pangu_spaces_added"] += 1
+                    cjk_typography_fixed += 1
+        if cjk_typography_fixed > 0:
+            actions_applied.append(
+                {
+                    "category": "typography",
+                    "code": "fix-cjk-typography",
+                    "count": cjk_typography_fixed,
+                    "summary": (
+                        f"已安全修复 {cjk_typography_fixed} 处中文微排版问题"
+                        f"（盘古补距 {cjk_typography_stats['pangu_spaces_added']}、"
+                        f"混用标点 {cjk_typography_stats['mixed_punct_fixed']}、"
+                        f"全角字母数字 {cjk_typography_stats['fullwidth_alnum_fixed']}、"
+                        f"重复标点 {cjk_typography_stats['repeat_punct_fixed']}）。"
+                    ),
+                }
+            )
+
     # 清理文档尾部连续纯空白段落（绝不误删含图片/公式/分页符/节属性的段落）
     trailing_empty_removed = 0
     body_el = doc.element.body
@@ -1295,6 +1365,8 @@ def fix_docx(
         "deduction_reduced": deduction_reduced,
         "errors_fixed": max(0, before_summary["counts"]["error"] - after_summary["counts"]["error"]),
         "warnings_fixed": max(0, before_summary["counts"]["warn"] - after_summary["counts"]["warn"]),
+        "cjk_typography_fixed": cjk_typography_fixed,
+        "cjk_typography_stats": cjk_typography_stats,
         "actions_applied": actions_applied,
         "comments_added": comments_added,
         "comments_covered_findings": covered_manual_items,
@@ -1971,6 +2043,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--no-comments", action="store_true", help="跳过对不可机修项挂载 Word 原生审阅批注")
     parser.add_argument("--no-fix-math", action="store_true", help="跳过裸露 LaTeX 公式原位自愈为 OMML")
+    parser.add_argument("--fix-cjk", action="store_true", help="开启中文微排版一键安全修复（盘古之白/混用标点/全角字母数字/重复标点）")
     parser.add_argument("--html", dest="html_out", type=Path, default=None, help="可选：输出离线双模式前后对比报告 HTML")
     parser.add_argument("--json-out", dest="json_out", type=Path, default=None, help="可选：将完整修复结果写入 JSON 文件")
     parser.add_argument("--palette", default="warm-editorial", help="离线 HTML 报告使用的 OKLCH 色板名")
@@ -1984,6 +2057,7 @@ def main(argv: list[str] | None = None) -> int:
         preset=args.preset,
         annotate_manual=not args.no_comments,
         fix_math=not args.no_fix_math,
+        fix_cjk=args.fix_cjk,
         html_out=args.html_out,
         json_out=args.json_out,
         palette_name=args.palette,
