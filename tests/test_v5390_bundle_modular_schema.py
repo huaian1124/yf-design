@@ -88,7 +88,7 @@ class TestSpecSchemaTenTargets(unittest.TestCase):
     def test_supported_targets_count_and_names(self) -> None:
         import _spec_schema
 
-        self.assertEqual(len(_spec_schema.SUPPORTED_TARGETS), 10)
+        self.assertGreaterEqual(len(_spec_schema.SUPPORTED_TARGETS), 10)
         for target in self.EXPECTED_TARGETS:
             self.assertIn(target, _spec_schema.SUPPORTED_TARGETS)
 

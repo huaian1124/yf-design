@@ -196,7 +196,51 @@ def _load_panel_image(
     """加载异源子图（光栅图 / PDF·SVG 矢量 / .chart.json 或内联 chart_spec），返回 (rgba_or_rgb_array, w, h, source_str, source_kind, chart_meta)。"""
     raw_path = panel.get("path")
     inline_chart = panel.get("chart_spec")
+    inline_pathway = panel.get("pathway_spec")
+    is_pathway_type = str(panel.get("type") or "").strip().lower() == "pathway"
     render_dpi = max(int(dpi), 300)
+
+    if inline_pathway is not None or (is_pathway_type and inline_chart is None and not raw_path):
+        pw_spec = inline_pathway if inline_pathway is not None else panel
+        if not isinstance(pw_spec, dict):
+            raise ValueError(f"面板 {panel_idx} 的 pathway_spec 必须为字典对象。")
+        import pathway_diagram  # noqa: PLC0415
+
+        pw_out = tmp_dir / f"inline_pathway_{panel_idx}"
+        res = pathway_diagram.render_pathway_diagram(
+            pw_spec,
+            pw_out,
+            formats=("svg", "png"),
+            dpi=render_dpi,
+        )
+        outputs = res.get("outputs") if isinstance(res, dict) else None
+        png_cand = (outputs or {}).get("png") if isinstance(outputs, dict) else None
+        svg_cand = (outputs or {}).get("svg") if isinstance(outputs, dict) else None
+        if png_cand and Path(png_cand).is_file():
+            with Image.open(png_cand) as im:
+                img = im.convert("RGBA") if im.mode in ("RGBA", "LA", "PA") else im.convert("RGB")
+                img = _apply_crop(img, panel.get("crop"))
+                arr = np.asarray(img)
+        elif svg_cand and Path(svg_cand).is_file():
+            doc = pymupdf.open(str(svg_cand))
+            try:
+                page = doc[0]
+                pix = page.get_pixmap(dpi=render_dpi, alpha=True)
+                img = Image.frombytes("RGBA", (pix.width, pix.height), pix.samples)
+                img = _apply_crop(img, panel.get("crop"))
+                arr = np.asarray(img)
+            finally:
+                doc.close()
+        else:
+            raise ValueError(
+                f"面板 {panel_idx} 的 pathway_diagram.render_pathway_diagram 未返回有效的 png/svg 输出。"
+            )
+        pw_meta = {
+            "chart_type": "pathway",
+            "stats_results": res.get("stats_results", []) if isinstance(res, dict) else [],
+            "diagram_layouts": res.get("diagram_layouts", []) if isinstance(res, dict) else [],
+        }
+        return arr, int(arr.shape[1]), int(arr.shape[0]), "inline:pathway_spec", "pathway", pw_meta
 
     if inline_chart is not None:
         if not isinstance(inline_chart, dict):

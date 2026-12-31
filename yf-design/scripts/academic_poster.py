@@ -1985,6 +1985,41 @@ def _flow_arrow_svg(direction: str, color: str, label: str = "") -> str:
     return f'<div class="ga-arrow-right">{lbl_html}{svg}</div>'
 
 
+def _resolve_ga_pathway_svg(spec: dict[str, Any], *, palette_name: str) -> str:
+    """解析 Graphical Abstract 的内联 pathway_svg 或 pathway_spec（懒加载 pathway_diagram）。"""
+    raw_svg = spec.get("pathway_svg")
+    svg_text = ""
+    if raw_svg is not None and str(raw_svg).strip():
+        cand = str(raw_svg).strip()
+        if cand.lstrip().startswith("<?xml") or "<svg" in cand[:512].lower():
+            svg_text = cand
+        else:
+            svg_path = Path(cand).expanduser()
+            if not svg_path.is_file():
+                raise FileNotFoundError(f"pathway_svg 文件不存在: {svg_path}")
+            svg_text = svg_path.read_text(encoding="utf-8")
+    elif spec.get("pathway_spec") is not None:
+        pathway_spec = spec["pathway_spec"]
+        if not isinstance(pathway_spec, dict):
+            raise ValueError("pathway_spec 必须为字典对象。")
+        import pathway_diagram  # noqa: PLC0415
+
+        try:
+            svg_text = pathway_diagram.render_pathway_svg(
+                pathway_spec,
+                palette_name=pathway_spec.get("palette") or palette_name,
+            )
+        except TypeError:
+            svg_text = pathway_diagram.render_pathway_svg(pathway_spec)
+    else:
+        return ""
+
+    svg_text = re.sub(r"^\s*<\?xml[^?]*\?>\s*", "", str(svg_text).strip(), flags=re.IGNORECASE)
+    if "<svg" not in svg_text.lower():
+        raise ValueError("pathway SVG 内容缺少有效的 <svg> 根节点。")
+    return svg_text
+
+
 def _build_ga_html(
     spec: dict[str, Any],
     *,
@@ -2126,6 +2161,19 @@ def _build_ga_html(
     if re.search(r"Graphical\s+Abstract|@\s*\d+\s*DPI|\d+\s*[×x]\s*\d+\s*px", subtitle_txt, re.IGNORECASE):
         subtitle_txt = ""
     header_html = ""
+    pathway_svg = _resolve_ga_pathway_svg(spec, palette_name=palette_name)
+    if pathway_svg:
+        counts["pathway_count"] = 1
+        pw_cap = str(spec.get("pathway_caption") or "").strip()
+        pw_cap_html = f'<div class="fig-cap">{_render_rich_text(pw_cap)}</div>' if pw_cap else ""
+        pathway_frame = f'<div class="ga-pathway-frame">{pathway_svg}{pw_cap_html}</div>'
+        if not stages:
+            body_inner = pathway_frame
+            body_cls = "ga-body ga-body-pathway"
+        else:
+            body_inner = f'{pathway_frame}<div class="{body_cls} ga-stages-strip">{body_inner}</div>'
+            body_cls = "ga-body ga-body-with-pathway"
+
     if show_header and title_txt:
         sub_span = f'<span class="ga-sub">{_render_rich_text(subtitle_txt)}</span>' if subtitle_txt else ""
         header_html = (
@@ -2210,6 +2258,41 @@ html, body {{
   flex-direction: row;
   align-items: stretch;
   gap: {round(10 * k)}px;
+}}
+.ga-body-pathway {{
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}}
+.ga-body-with-pathway {{
+  flex-direction: column;
+  gap: {round((10 if is_compact else 14) * k)}px;
+}}
+.ga-stages-strip {{
+  flex: 0 1 auto;
+}}
+.ga-pathway-frame {{
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  background: #FFFFFF;
+  border: 1.5px solid {border_subtle};
+  border-radius: 10px;
+  padding: {round((10 if is_compact else 14) * k)}px;
+  overflow: hidden;
+}}
+.ga-pathway-frame svg {{
+  width: 100%;
+  height: 100%;
+  max-width: 100%;
+  max-height: 100%;
+  display: block;
 }}
 .ga-body-square {{
   display: grid;

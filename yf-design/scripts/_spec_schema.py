@@ -22,6 +22,7 @@ SUPPORTED_TARGETS: tuple[str, ...] = (
     "graphical-abstract",
     "storyboard",
     "poster",
+    "pathway",
 )
 
 _PAPER_TARGETS: tuple[str, ...] = ("latex", "pdf", "docx")
@@ -391,6 +392,67 @@ _SCHEMAS: dict[str, dict[str, Any]] = {
             "未指定 template 时由 poster_factory.py 采用默认模板。",
         ],
     },
+    "pathway": {
+        "summary": "生物信号通路与细胞机制矢量图 Spec（由 pathway_diagram.py 与 _bio_primitives.py 渲染）。",
+        "required_fields": {
+            "nodes": "list[object]（非空）：通路节点数组（蛋白、受体、配体、激酶、转录因子、复合体等）。",
+        },
+        "optional_fields": {
+            "title": "string：通路图主标题。",
+            "subtitle": "string：副标题或生物学背景说明。",
+            "layout": "string：布局模式（layered / compartmental / cyclic / custom）。",
+            "direction": "string：主信号流向（LR / TB）。",
+            "palette": "string：OKLCH 科研色板名称（默认 academic-paper）。",
+            "style": "string：出版风格预设（nature / cell / biorender / editorial）。",
+            "width": "number：画布宽度。",
+            "height": "number：画布高度。",
+            "compartments": "list[object]：细胞区室/层级容器数组（如 extracellular / membrane / cytosol / nucleus）。",
+            "edges": "list[object]：信号调控连边数组（activation / inhibition / phosphorylation / binding / transcription 等）。",
+            "annotations": "list[object]：通路旁注与关键修饰说明数组。",
+            "legend": "bool | object：是否显示图元与箭头图例。",
+            "source": "string：文献或通路数据库来源标注。",
+        },
+        "aliases": {
+            "layers": "compartments",
+            "elements": "nodes",
+            "links": "edges",
+            "interactions": "edges",
+            "edges[].from": "edges[].source",
+            "edges[].to": "edges[].target",
+        },
+        "nested_schemas": {
+            "compartments[]": {
+                "id": "string：区室唯一标识。",
+                "label": "string：区室展示名称。",
+                "type": "string（可选）：区室类型（extracellular / membrane / cytosol / nucleus / mitochondria）。",
+                "color": "string（可选）：十六进制背景色。",
+                "order": "int（可选）：区室排布顺序。",
+            },
+            "nodes[]": {
+                "id": "string：节点唯一标识。",
+                "label": "string：节点展示名称。",
+                "type": "string（可选）：生物图元类型（ligand / receptor / protein / kinase / tf / complex / gene / metabolite）。",
+                "compartment": "string（可选）：所属区室 id。",
+                "shape": "string（可选）：覆盖默认图元形状。",
+                "state": "string（可选）：修饰或活性状态（如 phosphorylated / active）。",
+                "color": "string（可选）：十六进制颜色。",
+                "pos": "list[number]（可选）：自定义坐标 [x, y]。",
+            },
+            "edges[]": {
+                "source": "string：起始节点 id。",
+                "target": "string：目标节点 id。",
+                "type": "string（可选）：作用类型（activation / inhibition / phosphorylation / binding / transcription / translocation）。",
+                "label": "string（可选）：连边标签（如 +P）。",
+                "style": "string（可选）：线型（solid / dashed）。",
+                "color": "string（可选）：十六进制颜色。",
+            },
+        },
+        "notes": [
+            "顶层别名 layers→compartments、elements→nodes、links/interactions→edges 仅在规范键缺失时生效。",
+            "edges[] 内 from/to 自动归一为 source/target（若已有 source/target 则保留原值）。",
+            "可内嵌至 academic_poster.py 的 graphical-abstract 阶段或 figure_composer.py 复合图面板中。",
+        ],
+    },
 }
 
 _PAPER_EXAMPLE: dict[str, Any] = {
@@ -639,6 +701,45 @@ def get_spec_example(target: str) -> dict[str, Any]:
             "brand": "青禾设计工坊",
         }
 
+    if key == "pathway":
+        return {
+            "title": "RTK–RAS–MAPK 信号转导通路",
+            "subtitle": "从细胞外配体结合到核内转录激活的经典级联",
+            "layout": "compartmental",
+            "direction": "TB",
+            "style": "nature",
+            "palette": "academic-paper",
+            "legend": True,
+            "compartments": [
+                {"id": "extracellular", "label": "胞外空间", "type": "extracellular", "order": 0},
+                {"id": "membrane", "label": "细胞膜", "type": "membrane", "order": 1},
+                {"id": "cytosol", "label": "细胞质", "type": "cytosol", "order": 2},
+                {"id": "nucleus", "label": "细胞核", "type": "nucleus", "order": 3},
+            ],
+            "nodes": [
+                {"id": "egf", "label": "EGF", "type": "ligand", "compartment": "extracellular"},
+                {"id": "egfr", "label": "EGFR", "type": "receptor", "compartment": "membrane", "state": "active"},
+                {"id": "ras", "label": "RAS-GTP", "type": "protein", "compartment": "cytosol"},
+                {"id": "raf", "label": "RAF", "type": "kinase", "compartment": "cytosol"},
+                {"id": "mek", "label": "MEK1/2", "type": "kinase", "compartment": "cytosol", "state": "phosphorylated"},
+                {"id": "erk", "label": "ERK1/2", "type": "kinase", "compartment": "cytosol", "state": "phosphorylated"},
+                {"id": "tf", "label": "c-FOS / ELK1", "type": "tf", "compartment": "nucleus"},
+            ],
+            "edges": [
+                {"source": "egf", "target": "egfr", "type": "binding", "label": "二聚化"},
+                {"source": "egfr", "target": "ras", "type": "activation"},
+                {"source": "ras", "target": "raf", "type": "activation"},
+                {"source": "raf", "target": "mek", "type": "phosphorylation", "label": "+P"},
+                {"source": "mek", "target": "erk", "type": "phosphorylation", "label": "+P"},
+                {"source": "erk", "target": "tf", "type": "transcription", "label": "核转位"},
+                {"source": "erk", "target": "raf", "type": "inhibition", "style": "dashed", "label": "负反馈"},
+            ],
+            "annotations": [
+                {"text": "磷酸化级联放大下游转录信号", "target": "mek"},
+            ],
+            "source": "KEGG MAPK Signaling Pathway 示例",
+        }
+
     if key == "figure":
         return {
             "palette": "academic-paper",
@@ -776,6 +877,8 @@ def _known_top_aliases(target: str) -> set[str]:
         return {"cols", "subpanels"}
     if target == "poster":
         return {"heading", "brand_name", "bg_image", "author", "venue"}
+    if target == "pathway":
+        return {"layers", "elements", "links", "interactions"}
     return set()
 
 
@@ -966,6 +1069,33 @@ def normalize_and_validate_spec(
                 normalized[dst_k] = normalized.pop(src_k)
                 _record_alias(aliases_applied, warnings, "$", src_k, dst_k)
 
+    elif key == "pathway":
+        if "compartments" not in normalized and "layers" in normalized:
+            normalized["compartments"] = normalized.pop("layers")
+            _record_alias(aliases_applied, warnings, "$", "layers", "compartments")
+        if "nodes" not in normalized and "elements" in normalized:
+            normalized["nodes"] = normalized.pop("elements")
+            _record_alias(aliases_applied, warnings, "$", "elements", "nodes")
+        if "edges" not in normalized:
+            if "links" in normalized:
+                normalized["edges"] = normalized.pop("links")
+                _record_alias(aliases_applied, warnings, "$", "links", "edges")
+            elif "interactions" in normalized:
+                normalized["edges"] = normalized.pop("interactions")
+                _record_alias(aliases_applied, warnings, "$", "interactions", "edges")
+        edges = normalized.get("edges")
+        if isinstance(edges, list):
+            for idx, edge in enumerate(edges):
+                if not isinstance(edge, dict):
+                    continue
+                edge_path = f"edges[{idx}]"
+                if "source" not in edge and "from" in edge:
+                    edge["source"] = edge.pop("from")
+                    _record_alias(aliases_applied, warnings, edge_path, "from", "source")
+                if "target" not in edge and "to" in edge:
+                    edge["target"] = edge.pop("to")
+                    _record_alias(aliases_applied, warnings, edge_path, "to", "target")
+
     # 2. 必填字段检查
     if key in _PAPER_TARGETS:
         if not isinstance(normalized.get("title"), str) or not normalized["title"].strip():
@@ -1018,6 +1148,11 @@ def normalize_and_validate_spec(
     elif key == "poster":
         if not isinstance(normalized.get("title"), str) or not normalized["title"].strip():
             errors.append("缺少必填字段：title（需为非空字符串）。")
+
+    elif key == "pathway":
+        nodes = normalized.get("nodes")
+        if not isinstance(nodes, list) or not nodes:
+            errors.append("缺少必填字段：nodes（需为非空数组）。")
 
     # 3. 未知顶层字段检查与拼写纠错建议
     allowed_set = set(allowed_top)

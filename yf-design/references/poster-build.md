@@ -19,6 +19,7 @@
 
 - **顶会学术会议展板（`conference-poster`）**：内置 6 套物理毫米预设（`a0-landscape` `1189×841mm`、`a0-portrait` `841×1189mm`、`a1-landscape`、`neurips`/`cvpr` `1219×914mm`、`iclr`），支持 2–3 栏网格、离线 LaTeX 公式、两级分组三线表、内联 `chart_spec` 300 DPI 科研图、双 ISO 矢量 QR 码与 `--from-md` 单源论文一键转展板；渲染期自动执行 DOM 溢出/裁切自检并在轻微溢出时自适应紧缩重排，精准输出单页物理尺寸矢量 PDF + 高清 PNG。
 - **期刊图形摘要（`graphical-abstract`）**：精确匹配 `elsevier`（`1328×531 px`, 5:2）、`cell`（`1200×1200 px`, 1:1）、`nature`（`1920×1080 px`, 16:9）、`acs`（`1650×825 px`, 2:1）投稿硬性像素规格，写入 300 DPI PNG 元数据并同比例导出单页矢量 PDF，支持左→中→右三段叙事流（Cell 方形自动上下双层流）与内联科研图/公式/KPI 徽章。
+- **信号通路嵌入（`pathway_diagram.py` + `_bio_primitives.py`）**：`graphical-abstract` 与复合图支持内嵌声明式 `pathway` Spec（`yf_design.py --example pathway`，兼容 `layers`/`elements`/`links`/`interactions`/`from`/`to` 别名归一）直出矢量生物通路图。
 
 ## 命令示例
 

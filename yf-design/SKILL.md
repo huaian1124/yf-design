@@ -1,12 +1,12 @@
 ---
 name: yf-design
-description: 统一视觉设计与学术文档出版技能：覆盖网页与应用 UI 设计系统及 25 条审美无障碍门禁、商业海报/印前/3D 样机与原生 ONNX 抠图转 PSD、品牌徽标/VI 规范/合规巡检/压测与视觉回归比对、以及论文 DOCX/PDF/LaTeX 排版、大修修订/科研诚信/投稿与 arXiv 打包、表格与 44 类顶刊科研商业图表。支持已有作品的检查、修复、导出与版本对比（不含通用 PPT 制作）。按任务选择对应手册并验证最终产物。
+description: 统一视觉设计与学术文档出版技能：覆盖网页与应用 UI 设计系统及 25 条审美无障碍门禁、商业海报/印前/3D 样机与原生 ONNX 抠图转 PSD、品牌徽标/VI 规范/合规巡检/压测与视觉回归比对、以及论文 DOCX/PDF/LaTeX 排版、大修修订/科研诚信/投稿与 arXiv 打包、表格、BioRender 级机理矢量图与 44 类顶刊科研商业图表。支持已有作品的检查、修复、导出与版本对比（不含通用 PPT 制作）。按任务选择对应手册并验证最终产物。
 license: MIT
 metadata:
-  version: "5.46.0"
+  version: "5.47.0"
 ---
 
-# yf-design v5.46.0
+# yf-design v5.47.0
 
 > **统一总入口**：所有能力均可通过 `scripts/yf_design.py <子命令>` 统一调用（39 项：`paper`/`docx`/`pdf`/`latex`/`bib`/`paper-audit`/`paper-fix`/`conference-poster`/`graphical-abstract`/`table`/`figure`/`stats`/`compose`/`editorial-chart`/`from-data`/`storyboard`/`pgfplots`/`arch-diagram`/`poster`/`factory`/`studio`/`cards`/`cutout`/`mockup`/`brand`/`brand-guide`/`qr`/`image-gen`/`palette`/`extract-palette`/`audit-image`/`visual-diff`/`ui-audit`/`ui-kit`/`ui-fix`/`review`/`bundle`/`doctor`/`showcase`），亦支持 `--schema`/`--example`/`--validate` 自省校验及各子脚本直调。
 
@@ -30,5 +30,5 @@ metadata:
 | 专业 Excel（`.xlsx`）公式/三线表、`benchmark` 实验主表、临床 Table 1 RCT-SMD、原始 CSV/Excel 智能一键成图与存量 Word/Excel 丑图高清替换（`from-data`） | [表格与三线表](references/tables-xlsx.md) | `scripts/table_builder.py`、`scripts/stats_engine.py`、`scripts/data_to_chart.py` |
 | 出版级 PDF 排版（自动元数据/离线 MathML/代码块）、Distill.pub 交互式网页论文（`web-paper`）、7 维出版预检与无损自愈（`audit-pub`/`fix-pub`）、拆合转图、抽取、水印与视觉审计 | [出版级 PDF](references/pdf-publish.md) | `scripts/pdf_builder.py`、`scripts/aesthetic_audit.py` |
 | LaTeX 论文、基金、简历、Rebuttal 2.0（共性回复/`Table R1`/`Figure R1`/`compact-1page`）与答辩幻灯片（25 模板）、零 Perl 修订比对（`latex diff`）、arXiv 洁净打包（`arxiv-pack`）、`lint/build --sarif` 与 BibTeX/RIS/CSL 互转去重 | [LaTeX 论文双引擎](references/latex-paper.md) | `scripts/latex_builder.py`、`scripts/gbt7714.py`、`scripts/thesis_presets.py` |
-| 商业 18 类 SVG 商图（`editorial-chart`）、`.drawio`/2.5D 架构图、`pgfplots`、临床基线 Table 1 RCT-SMD（`stats table1`）与科研 44 类配图（SHAP 蜂群/瀑布、空间组学切片、`cross_layout`、多轨热图、Pareto/Scaling Law、SuperPlots/DABEST/CONSORT 2025、Source Data、Zoom-in Inset、7 大顶刊预检） | [生图与科研配图](references/image-and-figures.md) | `scripts/viz_editorial.py`、`scripts/viz_storyboard.py`、`scripts/arch_diagram.py`、`scripts/figure_pgfplots.py`、`scripts/data_to_chart.py`、`scripts/stats_engine.py`、`scripts/figure_chart.py`、`scripts/figure_advanced.py`、`scripts/figure_clinical_omics.py`、`scripts/diagram_layout.py`、`scripts/figure_composer.py`、`scripts/image_gen.py` |
+| 商业 18 类 SVG 商图（`editorial-chart`）、`.drawio`/2.5D 架构图、开源 BioRender 级机理矢量图（`pathway_diagram.py` + 40+ MIT 图元）、`pgfplots`、临床 Table 1 与科研 44 类配图（SHAP/空间组学/`cross_layout`/多轨热图/Pareto/Scaling Law/SuperPlots/CONSORT 2025/Source Data/Zoom-in Inset/7 大顶刊预检） | [生图与科研配图](references/image-and-figures.md) | `scripts/viz_editorial.py`、`scripts/viz_storyboard.py`、`scripts/arch_diagram.py`、`scripts/pathway_diagram.py`、`scripts/figure_pgfplots.py`、`scripts/data_to_chart.py`、`scripts/stats_engine.py`、`scripts/figure_chart.py`、`scripts/figure_advanced.py`、`scripts/figure_clinical_omics.py`、`scripts/diagram_layout.py`、`scripts/figure_composer.py`、`scripts/image_gen.py` |
 | 首次初始化、分能力依赖安装与 `--doctor` 只读环境自检 | [安装与运行环境](references/install.md) | `scripts/setup_runtime.py` |
