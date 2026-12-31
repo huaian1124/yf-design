@@ -572,6 +572,12 @@ def audit_file(path: Path) -> list[dict[str, Any]]:
         findings.extend(a11y_findings)
         findings.extend(audit_aria_and_headings(text, rel))
 
+    ext_l = path.suffix.lower()
+    if ext_l in {".html", ".htm"}:
+        findings.extend(audit_wcag22(text, rel, is_html=True))
+    elif ext_l in {".css", ".scss", ".less"}:
+        findings.extend(audit_wcag22(text, rel, is_html=False))
+
     cvd_findings, _, _ = _audit_cvd_separation(_extract_pass_fail_pairs(text), rel)
     findings.extend(cvd_findings)
 
@@ -754,6 +760,9 @@ def audit_rendered_html(
                         "retest": f"在 {vp['width']}px 视口复测 scrollWidth <= clientWidth。",
                     })
                 if vp_name == "desktop-1440":
+                    wcag22_probe = page.evaluate(WCAG22_DOM_PROBE_JS, [255, 255, 255, 1])
+                    metrics["wcag22"] = wcag22_probe
+                    findings.extend(evaluate_wcag22_dom_probe(wcag22_probe, html_path.name))
                     for item in res["contrastFails"]:
                         findings.append({
                             "rule": "14",
@@ -1080,6 +1089,7 @@ def audit_rendered_html(
                     })
 
                 tab_sequence: list[dict[str, Any]] = []
+                wcag22_focus_steps: list[dict[str, Any]] = []
                 seen_fids: set[str] = set()
                 missing_ring_count = 0
                 low_contrast_ring_count = 0
@@ -1098,6 +1108,7 @@ def audit_rendered_html(
                     if fid in seen_fids:
                         break
                     seen_fids.add(fid)
+                    wcag22_focus_steps.append(step)
                     label = step.get("text") or step.get("id") or step.get("tag")
                     tab_sequence.append({
                         "tag": step["tag"],
@@ -1208,6 +1219,7 @@ def audit_rendered_html(
                                 })
 
                 # R23: forced-colors: active 强制高对比度模式边界可读性核验
+                findings.extend(evaluate_wcag22_dom_probe(None, html_path.name, focus_steps=wcag22_focus_steps))
                 focus_page.emulate_media(forced_colors="active")
                 fc_invisible: list[dict[str, Any]] = focus_page.evaluate(forced_colors_js) or []
                 for fc_item in fc_invisible:
@@ -1381,7 +1393,7 @@ def audit_paths(paths: list[Path]) -> dict[str, Any]:
     for f in files:
         findings.extend(audit_file(f))
     errors = [item for item in findings if item["severity"] == "error"]
-    warns = [item for item in findings if item["severity"] == "warn"]
+    warns = [item for item in findings if item["severity"] in ("warn", "warning")]
     return {
         "files_scanned": len(files),
         "error_count": len(errors),
@@ -1418,6 +1430,7 @@ from _ui_audit.css_health import (
 
 
 from _ui_audit.aria_semantics import audit_aria_and_headings
+from _ui_audit.wcag22 import WCAG22_DOM_PROBE_JS, audit_wcag22, evaluate_wcag22_dom_probe
 from _ui_audit.token_drift import (
     _DRIFT_SCAN_EXTS,
     _DRIFT_SKIP_DIRS,

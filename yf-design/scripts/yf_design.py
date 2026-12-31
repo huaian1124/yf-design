@@ -70,7 +70,7 @@ COMMAND_GROUPS: tuple[tuple[str, tuple[tuple[str, str, str], ...]], ...] = (
             ("extract-palette", "extract_palette.py", "从标杆参考图抽取 OKLCH 配色方案"),
             ("audit-image", "aesthetic_audit.py", "图像灰度层次与视觉对比审计"),
             ("visual-diff", "visual_diff.py", "感知像素/目录/多页 PDF 视觉回归比对、动态遮罩与 v2 颜色指纹静默、跨版本趋势（history）与原子基线审批（approve）"),
-            ("ui-audit", "ui_audit.py", "网页/应用 UI 静态 + 浅/深色真浏览器 25 条门禁（R01–R25 含 --focus-audit 与 WAI-ARIA 1.2）、CSS 健康度、令牌漂移与 --sarif"),
+            ("ui-audit", "ui_audit.py", "网页/应用 UI 静态 + 浅/深色真浏览器 28 条门禁（R01–R28 含 --focus-audit、WCAG 2.2 触控目标/焦点外观/CLS 与 WAI-ARIA 1.2）、CSS 健康度、令牌漂移与 --sarif"),
             ("ui-kit", "ui_kit.py", "6 端令牌编译（compile-tokens --output-references）、DTCG 左移对比度修复与 SARIF（audit-tokens）、三端组件库、6 状态矩阵、演练场、文档站与简报站"),
             ("ui-fix", "ui_refiner.py", "存量 AI 味网页/目录一键无损自动改版（R01–R25 语义与无障碍全闭环、APCA 护栏、320px 修复、--sarif 与批改对比报告）"),
             ("review", "review_board.py", "单文件离线交互式双模式图钉批注交付审阅看板 v4（三视图切换 + 坐标落针批注 + review_annotations.json 闭环）"),

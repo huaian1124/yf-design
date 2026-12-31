@@ -1,8 +1,8 @@
-# yf-design v5.47.0
+# yf-design v5.48.0
 
 统一视觉设计与学术文档出版旗舰 Agent Skill —— 通过零重依赖公共底座 **`scripts/_common.py`**、**11 端零猜错运行时契约层 `scripts/_spec_schema.py`**、**全仓 OASIS SARIF 2.1.0 统一诊断契约 `scripts/_diagnostics.py`**、共享 OKLCH / **单种子动态主题（`--seed`）** / **Radix 12 阶语义色阶（`--radix12`）** / **Leonardo 对比度反解（`solve_oklch_contrast`）** / WCAG 2.1 / **APCA-W3 (`Lc`)** / **Brettel-Viénot 色觉缺陷（CVD）仿真** 内核 **`scripts/palette.py`** 与统一薄总入口 **`scripts/yf_design.py <子命令>`**（39 项子命令 + `--schema`/`--example`/`--validate` + 10 套高内聚模块化子包 + 15 大核心底座），将 UI 设计系统、商业海报/印前/样机/ONNX 抠图、品牌视觉与治理、学术出版、**开源 BioRender 级科学机理与信号通路矢量引擎（40+ MIT 图元）**及 44 类顶刊科研/18 类商业可视化全面整合于同一套零 Tailwind OKLCH 审美内核之下。
 
-## v5.47.0 统一总入口 `yf_design.py`（39 项子命令）
+## v5.48.0 统一总入口 `yf_design.py`（39 项子命令）
 
 ```powershell
 # 查看分组子命令目录（毫秒级启动，透明透传各脚本 -h/--help 与参数）
@@ -33,7 +33,7 @@
 | 能力域 | 核心脚本 | 主要交付物与门禁 |
 | --- | --- | --- |
 | **共享审美与色阶内核** | `scripts/palette.py`、`extract_palette.py`、`aesthetic_audit.py` | 7 套策展 + 3 套学术零 Tailwind OKLCH 色板、50–900 十阶色阶、**Radix 12 阶双极性语义色阶（`--radix12`）**、**Leonardo 对比度反解（`solve_oklch_contrast`）**、WCAG 2.1 + APCA-W3 (`Lc`)、Brettel-Viénot CVD 仿真、参考图抽色与灰度分层审计 |
-| **UI 设计系统 / 25 条门禁（R01–R25） / DTCG 引用链 / `ui-fix` 全闭环** | `scripts/ui_kit.py`、`ui_refiner.py`、`ui_audit.py` + `_ui_kit/*`、`_ui_audit/*` | **25 条 UI 双层门禁**（R01–R20 + 真浏览器 `--focus-audit` R21–R23 焦点环/遮挡/强制高对比度 + **R24 标题大纲跳级/空标题 + R25 WAI-ARIA 1.2 属性/值域/IDREF/地标唯一性** + `--sarif`）；**`ui-fix`/`fix-dir` 全面闭合 R01–R25 自动自愈**；**Style Dictionary 级六端 DTCG 令牌编译（多跳 `{token.path}` DAG、循环引用拦截与 `--output-references` 保留 `var(--...)`/`$scss` 引用链）** + 左移对比度修复 `audit-tokens`；令牌漂移 `token-drift` + CSS 健康度；React/Vue 3/Shadow DOM 组件库、6 状态矩阵 `states`、Storybook-lite 演练场 `playground`、品牌简报三页站 `brief-site`、离线文档站 `docs` 与 MJML 邮件 `email` |
+| **UI 设计系统 / 28 条门禁（R01–R28） / Tailwind v4+Shadcn Registry / `ui-fix` 全闭环** | `scripts/ui_kit.py`、`ui_refiner.py`、`ui_audit.py` + `_ui_kit/*`、`_ui_audit/*` | **28 条 UI 双层门禁**（R01–R20 + `--focus-audit` R21–R23 + R24–R25 标题/WAI-ARIA 1.2 + **v5.48.0 WCAG 2.2 `R26` 最小触控目标≥24px / `R27` 焦点外观≥2px&3:1 / `R28` CLS 尺寸与 `font-display` 审计** + `--sarif`）；**`ui-fix`/`fix-dir` 全面闭合 R01–R28 自动自愈**；**Tailwind CSS v4 `@theme inline` + OKLCH 与 Figma Variables REST JSON 双向无损编译** + **Shadcn Registry JSON + `@container` 容器查询组件导出（`ui_kit.py registry`）**；左移对比度修复 `audit-tokens`、令牌漂移 `token-drift`、React/Vue 3/Shadow DOM、6 状态矩阵、演练场、品牌简报站、文档站与邮件 |
 | **商业海报 / 社媒卡片几何防爆框 `--auto-fit` / VDP / 3D 样机 / 原生 ONNX 抠图** | `scripts/_poster_audit.py`、`poster.py`、`social_cards.py`、`poster_factory.py`、`poster_studio.py`、`academic_poster.py`、`mockup_engine.py`、`image_to_psd.py` | **共享 Playwright DOM 几何防爆框与渐进缩字自愈底座 `_poster_audit.py`（`PST001-TEXT-CLIPPED` 溢框裁切、`PST002-ELEMENT-OVERLAP` 前景互撞、`--auto-fit` 与 `--sarif`）接入 `poster.py` 与 `social_cards.py`**；VDP 数据合并批量印前 `vdp-merge` + 3mm 出血 + N-up 拼版 + CMYK 总墨量/分色/半调 `halftone` + PyMuPDF 6 项工业印刷 PDF 体检 `preflight-pdf` + 真分组 PSD；7 套零 Blender 3D 曲面样机 + 4 套无缝底纹 `pattern` + 5 套 FEFCO 刀版与条码；零 `rembg` 原生 ONNX 抠图（BiRefNet/ISNet/U2Netp）+ Reinhard Lab 光影融合 `harmonize` + 矢量化 `vectorize` + 16 位蒙版 PSD；顶会 A0/A1 学术展板与 Graphical Abstract |
 | **品牌治理 / 合规巡检 / 6 维压测 / 视觉回归 / 交付签发证明** | `scripts/brand_kit.py`、`brand_guide.py`、`visual_diff.py`、`project_bundle.py`、`review_board.py`、`qr_svg.py` + `_brand_guide/*`、`_visual_diff/*`、`_project_bundle/*` | 多媒介品牌合规巡检 `compliance`；徽标 6 维极限可读性压测 `stress-test`（`2400×1350` 展板 + Figma/Penpot Tokens Studio 包）；**智能视觉回归 `visual-diff`**（ΔE + SSIM + 动态遮罩 `--ignore-regions` + **`v2:` 颜色/形状/基准指纹** + 多页 `pdf-diff` + `history`/`approve` + `--sarif`）；12 套结构化徽标 + 24 枚 SVG 图标工程 `icon-pipeline` + EC-Q/H 嵌标 QR + VI 规范书/物料/8 页 `.pptx`/触点墙/门户站/发行打包；图钉批注审阅看板 v4 + 11 阶段 `project_bundle` 与带全产物 SHA-256 存证的 `delivery_signoff` 签发证明 |
 | **商业 18 类 SVG 商图 / `.drawio`&2.5D 架构图 / 开源 BioRender 机理矢量引擎 / 简报 / PGFPlots** | `scripts/viz_editorial.py`、`arch_diagram.py`、`pathway_diagram.py`、`_bio_primitives.py`、`viz_storyboard.py`、`figure_pgfplots.py`、`data_to_chart.py` + `_viz_editorial/*` | FT / The Economist / McKinsey / Editorial 4 风格 × 18 类零 CDN 商业 SVG 图谱；可拖拽 `.drawio` 系统图 + `PlotNeuralNet` 2.5D 神经网络张量图；**开源 BioRender 级科学机理与信号通路引擎 `pathway_diagram.py` + 40+ MIT 纯矢量生物/医学/实验图元 `_bio_primitives.py`（磷脂双分子层/核膜分区、P/Ub 修饰徽章、激活/抑制 T-bar 箭头，四端导出 SVG/`.drawio`/PNG/PDF 并无缝嵌入 Graphical Abstract 与 `figure_composer` 组图）**；一页纸简报与 `PGFPlots` |
@@ -57,7 +57,7 @@
 .yf-design-runtime\Scripts\python.exe -X utf8 tools\release.py --hygiene-only
 
 # 一键验收、打包、同步本机多端并发布 GitHub Release（默认自动清理旧验证目录与旧 GitHub Releases，仅留最近 2 版，始终保留全部 Git Tags）
-.yf-design-runtime\Scripts\python.exe -X utf8 tools\release.py --version 5.47.0 --sync --publish
+.yf-design-runtime\Scripts\python.exe -X utf8 tools\release.py --version 5.48.0 --sync --publish
 
 # 单独执行旧版清理（加 --dry-run 可先预览，--keep-releases N 自定义保留版数）
 .yf-design-runtime\Scripts\python.exe -X utf8 tools\release.py --prune-only --prune-remote --keep-releases 2

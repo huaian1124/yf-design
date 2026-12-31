@@ -936,7 +936,7 @@ input[type="range"] {{
         </div>
         <div class="stage-viewport" id="stage-viewport">
           <div class="stage-canvas-wrap" id="stage-canvas-wrap">
-            <iframe id="poster-preview" title="海报实时预览" sandbox="allow-same-origin"></iframe>
+            <iframe id="poster-preview" title="海报实时预览" width="1080" height="1350" style="aspect-ratio:4/5;" sandbox="allow-same-origin"></iframe>
           </div>
         </div>
       </div>

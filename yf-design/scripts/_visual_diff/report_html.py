@@ -445,9 +445,13 @@ h2 {{
   max-width: 100%;
   max-height: 440px;
   height: auto;
+  aspect-ratio: 4 / 3;
   object-fit: contain;
   margin: 0 auto;
   border-radius: 6px;
+}}
+img {{
+  aspect-ratio: 4 / 3;
 }}
 .slider-stage {{
   position: relative;
@@ -1143,9 +1147,13 @@ h2 {{
   max-width: 100%;
   max-height: 340px;
   height: auto;
+  aspect-ratio: 4 / 3;
   object-fit: contain;
   margin: 0 auto;
   border-radius: 6px;
+}}
+img {{
+  aspect-ratio: 4 / 3;
 }}
 .slider-stage {{
   position: relative;

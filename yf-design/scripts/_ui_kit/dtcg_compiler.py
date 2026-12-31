@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import html
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -425,8 +426,19 @@ def build_responsive_email(
 
 
 COMPILE_TOKEN_FORMATS: tuple[str, ...] = ("css", "tailwind", "scss", "figma", "swift", "android")
+COMPILE_TOKEN_ALIASES: dict[str, str] = {"tailwind-v4": "tailwind-v4"}
+ALL_SUPPORTED_COMPILE_FORMATS: tuple[str, ...] = (
+    "css",
+    "tailwind",
+    "tailwind-v4",
+    "scss",
+    "figma",
+    "swift",
+    "android",
+)
 _DTCG_ALIAS_RE = re.compile(r"\{([a-zA-Z0-9_.\-/]+)\}")
 _HEX_COLOR_RE = re.compile(r"^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$")
+_DIM_UNIT_RE = re.compile(r"^(-?\d+(?:\.\d+)?)(px|rem|em|%|vw|vh)$", re.IGNORECASE)
 
 
 def _normalize_compile_formats(formats: tuple[str, ...] | list[str] | str | None) -> tuple[str, ...]:
@@ -436,12 +448,324 @@ def _normalize_compile_formats(formats: tuple[str, ...] | list[str] | str | None
     cleaned = [str(item).strip().lower() for item in raw_items if str(item).strip()]
     if not cleaned or "all" in cleaned:
         return COMPILE_TOKEN_FORMATS
-    invalid = [item for item in cleaned if item not in COMPILE_TOKEN_FORMATS]
+    invalid = [item for item in cleaned if item not in ALL_SUPPORTED_COMPILE_FORMATS]
     if invalid:
         raise ValueError(
-            f"不支持的编译目标格式：{', '.join(invalid)}（可选：all, {', '.join(COMPILE_TOKEN_FORMATS)}）"
+            f"不支持的编译目标格式：{', '.join(invalid)}（可选：all, {', '.join(ALL_SUPPORTED_COMPILE_FORMATS)}）"
         )
-    return tuple(fmt for fmt in COMPILE_TOKEN_FORMATS if fmt in cleaned)
+    return tuple(fmt for fmt in ALL_SUPPORTED_COMPILE_FORMATS if fmt in cleaned)
+
+
+def _srgb_to_linear(c: float) -> float:
+    return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+
+
+def hex_to_oklch_css(hex_str: str) -> str:
+    """将 #RGB/#RRGGBB/#RRGGBBAA 转换为 CSS Color 4 标准 oklch(L% C H [/ A]) 字符串。"""
+    hx = _normalize_hex_str(hex_str)
+    if not hx:
+        raise ValueError(f"非法 HEX 颜色值：{hex_str!r}")
+    r = int(hx[1:3], 16) / 255.0
+    g = int(hx[3:5], 16) / 255.0
+    b = int(hx[5:7], 16) / 255.0
+    a = int(hx[7:9], 16) / 255.0 if len(hx) == 9 else 1.0
+
+    rl, gl, bl = _srgb_to_linear(r), _srgb_to_linear(g), _srgb_to_linear(b)
+    l_lin = 0.4122214708 * rl + 0.5363325363 * gl + 0.0514459929 * bl
+    m_lin = 0.2119034982 * rl + 0.6806995451 * gl + 0.1073969566 * bl
+    s_lin = 0.0883024619 * rl + 0.2817188376 * gl + 0.6299787005 * bl
+
+    l_c = math.copysign(abs(l_lin) ** (1.0 / 3.0), l_lin)
+    m_c = math.copysign(abs(m_lin) ** (1.0 / 3.0), m_lin)
+    s_c = math.copysign(abs(s_lin) ** (1.0 / 3.0), s_lin)
+
+    L = 0.2104542553 * l_c + 0.7936177850 * m_c - 0.0040720468 * s_c
+    ok_a = 1.9779984951 * l_c - 2.4285922050 * m_c + 0.4505937099 * s_c
+    ok_b = 0.0259040371 * l_c + 0.7827717662 * m_c - 0.8086757660 * s_c
+
+    C = math.hypot(ok_a, ok_b)
+    H = (math.degrees(math.atan2(ok_b, ok_a)) + 360.0) % 360.0 if C > 1e-6 else 0.0
+    L_pct = max(0.0, min(100.0, L * 100.0))
+    if C < 1e-4:
+        C = 0.0
+        H = 0.0
+    if a < 0.9999:
+        return f"oklch({L_pct:.2f}% {C:.4f} {H:.2f} / {a:.3f})"
+    return f"oklch({L_pct:.2f}% {C:.4f} {H:.2f})"
+
+
+def _hex_to_rgba_dict(hex_str: str) -> dict[str, float] | None:
+    hx = _normalize_hex_str(hex_str)
+    if not hx:
+        return None
+    return {
+        "r": round(int(hx[1:3], 16) / 255.0, 6),
+        "g": round(int(hx[3:5], 16) / 255.0, 6),
+        "b": round(int(hx[5:7], 16) / 255.0, 6),
+        "a": round(int(hx[7:9], 16) / 255.0, 6) if len(hx) == 9 else 1.0,
+    }
+
+
+def _rgba_dict_to_hex(rgba: dict[str, Any]) -> str:
+    r = max(0, min(255, round(float(rgba.get("r", 0.0)) * 255.0)))
+    g = max(0, min(255, round(float(rgba.get("g", 0.0)) * 255.0)))
+    b = max(0, min(255, round(float(rgba.get("b", 0.0)) * 255.0)))
+    a_raw = float(rgba.get("a", 1.0))
+    a = max(0, min(255, round(a_raw * 255.0)))
+    if a < 255:
+        return f"#{r:02X}{g:02X}{b:02X}{a:02X}"
+    return f"#{r:02X}{g:02X}{b:02X}"
+
+
+def export_figma_variables(
+    tokens: dict[str, Any],
+    *,
+    collection_name: str = "yf-design",
+    dark_tokens: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """将 W3C DTCG 令牌导出为 Figma Variables REST 兼容 JSON（含归一化 RGBA、FLOAT/STRING 与 VARIABLE_ALIAS）。"""
+    if not isinstance(tokens, dict):
+        raise ValueError("tokens 必须是 W3C DTCG 字典对象。")
+
+    flat_light = _flatten_dtcg_tree(tokens)
+    flat_dark_explicit = _flatten_dtcg_tree(dark_tokens) if isinstance(dark_tokens, dict) else {}
+
+    # 同时支持单文档中 $extensions.mode.dark 与 light/dark 分组
+    ext_dark: dict[str, Any] = {}
+    def _collect_ext_dark(node: Any, prefix: tuple[str, ...] = ()) -> None:
+        if not isinstance(node, dict):
+            return
+        if "$value" in node:
+            path = ".".join(prefix)
+            ext = node.get("$extensions")
+            if path and isinstance(ext, dict):
+                mode_map = ext.get("mode") or ext.get("modes")
+                if isinstance(mode_map, dict) and "dark" in mode_map:
+                    ext_dark[path] = mode_map["dark"]
+            return
+        for k, v in node.items():
+            if not str(k).startswith("$"):
+                _collect_ext_dark(v, prefix + (str(k),))
+
+    _collect_ext_dark(tokens)
+    resolved_light, direct_ref_map, _ = resolve_dtcg_references(flat_light, strict_cycles=False)
+
+    # 检测 light/dark 分组模式
+    group_light: dict[str, tuple[str, dict[str, Any]]] = {}
+    group_dark: dict[str, tuple[str, dict[str, Any]]] = {}
+    base_entries: dict[str, dict[str, Any]] = {}
+    for tpath, entry in resolved_light.items():
+        parts = tpath.split(".")
+        if "dark" in parts:
+            sem = ".".join(p for p in parts if p != "dark")
+            group_dark[sem] = (tpath, entry)
+        elif "light" in parts:
+            sem = ".".join(p for p in parts if p != "light")
+            group_light[sem] = (tpath, entry)
+        else:
+            base_entries[tpath] = entry
+
+    has_dark = bool(flat_dark_explicit or ext_dark or (group_light and group_dark))
+    modes = (
+        [{"modeId": "mode_light", "name": "Light"}, {"modeId": "mode_dark", "name": "Dark"}]
+        if has_dark
+        else [{"modeId": "mode_default", "name": "Default"}]
+    )
+    default_mode_id = modes[0]["modeId"]
+
+    # 为每个逻辑路径分配稳定 variable id
+    logical_paths: list[str] = []
+    if group_light and group_dark:
+        for tpath in base_entries:
+            logical_paths.append(tpath)
+        for sem in group_light:
+            if sem not in logical_paths:
+                logical_paths.append(sem)
+    else:
+        logical_paths = list(resolved_light.keys())
+
+    id_by_path: dict[str, str] = {p: f"VariableID:{idx + 1}" for idx, p in enumerate(logical_paths)}
+
+    def _encode_value(raw_val: Any, resolved_val: Any, ttype: str) -> tuple[Any, str, str]:
+        # 保留 {a.b.c} 直接别名为 VARIABLE_ALIAS
+        if isinstance(raw_val, str):
+            m_alias = _DTCG_ALIAS_RE.fullmatch(raw_val.strip())
+            if m_alias:
+                target_path = m_alias.group(1)
+                norm_target = ".".join(p for p in target_path.split(".") if p not in {"light", "dark"})
+                tid = id_by_path.get(target_path) or id_by_path.get(norm_target)
+                if tid:
+                    rtype = "COLOR" if ttype == "color" else ("FLOAT" if ttype in {"dimension", "number"} else "STRING")
+                    return {"type": "VARIABLE_ALIAS", "id": tid}, rtype, ""
+        val = resolved_val if resolved_val is not None else raw_val
+        hx = _normalize_hex_str(val)
+        if ttype == "color" or hx:
+            rgba = _hex_to_rgba_dict(hx or str(val))
+            if rgba is not None:
+                return rgba, "COLOR", ""
+        if isinstance(val, (int, float)) and not isinstance(val, bool):
+            return float(val), "FLOAT", ""
+        if isinstance(val, str):
+            m_dim = _DIM_UNIT_RE.match(val.strip())
+            if m_dim:
+                return float(m_dim.group(1)), "FLOAT", m_dim.group(2).lower()
+        return _stringify_token_value(val), "STRING", ""
+
+    variables: list[dict[str, Any]] = []
+    for lpath in logical_paths:
+        if group_light and group_dark and lpath in group_light:
+            src_path, entry = group_light[lpath]
+            dark_entry = group_dark.get(lpath, (None, None))[1]
+        else:
+            src_path = lpath
+            entry = resolved_light[lpath]
+            dark_entry = flat_dark_explicit.get(lpath)
+
+        ttype = str(entry.get("type") or "other").lower()
+        v_light, rtype, unit = _encode_value(entry.get("raw_value"), entry.get("resolved_value"), ttype)
+        values_by_mode: dict[str, Any] = {}
+        if has_dark:
+            values_by_mode["mode_light"] = v_light
+            if lpath in ext_dark:
+                v_dark, _, _ = _encode_value(ext_dark[lpath], ext_dark[lpath], ttype)
+            elif dark_entry is not None:
+                v_dark, _, _ = _encode_value(dark_entry.get("raw_value"), dark_entry.get("resolved_value", dark_entry.get("raw_value")), ttype)
+            else:
+                v_dark = v_light
+            values_by_mode["mode_dark"] = v_dark
+        else:
+            values_by_mode["mode_default"] = v_light
+
+        var_obj: dict[str, Any] = {
+            "id": id_by_path[lpath],
+            "name": lpath.replace(".", "/"),
+            "resolvedType": rtype,
+            "type": rtype,
+            "dtcgType": ttype,
+            "description": entry.get("description", ""),
+            "valuesByMode": values_by_mode,
+        }
+        if unit:
+            var_obj["unit"] = unit
+        variables.append(var_obj)
+
+    col_id = f"VariableCollectionId:{_to_kebab(collection_name)}"
+    return {
+        "schemaVersion": "1.0",
+        "brand": collection_name,
+        "collections": [
+            {
+                "id": col_id,
+                "name": collection_name,
+                "defaultModeId": default_mode_id,
+                "modes": modes,
+                "variableIds": [v["id"] for v in variables],
+                "variables": variables,
+            }
+        ],
+        "variables": variables,
+    }
+
+
+def import_figma_variables(
+    figma_payload: dict[str, Any],
+    *,
+    mode: str | None = None,
+) -> dict[str, Any]:
+    """将 Figma Variables JSON（兼容 REST 标准与旧版 hex 导出）无损还原为 W3C DTCG JSON。"""
+    if not isinstance(figma_payload, dict):
+        raise ValueError("figma_payload 必须是 JSON 字典对象。")
+
+    collections = figma_payload.get("collections") or []
+    variables = list(figma_payload.get("variables") or [])
+    modes: list[dict[str, Any]] = []
+    default_mode_id: str | None = None
+    if collections and isinstance(collections[0], dict):
+        col0 = collections[0]
+        modes = list(col0.get("modes") or [])
+        default_mode_id = col0.get("defaultModeId")
+        if not variables and isinstance(col0.get("variables"), list):
+            variables = list(col0["variables"])
+
+    mode_name_to_id: dict[str, str] = {}
+    for m in modes:
+        mid = str(m.get("modeId") or "")
+        mname = str(m.get("name") or mid).strip().lower()
+        if mid:
+            mode_name_to_id[mname] = mid
+            mode_name_to_id[mid.lower()] = mid
+
+    primary_mode_id = default_mode_id
+    if mode:
+        primary_mode_id = mode_name_to_id.get(mode.strip().lower(), mode)
+    elif not primary_mode_id:
+        primary_mode_id = mode_name_to_id.get("light") or (modes[0]["modeId"] if modes else None)
+
+    dark_mode_id = mode_name_to_id.get("dark")
+    if dark_mode_id == primary_mode_id:
+        dark_mode_id = None
+
+    path_by_id: dict[str, str] = {}
+    for v in variables:
+        vid = str(v.get("id") or "")
+        vname = str(v.get("name") or "").strip().replace("/", ".")
+        if vid and vname:
+            path_by_id[vid] = vname
+
+    def _decode_val(val: Any, rtype: str, unit: str) -> Any:
+        if isinstance(val, dict):
+            if val.get("type") == "VARIABLE_ALIAS" and val.get("id"):
+                ref_path = path_by_id.get(str(val["id"]), str(val["id"]))
+                return f"{{{ref_path}}}"
+            if {"r", "g", "b"}.issubset(val.keys()):
+                return _rgba_dict_to_hex(val)
+        if rtype == "FLOAT" and isinstance(val, (int, float)):
+            if unit:
+                num_s = str(int(val)) if float(val).is_integer() else f"{float(val):g}"
+                return f"{num_s}{unit}"
+            return float(val) if not float(val).is_integer() else int(val)
+        return val
+
+    dtcg_root: dict[str, Any] = {}
+    for v in variables:
+        vname = str(v.get("name") or "").strip()
+        if not vname:
+            continue
+        segs = [s for s in vname.replace("/", ".").split(".") if s]
+        if not segs:
+            continue
+        rtype = str(v.get("resolvedType") or v.get("type") or "STRING").upper()
+        dtcg_type = str(v.get("dtcgType") or "").strip().lower()
+        unit = str(v.get("unit") or "").strip()
+        if not dtcg_type:
+            if rtype == "COLOR":
+                dtcg_type = "color"
+            elif rtype == "FLOAT":
+                dtcg_type = "dimension" if unit else "number"
+            else:
+                dtcg_type = "string"
+
+        vbm = v.get("valuesByMode") or {}
+        if not isinstance(vbm, dict) or not vbm:
+            continue
+        p_key = primary_mode_id if primary_mode_id in vbm else next(iter(vbm.keys()))
+        raw_primary = _decode_val(vbm[p_key], rtype, unit)
+
+        token_node: dict[str, Any] = {"$type": dtcg_type, "$value": raw_primary}
+        desc = str(v.get("description") or "").strip()
+        if desc:
+            token_node["$description"] = desc
+        if dark_mode_id and dark_mode_id in vbm:
+            raw_dark = _decode_val(vbm[dark_mode_id], rtype, unit)
+            if raw_dark != raw_primary:
+                token_node["$extensions"] = {"mode": {"dark": raw_dark}}
+
+        cur = dtcg_root
+        for seg in segs[:-1]:
+            cur = cur.setdefault(seg, {})
+        cur[segs[-1]] = token_node
+
+    return dtcg_root
 
 
 def _flatten_dtcg_tree(
@@ -833,34 +1157,105 @@ def compile_dtcg_tokens(
         css_path.write_text("\n".join(css_lines) + "\n", encoding="utf-8")
         files_map["css"] = str(css_path)
 
-    # 2. tailwind-v4.css
-    if "tailwind" in selected_formats:
-        tw_lines = [
-            f"/* Generated by yf-design compile_dtcg_tokens — Tailwind v4 @theme ({brand_name}) */",
-            "@theme {",
-        ]
-        seen_tw: set[str] = set()
-        for tpath, entry in flat.items():
-            val_s = _css_val_for(tpath, entry)
+    # 2. tailwind-v4.css (@import "tailwindcss" + @custom-variant dark + @theme inline OKLCH, zero circular refs)
+    if "tailwind" in selected_formats or "tailwind-v4" in selected_formats:
+        def _tw_var_name(tpath: str, entry: dict[str, Any]) -> str:
             kebab = _to_kebab(tpath)
             ttype = entry["type"].lower()
             if ttype == "color" and not kebab.startswith("color-"):
-                tw_var = f"--color-{kebab}"
-            elif ttype == "fontfamily" and not kebab.startswith("font-"):
-                tw_var = f"--font-{kebab}"
-            elif ("spacing" in kebab or "space" in kebab) and not kebab.startswith("spacing-"):
-                tw_var = f"--spacing-{kebab}"
-            elif "radius" in kebab and not kebab.startswith("radius-"):
-                tw_var = f"--radius-{kebab}"
-            else:
-                tw_var = f"--{kebab}"
+                return f"--color-{kebab}"
+            if ttype == "fontfamily" and not kebab.startswith("font-"):
+                return f"--font-{kebab}"
+            if ("spacing" in kebab or "space" in kebab) and not kebab.startswith("spacing-"):
+                return f"--spacing-{kebab}"
+            if "radius" in kebab and not kebab.startswith("radius-"):
+                return f"--radius-{kebab}"
+            if "shadow" in kebab and not kebab.startswith("shadow-"):
+                return f"--shadow-{kebab}"
+            return f"--{kebab}"
+
+        def _tw_value_for(tpath: str, entry: dict[str, Any], current_var: str) -> str:
+            if output_references and tpath in direct_ref_map:
+                target = direct_ref_map[tpath]
+                if target in flat:
+                    ref_var = _tw_var_name(target, flat[target])
+                    if ref_var != current_var:
+                        return f"var({ref_var})"
+            resolved = entry["resolved_value"]
+            hx = _normalize_hex_str(resolved)
+            if hx:
+                return hex_to_oklch_css(hx)
+            return _stringify_token_value(resolved)
+
+        tw_lines = [
+            f"/* Generated by yf-design compile_dtcg_tokens — Tailwind CSS v4 @theme inline ({brand_name}) */",
+            '@import "tailwindcss";',
+            '@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));',
+            "",
+            "@theme inline {",
+        ]
+        seen_tw: set[str] = set()
+        for tpath, entry in base_tokens:
+            tw_var = _tw_var_name(tpath, entry)
             if tw_var not in seen_tw:
-                tw_lines.append(f"  {tw_var}: {_stringify_token_value(entry['resolved_value'])};")
+                tw_lines.append(f"  {tw_var}: {_tw_value_for(tpath, entry, tw_var)};")
                 seen_tw.add(tw_var)
+        for sem_key, tpath, entry in light_tokens:
+            for cand_path in (sem_key, tpath):
+                tw_var = _tw_var_name(cand_path, entry)
+                if tw_var not in seen_tw:
+                    tw_lines.append(f"  {tw_var}: {_tw_value_for(tpath, entry, tw_var)};")
+                    seen_tw.add(tw_var)
+        # Emit remaining dark-only tokens if no light counterpart existed
+        if not light_tokens:
+            for _, tpath, entry in dark_tokens:
+                tw_var = _tw_var_name(tpath, entry)
+                if tw_var not in seen_tw:
+                    tw_lines.append(f"  {tw_var}: {_tw_value_for(tpath, entry, tw_var)};")
+                    seen_tw.add(tw_var)
         tw_lines.append("}")
+
+        # Collect dark overrides from dark_tokens OR $extensions.mode.dark
+        ext_dark_pairs: list[tuple[str, Any, dict[str, Any]]] = []
+        def _walk_ext_dark(node: Any, prefix: tuple[str, ...] = ()) -> None:
+            if not isinstance(node, dict):
+                return
+            if "$value" in node:
+                tp = ".".join(prefix)
+                ext = node.get("$extensions")
+                if tp in flat and isinstance(ext, dict):
+                    mm = ext.get("mode") or ext.get("modes")
+                    if isinstance(mm, dict) and "dark" in mm:
+                        ext_dark_pairs.append((tp, mm["dark"], flat[tp]))
+                return
+            for k, v in node.items():
+                if not str(k).startswith("$"):
+                    _walk_ext_dark(v, prefix + (str(k),))
+        _walk_ext_dark(raw_doc)
+
+        if dark_tokens or ext_dark_pairs:
+            tw_lines.extend(["", '[data-theme="dark"] {'])
+            seen_tw_dark: set[str] = set()
+            for sem_key, tpath, entry in dark_tokens:
+                tw_var = _tw_var_name(sem_key, entry)
+                if tw_var not in seen_tw_dark:
+                    tw_lines.append(f"  {tw_var}: {_tw_value_for(tpath, entry, tw_var)};")
+                    seen_tw_dark.add(tw_var)
+            for tp, dval, entry in ext_dark_pairs:
+                tw_var = _tw_var_name(tp, entry)
+                if tw_var not in seen_tw_dark:
+                    hx = _normalize_hex_str(dval)
+                    out_v = hex_to_oklch_css(hx) if hx else _stringify_token_value(dval)
+                    tw_lines.append(f"  {tw_var}: {out_v};")
+                    seen_tw_dark.add(tw_var)
+            tw_lines.append("}")
+
         tw_path = out_root / "tailwind-v4.css"
         tw_path.write_text("\n".join(tw_lines) + "\n", encoding="utf-8")
-        files_map["tailwind"] = str(tw_path)
+        if "tailwind" in selected_formats:
+            files_map["tailwind"] = str(tw_path)
+        if "tailwind-v4" in selected_formats:
+            files_map["tailwind-v4"] = str(tw_path)
 
     # 3. tokens.scss
     if "scss" in selected_formats:
@@ -892,59 +1287,9 @@ def compile_dtcg_tokens(
         scss_path.write_text("\n".join(scss_lines) + "\n", encoding="utf-8")
         files_map["scss"] = str(scss_path)
 
-    # 4. figma-variables.json
+    # 4. figma-variables.json (REST-compatible bidirectional Figma Variables payload)
     if "figma" in selected_formats:
-        has_modes = bool(light_tokens and dark_tokens)
-        modes = (
-            [{"modeId": "light", "name": "Light"}, {"modeId": "dark", "name": "Dark"}]
-            if has_modes
-            else [{"modeId": "default", "name": "Default"}]
-        )
-        figma_vars: list[dict[str, Any]] = []
-        if has_modes:
-            dark_by_sem = {sem_key: entry for sem_key, _, entry in dark_tokens}
-            for sem_key, tpath, entry in light_tokens:
-                ftype = "COLOR" if entry["type"].lower() == "color" else "STRING"
-                d_entry = dark_by_sem.get(sem_key)
-                figma_vars.append({
-                    "name": sem_key.replace("-", "/"),
-                    "type": ftype,
-                    "description": entry["description"],
-                    "valuesByMode": {
-                        "light": entry["resolved_value"],
-                        "dark": d_entry["resolved_value"] if d_entry else entry["resolved_value"],
-                    },
-                })
-            for tpath, entry in base_tokens:
-                ftype = "COLOR" if entry["type"].lower() == "color" else "STRING"
-                figma_vars.append({
-                    "name": tpath.replace(".", "/"),
-                    "type": ftype,
-                    "description": entry["description"],
-                    "valuesByMode": {
-                        "light": entry["resolved_value"],
-                        "dark": entry["resolved_value"],
-                    },
-                })
-        else:
-            for tpath, entry in flat.items():
-                ftype = "COLOR" if entry["type"].lower() == "color" else "STRING"
-                figma_vars.append({
-                    "name": tpath.replace(".", "/"),
-                    "type": ftype,
-                    "description": entry["description"],
-                    "valuesByMode": {"default": entry["resolved_value"]},
-                })
-        figma_doc = {
-            "brand": brand_name,
-            "collections": [
-                {
-                    "name": f"{brand_name} Tokens",
-                    "modes": modes,
-                    "variables": figma_vars,
-                }
-            ],
-        }
+        figma_doc = export_figma_variables(raw_doc, collection_name=f"{brand_name} Tokens")
         figma_path = out_root / "figma-variables.json"
         write_json(figma_path, figma_doc)
         files_map["figma"] = str(figma_path)

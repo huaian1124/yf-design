@@ -304,6 +304,8 @@ def _build_refiner_tokens_css(bundle: dict[str, Any], *, include_html_guards: bo
         "}\n\n"
     )
 
+    css += "button, [role=\"button\"], input[type=\"button\"], input[type=\"submit\"], input[type=\"reset\"], select { min-width: 24px; min-height: 24px; }\n\n"
+
     if include_html_guards:
         css += (
             "*, *::before, *::after { box-sizing: border-box; }\n"
@@ -405,7 +407,7 @@ def _build_refiner_tokens_css(bundle: dict[str, Any], *, include_html_guards: bo
 
     css += (
         ":focus-visible {\n"
-        "  outline: 3px solid var(--yf-focus-ring) !important;\n"
+        "  outline: 2px solid var(--yf-focus-ring);\n"
         "  outline-offset: 2px;\n"
         "}\n"
         "html {\n"
@@ -418,7 +420,7 @@ def _build_refiner_tokens_css(bundle: dict[str, Any], *, include_html_guards: bo
         "  scroll-margin-bottom: 64px;\n"
         "}\n"
         ":where(a, button, input, select, textarea, summary, [tabindex]):focus-visible {\n"
-        "  outline: 3px solid var(--yf-focus-ring) !important;\n"
+        "  outline: 2px solid var(--yf-focus-ring) !important;\n"
         "  outline-offset: 2px !important;\n"
         "}\n"
         "@media (forced-colors: active) {\n"
@@ -489,6 +491,15 @@ def _transform_declarations(
     has_fixed_pos = bool(re.search(r"\bposition\s*:\s*fixed\b", decl_text, re.IGNORECASE))
     has_top_zero = bool(re.search(r"(?<![-\w])top\s*:\s*0(?:px|rem|em|%)?(?:\s*!important)?(?:\s*;|\s*$)", decl_text, re.IGNORECASE))
     downgrade_fixed_topbar = is_top_bar and has_fixed_pos and has_top_zero
+    has_box_shadow = False
+    for _p in decl_text.split(";"):
+        if ":" in _p:
+            _k, _v = _p.split(":", 1)
+            if _k.strip().lower() == "box-shadow" and not re.fullmatch(
+                r"(?:none|0(?:px)?)(?:\s*!important)?", _v.strip(), re.IGNORECASE
+            ):
+                has_box_shadow = True
+                break
     seen_z_index = False
     low_kf = low_opacity_keyframes or set()
 
@@ -532,14 +543,37 @@ def _transform_declarations(
             stats["sticky_focus_guard_added"] = stats.get("sticky_focus_guard_added", 0) + 1
         if prop_l == "z-index":
             seen_z_index = True
+        is_focus_sel = ":focus" in sel_lower
         if prop_l == "outline-style" and re.fullmatch(r"none(?:\s*!important)?", val, re.IGNORECASE):
+            if has_box_shadow:
+                out_parts.append(f" {prop}: {val}")
+                continue
+            if is_focus_sel:
+                out_parts.append(" outline: 2px solid var(--yf-focus-ring); outline-offset: 2px")
+                stats["focus_restored"] += 1
+                stats["r27_focus_appearance_fixed"] = stats.get("r27_focus_appearance_fixed", 0) + 1
+                continue
             prop = "outline-offset"
             val = "2px"
             stats["focus_restored"] += 1
-        if prop_l == "outline" and re.fullmatch(r"(?:none|0(?:px)?)(?:\s*!important)?", val, re.IGNORECASE):
+        elif prop_l == "outline" and re.fullmatch(r"(?:none|0(?:px)?)(?:\s*!important)?", val, re.IGNORECASE):
+            if has_box_shadow:
+                out_parts.append(f" {prop}: {val}")
+                continue
+            if is_focus_sel:
+                out_parts.append(" outline: 2px solid var(--yf-focus-ring); outline-offset: 2px")
+                stats["focus_restored"] += 1
+                stats["r27_focus_appearance_fixed"] = stats.get("r27_focus_appearance_fixed", 0) + 1
+                continue
             prop = "outline-offset"
             val = "2px"
             stats["focus_restored"] += 1
+        elif prop_l == "outline" and re.search(r"(?<![.\d])(?:0\.\d+|1(?:\.\d+)?)px\b", val, re.IGNORECASE):
+            val = re.sub(r"(?<![.\d])(?:0\.\d+|1(?:\.\d+)?)px\b", "2px", val, count=1, flags=re.IGNORECASE)
+            stats["r27_focus_appearance_fixed"] = stats.get("r27_focus_appearance_fixed", 0) + 1
+        elif prop_l == "outline-width" and re.fullmatch(r"(?:0\.\d+|1(?:\.\d+)?)px(?:\s*!important)?", val, re.IGNORECASE):
+            val = re.sub(r"(?:0\.\d+|1(?:\.\d+)?)px\b", "2px", val, count=1, flags=re.IGNORECASE)
+            stats["r27_focus_appearance_fixed"] = stats.get("r27_focus_appearance_fixed", 0) + 1
 
         # 3b. Neutralize decorative infinite / low-opacity flicker animations on non-spinner containers
         if not is_spinner and prop_l in {"animation", "animation-name"}:
@@ -727,6 +761,98 @@ def _transform_css(css_text: str, stats: dict[str, int]) -> str:
         return f"{selector}{{{new_body}}}"
 
     return re.sub(r"([^{}@;]+)\{([^{}]*)\}", _repl_block, css_text)
+
+
+_R26_INTERACTIVE_TAG_RE = re.compile(r"^<\s*(button|input|select|textarea|a)\b", re.IGNORECASE)
+_R26_ROLE_BUTTON_RE = re.compile(r"""\brole\s*=\s*(["'])\s*button\s*\1""", re.IGNORECASE)
+_R26_INPUT_HIDDEN_RE = re.compile(r"""\btype\s*=\s*(["'])\s*hidden\s*\1""", re.IGNORECASE)
+_R26_INLINE_STYLE_RE = re.compile(r"""(\bstyle\s*=\s*)(["'])(.*?)\2""", re.IGNORECASE | re.DOTALL)
+_R26_DIM_LT24_RE = re.compile(r"(?<![-\w])(width|height)\s*:\s*(\d+(?:\.\d+)?)px\b", re.IGNORECASE)
+_R28_MEDIA_TAG_RE = re.compile(r"^<\s*(img|video|iframe)\b", re.IGNORECASE)
+_R28_ATTR_WIDTH_RE = re.compile(r"""(?<![-\w])width\s*=\s*(?:"[^"]+"|'[^']+'|[^\s>]+)""", re.IGNORECASE)
+_R28_ATTR_HEIGHT_RE = re.compile(r"""(?<![-\w])height\s*=\s*(?:"[^"]+"|'[^']+'|[^\s>]+)""", re.IGNORECASE)
+_R28_ASPECT_RATIO_RE = re.compile(r"\baspect-ratio\s*:", re.IGNORECASE)
+_R28_FONT_FACE_RE = re.compile(r"(@font-face\s*\{)([^{}]*)(\})", re.IGNORECASE)
+_R28_FONT_DISPLAY_RE = re.compile(r"\bfont-display\s*:", re.IGNORECASE)
+
+
+def _fix_r26_target_size(html_text: str, stats: dict[str, int]) -> str:
+    """R26: 将交互控件内联样式中显式小于 24px 的 width/height 钳制为 24px。"""
+    def _repl_tag(m: re.Match[str]) -> str:
+        if m.group(1) is not None:
+            return m.group(1)
+        open_tag = m.group(2)
+        m_tag = _R26_INTERACTIVE_TAG_RE.match(open_tag)
+        is_interactive_tag = bool(m_tag) and not (
+            m_tag.group(1).lower() == "input" and _R26_INPUT_HIDDEN_RE.search(open_tag)
+        )
+        if not (is_interactive_tag or _R26_ROLE_BUTTON_RE.search(open_tag)):
+            return open_tag
+
+        def _repl_style(sm: re.Match[str]) -> str:
+            prefix, quote, style_val = sm.group(1), sm.group(2), sm.group(3)
+
+            def _clamp_dim(dm: re.Match[str]) -> str:
+                prop, px_s = dm.group(1), dm.group(2)
+                if 0 < float(px_s) < 24.0:
+                    stats["r26_target_size_fixed"] = stats.get("r26_target_size_fixed", 0) + 1
+                    return f"{prop}: 24px"
+                return dm.group(0)
+
+            return f"{prefix}{quote}{_R26_DIM_LT24_RE.sub(_clamp_dim, style_val)}{quote}"
+
+        return _R26_INLINE_STYLE_RE.sub(_repl_style, open_tag)
+
+    return _SCRIPT_STYLE_OR_OPEN_TAG_RE.sub(_repl_tag, html_text)
+
+
+def _fix_r28_cls_risk(text: str, stats: dict[str, int], *, is_css: bool = False) -> str:
+    """R28: 为缺失 width+height 且无 aspect-ratio 的媒体标签补充 aspect-ratio:16/9，为缺失 font-display 的 @font-face 注入 font-display: swap;。"""
+    def _patch_font_face_css(css_str: str) -> str:
+        def _repl_ff(fm: re.Match[str]) -> str:
+            body = fm.group(2)
+            if _R28_FONT_DISPLAY_RE.search(body):
+                return fm.group(0)
+            stats["r28_cls_risk_fixed"] = stats.get("r28_cls_risk_fixed", 0) + 1
+            stripped = body.rstrip()
+            if stripped and not stripped.endswith(";"):
+                body = f"{stripped}; font-display: swap; "
+            elif stripped:
+                body = f"{stripped} font-display: swap; "
+            else:
+                body = " font-display: swap; "
+            return f"{fm.group(1)}{body}{fm.group(3)}"
+
+        return _R28_FONT_FACE_RE.sub(_repl_ff, css_str)
+
+    if is_css:
+        return _patch_font_face_css(text)
+
+    def _repl_html(m: re.Match[str]) -> str:
+        if m.group(1) is not None:
+            block = m.group(1)
+            if block.lower().startswith("<style"):
+                return _patch_font_face_css(block)
+            return block
+        open_tag = m.group(2)
+        if not _R28_MEDIA_TAG_RE.match(open_tag):
+            return open_tag
+        has_wh = bool(_R28_ATTR_WIDTH_RE.search(open_tag) and _R28_ATTR_HEIGHT_RE.search(open_tag))
+        sm = _R26_INLINE_STYLE_RE.search(open_tag)
+        has_ar = bool(sm and _R28_ASPECT_RATIO_RE.search(sm.group(3)))
+        if has_wh or has_ar:
+            return open_tag
+        stats["r28_cls_risk_fixed"] = stats.get("r28_cls_risk_fixed", 0) + 1
+        if sm:
+            prefix, quote, style_val = sm.group(1), sm.group(2), sm.group(3).strip()
+            sep = " " if (style_val and style_val.endswith(";")) else ("; " if style_val else "")
+            new_style = f"{prefix}{quote}{style_val}{sep}aspect-ratio:16/9;{quote}"
+            return open_tag[:sm.start()] + new_style + open_tag[sm.end():]
+        if open_tag.endswith("/>"):
+            return open_tag[:-2].rstrip() + ' style="aspect-ratio:16/9;" />'
+        return open_tag[:-1].rstrip() + ' style="aspect-ratio:16/9;">'
+
+    return _SCRIPT_STYLE_OR_OPEN_TAG_RE.sub(_repl_html, text)
 
 
 def _fix_positive_tabindex(html_text: str, stats: dict[str, int]) -> str:
@@ -1412,6 +1538,12 @@ def _summarize_changes(stats: dict[str, int], *, is_html: bool) -> list[str]:
         changes.append(f"平滑归一化 {stats['headings_normalized']} 处跳级标题层级（R24）")
     if is_html and stats.get("landmarks_disambiguated"):
         changes.append(f"消歧 {stats['landmarks_disambiguated']} 处重复/未命名 <main>/<nav> 地标（R25）")
+    if stats.get("r26_target_size_fixed"):
+        changes.append(f"钳制 {stats['r26_target_size_fixed']} 处小于 24px 的交互控件内联尺寸至 ≥ 24px（R26）")
+    if stats.get("r27_focus_appearance_fixed"):
+        changes.append(f"修复 {stats['r27_focus_appearance_fixed']} 处破坏性焦点轮廓/细焦点环至 2px（R27）")
+    if stats.get("r28_cls_risk_fixed"):
+        changes.append(f"修复 {stats['r28_cls_risk_fixed']} 处 CLS 风险媒体尺寸或 @font-face 缺失 font-display（R28）")
     changes.append("补齐 :focus-visible 焦点环（>=3.0:1）、forced-colors: active 边界护栏（R23）与 prefers-reduced-motion 动效降级规则")
     return changes
 
@@ -1478,10 +1610,14 @@ def refine_ui_file(
         "headings_normalized": 0,
         "empty_headings_fixed": 0,
         "landmarks_disambiguated": 0,
+        "r26_target_size_fixed": 0,
+        "r27_focus_appearance_fixed": 0,
+        "r28_cls_risk_fixed": 0,
     }
 
     if is_css:
         transformed = _transform_css(raw_text, stats)
+        transformed = _fix_r28_cls_risk(transformed, stats, is_css=True)
         token_header = _build_refiner_tokens_css(bundle, include_html_guards=False)
         refined_text = token_header + "\n" + transformed.lstrip()
     else:
@@ -1497,6 +1633,9 @@ def refine_ui_file(
             text,
         )
 
+        # 2b. R26: Clamp explicit inline <24px width/height on interactive controls to 24px
+        text = _fix_r26_target_size(text, stats)
+
         # 3. Transform inline style="..." attributes
         text = _TAG_WITH_INLINE_STYLE_RE.sub(
             lambda m: f'{m.group(1)}{m.group(3)}{_transform_declarations(m.group(4), selector=m.group(2), stats=stats).strip()}{m.group(3)}',
@@ -1507,6 +1646,8 @@ def refine_ui_file(
         text = _fix_positive_tabindex(text, stats)
         # 3c. R24 & R25: Auto-heal ARIA attrs/values/IDREFs, heading outline & landmark uniqueness
         text = _fix_r24_r25_semantics(text, stats)
+        # 3d. R28: Auto-heal CLS risk media dimensions & @font-face font-display
+        text = _fix_r28_cls_risk(text, stats, is_css=False)
         # 4. Wrap unwrapped <table> elements
         text = _wrap_unwrapped_tables(text, stats)
 

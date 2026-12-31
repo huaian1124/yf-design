@@ -277,7 +277,7 @@ def _render_brand_portal_html(
             f'<article class="logo-card" data-logo-key="{html.escape(card["key"])}">'
             f'<div class="{stage_cls}">'
             f'<img src="{html.escape(card["svg_rel"])}" alt="{esc_brand} {html.escape(card["title"])}" '
-            f'class="logo-preview-img" loading="lazy"/>'
+            f'class="logo-preview-img" style="aspect-ratio:16/9;" loading="lazy"/>'
             "</div>"
             '<div class="logo-card-body">'
             '<div class="logo-card-head">'
@@ -437,7 +437,7 @@ def _render_brand_portal_html(
             f'data-lightbox-meta="{html.escape(item["category"])} · {html.escape(item["format"])}">'
             f'<img src="{html.escape(item["rel_path"])}" '
             f'alt="{esc_brand} {html.escape(item["title"])}" '
-            f'class="gallery-img {fit_cls}" loading="lazy"/>'
+            f'class="gallery-img {fit_cls}" style="aspect-ratio:4/3;" loading="lazy"/>'
             "</button>"
             '<div class="gallery-card-foot">'
             '<div>'
@@ -1766,7 +1766,7 @@ html[data-theme="dark"] .scale-chip-bar {{
     </div>
     <div class="hero-stage-card">
       <div class="hero-logo-stage">
-        <img src="assets/logos/svg/logo-horizontal.svg" alt="{esc_brand} 横版主标志" class="hero-logo-img"/>
+        <img src="assets/logos/svg/logo-horizontal.svg" alt="{esc_brand} 横版主标志" class="hero-logo-img" width="360" height="96"/>
       </div>
       <div class="hero-stage-caption">
         <span>主视觉锁形 · 零外链纯矢量</span>
@@ -1900,7 +1900,7 @@ html[data-theme="dark"] .scale-chip-bar {{
     </div>
     <div class="qr-showcase">
       <div class="qr-frame">
-        <img src="assets/brand-qr-ech.svg" alt="{esc_brand} EC-H 中心嵌标矢量二维码" class="qr-preview-img"/>
+        <img src="assets/brand-qr-ech.svg" alt="{esc_brand} EC-H 中心嵌标矢量二维码" class="qr-preview-img" width="240" height="240"/>
       </div>
       <div class="qr-info">
         <h3 class="sub-heading">高纠错品牌嵌标二维码</h3>
@@ -1954,7 +1954,7 @@ html[data-theme="dark"] .scale-chip-bar {{
     <button type="button" id="portalLightboxClose" class="btn-action">关闭</button>
   </div>
   <div class="lightbox-body">
-    <img id="portalLightboxImg" src="assets/logos/svg/logo-horizontal.svg" alt="品牌资产高清预览" class="lightbox-img"/>
+    <img id="portalLightboxImg" src="assets/logos/svg/logo-horizontal.svg" alt="品牌资产高清预览" class="lightbox-img" style="aspect-ratio:16/9;"/>
   </div>
 </dialog>
 

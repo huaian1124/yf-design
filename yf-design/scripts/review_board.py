@@ -343,7 +343,7 @@ def _render_visual_card(item: dict[str, Any], *, show_dir_tag: bool = False) -> 
             f'<button type="button" class="visual-trigger" '
             f'data-src="{esc_href}" data-name="{esc_name}" data-rel="{esc_rel}" data-meta="{esc_meta}" '
             f'aria-label="放大预览 {esc_name}">'
-            f'<img class="{img_cls}" src="{esc_href}" alt="{esc_name}">'
+            f'<img class="{img_cls}" src="{esc_href}" alt="{esc_name}" style="aspect-ratio:4/3;">'
             f"</button>"
         )
     else:
@@ -741,7 +741,7 @@ def _render_comparisons_html(valid_comparisons: list[dict[str, Any]]) -> str:
                 f'<div class="compare-panel" role="tabpanel" id="{panel_diff_id}" '
                 f'aria-labelledby="{tab_diff_id}" data-panel="diff" hidden>'
                 '<div class="diff-stage">'
-                f'<img class="diff-img" src="{esc_d_href}" alt="{esc_title} - 差异热力图">'
+                f'<img class="diff-img" src="{esc_d_href}" alt="{esc_title} - 差异热力图" style="aspect-ratio:4/3;">'
                 "</div>"
                 f"{diff_summary_html}"
                 "</div>"
@@ -754,11 +754,11 @@ def _render_comparisons_html(valid_comparisons: list[dict[str, Any]]) -> str:
             '<div class="sbs-grid">'
             '<figure class="sbs-figure">'
             f'<figcaption class="sbs-caption">{esc_before}</figcaption>'
-            f'<img class="sbs-img" src="{esc_b_href}" alt="{esc_title} - {esc_before}">'
+            f'<img class="sbs-img" src="{esc_b_href}" alt="{esc_title} - {esc_before}" style="aspect-ratio:4/3;">'
             "</figure>"
             '<figure class="sbs-figure">'
             f'<figcaption class="sbs-caption">{esc_after}</figcaption>'
-            f'<img class="sbs-img" src="{esc_a_href}" alt="{esc_title} - {esc_after}">'
+            f'<img class="sbs-img" src="{esc_a_href}" alt="{esc_title} - {esc_after}" style="aspect-ratio:4/3;">'
             "</figure>"
             "</div>"
             "</div>"
@@ -780,8 +780,8 @@ def _render_comparisons_html(valid_comparisons: list[dict[str, Any]]) -> str:
             f'<span class="compare-pill">右：{esc_after}</span>'
             "</div>"
             '<div class="ba-stage" style="--pos: 50%;">'
-            f'<img class="ba-img ba-after" src="{esc_a_href}" alt="{esc_title} - {esc_after}">'
-            f'<img class="ba-img ba-before" src="{esc_b_href}" alt="{esc_title} - {esc_before}">'
+            f'<img class="ba-img ba-after" src="{esc_a_href}" alt="{esc_title} - {esc_after}" style="aspect-ratio:4/3;">'
+            f'<img class="ba-img ba-before" src="{esc_b_href}" alt="{esc_title} - {esc_before}" style="aspect-ratio:4/3;">'
             '<div class="ba-divider" aria-hidden="true">'
             '<span class="ba-handle">'
             '<svg width="20" height="20" viewBox="0 0 20 20" fill="none" aria-hidden="true">'

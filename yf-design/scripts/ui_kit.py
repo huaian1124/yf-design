@@ -87,6 +87,7 @@ from _ui_kit.dtcg_compiler import (
     compile_dtcg_tokens,
 )
 from _ui_kit.dtcg_contrast import SARIF_SCHEMA_URL, audit_dtcg_contrast
+from _ui_kit.registry import DEFAULT_REGISTRY_COMPONENTS, build_shadcn_registry
 from _ui_kit.brief_site import (
     _BRIEF_CLICHE_PATTERNS,
     _BRIEF_SAMPLE_LEAK_TOKENS,
@@ -1364,7 +1365,7 @@ def _render_compare_html(
             '<figcaption class="shot-cap"><span>改版前</span><span class="badge badge-fail">Before</span></figcaption>'
             + (
                 f'<button type="button" class="shot-btn" data-src="{b_src}" data-label="{html.escape(sec_label)} · 改版前">'
-                f'<span class="shot-frame {frame_cls}"><img src="{b_src}" alt="{html.escape(sec_label)} 改版前截图"></span>'
+                f'<span class="shot-frame {frame_cls}"><img src="{b_src}" alt="{html.escape(sec_label)} 改版前截图" style="aspect-ratio:16/10;"></span>'
                 '<span class="shot-hint">点击灯箱查看全页长图</span></button>'
                 if b_src else '<div class="shot-empty">无截图</div>'
             )
@@ -1373,7 +1374,7 @@ def _render_compare_html(
             '<figcaption class="shot-cap"><span>改版后</span><span class="badge badge-pass">After</span></figcaption>'
             + (
                 f'<button type="button" class="shot-btn" data-src="{a_src}" data-label="{html.escape(sec_label)} · 改版后">'
-                f'<span class="shot-frame {frame_cls}"><img src="{a_src}" alt="{html.escape(sec_label)} 改版后截图"></span>'
+                f'<span class="shot-frame {frame_cls}"><img src="{a_src}" alt="{html.escape(sec_label)} 改版后截图" style="aspect-ratio:16/10;"></span>'
                 '<span class="shot-hint">点击灯箱查看全页长图</span></button>'
                 if a_src else '<div class="shot-empty">无截图</div>'
             )
@@ -1847,6 +1848,14 @@ def main(argv: list[str] | None = None) -> int:
     p_pg.add_argument("--json", action="store_true", help="以 JSON 格式输出结果")
 
     p_bs = sub.add_parser("brief-site", help="从品牌简报（JSON/MD）一键生成三页联动离线站点并执行跨页一致性审计")
+    p_reg = sub.add_parser("registry", help="导出 Shadcn Registry JSON 与 CSS 容器查询（@container）组件包")
+    p_reg.add_argument("--out-dir", type=Path, required=True, help="输出目录")
+    p_reg.add_argument("--palette", default="celadon-craft", help="预设色板名")
+    p_reg.add_argument("--seed", default=None, help="单种子色 #RRGGBB（启用动态 OKLCH 主题）")
+    p_reg.add_argument("--seed-scheme", default="tonal", choices=palette.SEED_SCHEMES, help="种子色和谐方案")
+    p_reg.add_argument("--brand", default="yf-design", help="品牌或系统名称")
+    p_reg.add_argument("--components", default=None, help="逗号分隔的组件子集（默认导出全部 6 个组件）")
+    p_reg.add_argument("--json", action="store_true", help="以 JSON 格式输出结果")
     p_bs.add_argument("brief", type=Path, help="品牌简报路径（.json 或 .md）")
     p_bs.add_argument("--out-dir", type=Path, required=True, help="三页站点输出目录")
     p_bs.add_argument("--palette", default=None, help="预设色板名（覆盖简报）")
@@ -2022,6 +2031,20 @@ def main(argv: list[str] | None = None) -> int:
             seed_hex=args.seed,
             seed_scheme=args.seed_scheme,
             production_mode=(not args.allow_sample),
+        )
+    elif args.cmd == "registry":
+        comp_list = (
+            [c.strip() for c in str(args.components).split(",") if c.strip()]
+            if args.components
+            else None
+        )
+        res = build_shadcn_registry(
+            args.out_dir,
+            palette_name=args.palette,
+            seed=args.seed,
+            seed_scheme=args.seed_scheme,
+            brand=args.brand,
+            components=comp_list,
         )
     elif args.cmd == "playground":
         res = build_component_playground(

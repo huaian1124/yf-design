@@ -693,7 +693,7 @@ def _render_touchpoints_html(
         cards_html.append(
             f'<article class="tp-card">'
             f'  <figure class="tp-fig">'
-            f'    <img src="{esc_rel}" alt="{esc_brand} 触点 {idx:02d}：{esc_title}" loading="lazy">'
+            f'    <img src="{esc_rel}" alt="{esc_brand} 触点 {idx:02d}：{esc_title}" style="aspect-ratio:4/3;" loading="lazy">'
             f'  </figure>'
             f'  <div class="tp-body">'
             f'    <p class="tp-kicker">0{idx} · {esc_scene}</p>'
@@ -914,7 +914,7 @@ h3 {{
     <section class="wall-section" aria-labelledby="wall-heading">
       <h2 id="wall-heading">2400×1500 六触点商业总览展示墙</h2>
       <figure class="wall-frame">
-        <img src="{html.escape(wall_rel, quote=True)}" alt="{esc_brand} 六大商业触点总览展示墙">
+        <img src="{html.escape(wall_rel, quote=True)}" alt="{esc_brand} 六大商业触点总览展示墙" width="2400" height="1500">
         <figcaption>同一 OKLCH 视觉 DNA、几何徽标与 ISO EC-H 品牌二维码贯穿实体包装、服饰、桌面官网、移动应用、商务文具与动态扫码卡。</figcaption>
       </figure>
     </section>

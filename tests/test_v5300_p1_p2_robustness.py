@@ -225,7 +225,7 @@ class V5300P1P2RobustnessTests(unittest.TestCase):
         self.assertIn(f"LaTeX {latex_cnt} 模板", help_text)
         self.assertIn(f"{mockup_cnt} 套 3D", help_text)
         self.assertIn(f"顶刊 {chart_cnt} 类", help_text)
-        self.assertIn("25 条门禁", help_text)
+        self.assertIn("28 条门禁", help_text)
         self.assertIn("--focus-audit", help_text)
         self.assertIn("--task", help_text)
 
