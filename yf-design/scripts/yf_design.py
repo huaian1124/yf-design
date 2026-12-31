@@ -18,12 +18,12 @@ COMMAND_GROUPS: tuple[tuple[str, tuple[tuple[str, str, str], ...]], ...] = (
     (
         "学术出版",
         (
-            ("paper", "paper_ingest.py", "Markdown 单源论文脚手架、DOCX/PDF/LaTeX 三端无损反向导入（import-docx/import-pdf/import-latex）、多端编排与 9 大顶刊投稿准备度打包（submit-pack）"),
+            ("paper", "paper_ingest.py", "Markdown 单源论文脚手架、DOCX/PDF/LaTeX 三端无损反向导入、多端编排、CRediT 14 角色贡献矩阵（credit）与 9 大顶刊投稿打包（submit-pack）"),
             ("docx", "docx_builder.py", "出版级 Word (.docx) / 高校学位论文排版、原生修订比对（diff）、批注修订与母版审计"),
             ("pdf", "pdf_builder.py", "出版级 HTML/CSS Paged Media PDF（自动写入元数据）、Distill 网页论文、7 维出版预检与无损修复（audit-pub/fix-pub）及拆合/水印"),
-            ("latex", "latex_builder.py", "LaTeX 25 模板（含 10 校学位论文、国际顶刊/顶会 ACL/CVPR/ICLR、NSFC、CV、Rebuttal 2.0 与 16:9 Beamer）、零 Perl 修订比对（diff）与 Tectonic/XeLaTeX 编译"),
+            ("latex", "latex_builder.py", "LaTeX 25 模板（含 10 校学位论文、国际顶刊/顶会、Rebuttal 2.0 与 Beamer）、零 Perl 修订比对（diff）、arXiv 洁净打包（arxiv-pack）与 Tectonic 编译"),
             ("bib", "gbt7714.py", "GB/T 7714-2015 参考文献解析、双向交叉核对（cross-check）与 BibTeX↔RIS↔CSL-JSON 互转去重（convert/dedupe）"),
-            ("paper-audit", "thesis_audit.py", "学位论文与学术稿件 DOCX/PDF 形式审查器、双盲防泄密审计/脱敏（blind-audit/anonymize）与离线审计报告"),
+            ("paper-audit", "thesis_audit.py", "论文形式审查、双盲防泄密（blind-audit/anonymize）、statcheck 统计一致性审计与 4 大医学/AI 报告清单核查（checklist）"),
             ("paper-fix", "thesis_fixer.py", "存量 Word 论文无损自动修复（含裸 LaTeX→原生 OMML 公式自愈）、原位审阅批注与双模式前后对比报告"),
             ("conference-poster", "academic_poster.py", "顶会 A0/A1 学术会议展板（NeurIPS/CVPR/ICLR 含离线公式、三线表、科研图与矢量 QR）"),
             ("graphical-abstract", "academic_poster.py", "顶刊图形摘要引擎（Elsevier/Cell/Nature/ACS 精准像素 300 DPI PNG + 矢量 PDF）"),

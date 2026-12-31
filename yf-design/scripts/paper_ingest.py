@@ -2057,6 +2057,13 @@ def main(argv: list[str] | None = None) -> int:
     p_sub.add_argument("--no-zip", action="store_true", help="仅生成 package/ 目录与清单，不压缩 ZIP")
     p_sub.add_argument("--sarif", type=Path, default=None, dest="sarif_out", help="可选：导出 SARIF 2.1.0 路径")
 
+    p_credit = sub.add_parser("credit", help="生成 ANSI/NISO Z39.104 CRediT 14 角色作者贡献声明与出版级贡献矩阵")
+    p_credit.add_argument("spec", type=Path, help="CRediT 作者贡献 JSON 规范文件")
+    p_credit.add_argument("--out-dir", type=Path, required=True, help="输出目录（含 MD/LaTeX/DOCX 与 PNG/SVG 矩阵）")
+    p_credit.add_argument("--style", choices=("nature", "elsevier"), default="nature", help="声明排版风格")
+    p_credit.add_argument("--lang", choices=("en", "zh"), default="en", help="输出语言")
+    p_credit.add_argument("--dpi", type=int, default=300, help="矩阵图导出 DPI（默认 300）")
+
     args = parser.parse_args(argv)
     if args.cmd == "init":
         res = init_paper_project(args.out_dir, template=args.template)
@@ -2121,6 +2128,19 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(res, ensure_ascii=False, indent=2))
         ok = res["strict_ok"] if args.strict else res["ok"]
         return 0 if ok else 1
+    if args.cmd == "credit":
+        import _credit_roles
+
+        spec_obj = json.loads(args.spec.read_text(encoding="utf-8-sig"))
+        res = _credit_roles.export_credit_bundle(
+            spec_obj,
+            args.out_dir,
+            style=args.style,
+            lang=args.lang,
+            dpi=args.dpi,
+        )
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0 if res.get("ok") else 1
     return 0
 
 

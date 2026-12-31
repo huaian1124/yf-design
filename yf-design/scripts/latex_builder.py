@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import urllib.request
 from pathlib import Path
 from typing import Any
@@ -3656,6 +3657,443 @@ def compile_latex(
     return res
 
 
+_ARXIV_EXCLUDED_DIRS = frozenset({".git", "__pycache__", ".venv", ".pytest_cache", "node_modules"})
+_ARXIV_EXCLUDED_SUFFIXES = (
+    ".aux",
+    ".log",
+    ".out",
+    ".toc",
+    ".lof",
+    ".lot",
+    ".fls",
+    ".fdb_latexmk",
+    ".synctex.gz",
+    ".blg",
+    ".nav",
+    ".snm",
+    ".vrb",
+    ".bcf",
+    ".run.xml",
+    ".tmp",
+    ".bak",
+)
+_ARXIV_IMAGE_EXTS = ("", ".pdf", ".png", ".jpg", ".jpeg", ".eps", ".svg", ".PDF", ".PNG", ".JPG", ".JPEG", ".EPS")
+_ARXIV_VERBATIM_BEGIN_RE = re.compile(r"\\begin\{(verbatim\*?|lstlisting|minted)\}")
+_ARXIV_VERBATIM_END_RE = re.compile(r"\\end\{(verbatim\*?|lstlisting|minted)\}")
+_ARXIV_TEX_DIRECTIVE_RE = re.compile(r"^\s*%\s*!tex\b", re.IGNORECASE)
+_ARXIV_INPUT_RE = re.compile(r"\\(?:input|include)\s*\{([^}]+)\}")
+_ARXIV_GRAPHICSPATH_RE = re.compile(r"\\graphicspath\s*\{((?:\s*\{[^}]*\}\s*)+)\}")
+_ARXIV_INCLUDEGRAPHICS_RE = re.compile(r"\\includegraphics(?:\[[^\]]*\])?\s*\{([^}]+)\}")
+_ARXIV_BIB_RE = re.compile(r"\\bibliography\s*\{([^}]+)\}")
+_ARXIV_ADDBIB_RE = re.compile(r"\\addbibresource(?:\[[^\]]*\])?\s*\{([^}]+)\}")
+_ARXIV_USEPKG_RE = re.compile(r"\\usepackage(?:\[[^\]]*\])?\s*\{([^}]+)\}")
+_ARXIV_DOCCLASS_RE = re.compile(r"\\documentclass(?:\[[^\]]*\])?\s*\{([^}]+)\}")
+
+
+def _resolve_under_root(root: Path, target: str | Path, base_dir: Path | None = None) -> Path:
+    raw = Path(str(target).strip())
+    cand = raw.resolve() if raw.is_absolute() else ((base_dir or root) / raw).resolve()
+    try:
+        cand.relative_to(root)
+    except ValueError as exc:
+        raise ValueError(f"Path traversal escapes project_dir: {target}") from exc
+    return cand
+
+
+def _first_unescaped_percent(line: str) -> int:
+    i = 0
+    n = len(line)
+    while i < n:
+        ch = line[i]
+        if ch == "%":
+            bs = 0
+            j = i - 1
+            while j >= 0 and line[j] == "\\":
+                bs += 1
+                j -= 1
+            if bs % 2 == 0:
+                return i
+        i += 1
+    return -1
+
+
+def _strip_tex_comments(text: str) -> str:
+    out_lines: list[str] = []
+    in_verbatim: str | None = None
+    for line in text.splitlines(keepends=True):
+        ending = "\n" if line.endswith("\n") else ""
+        body = line[:-1] if ending else line
+        if in_verbatim is not None:
+            out_lines.append(line)
+            m_end = _ARXIV_VERBATIM_END_RE.search(body)
+            if m_end and m_end.group(1) == in_verbatim:
+                in_verbatim = None
+            continue
+        if _ARXIV_TEX_DIRECTIVE_RE.match(body):
+            out_lines.append(line)
+            continue
+        pct = _first_unescaped_percent(body)
+        if pct >= 0:
+            code_part = body[:pct]
+            if not code_part.strip():
+                continue
+            out_lines.append(code_part.rstrip() + ending)
+        else:
+            out_lines.append(line)
+        m_begin = _ARXIV_VERBATIM_BEGIN_RE.search(body[:pct] if pct >= 0 else body)
+        if m_begin:
+            end_check = _ARXIV_VERBATIM_END_RE.search(body[m_begin.end() : pct if pct >= 0 else len(body)])
+            if not (end_check and end_check.group(1) == m_begin.group(1)):
+                in_verbatim = m_begin.group(1)
+    return "".join(out_lines)
+
+
+def _is_arxiv_excluded_path(rel_path: Path) -> bool:
+    if any(part in _ARXIV_EXCLUDED_DIRS for part in rel_path.parts):
+        return True
+    name_low = rel_path.name.lower()
+    return any(name_low.endswith(sfx) for sfx in _ARXIV_EXCLUDED_SUFFIXES)
+
+
+def _resolve_tex_include(proj_root: Path, current_dir: Path, raw_ref: str) -> Path:
+    ref = raw_ref.strip()
+    cand_rel = _resolve_under_root(proj_root, ref, current_dir)
+    if cand_rel.is_file():
+        return cand_rel
+    if not Path(ref).suffix:
+        cand_tex = _resolve_under_root(proj_root, f"{ref}.tex", current_dir)
+        if cand_tex.is_file():
+            return cand_tex
+    cand_root = _resolve_under_root(proj_root, ref, proj_root)
+    if cand_root.is_file():
+        return cand_root
+    if not Path(ref).suffix:
+        cand_root_tex = _resolve_under_root(proj_root, f"{ref}.tex", proj_root)
+        if cand_root_tex.is_file():
+            return cand_root_tex
+    return cand_rel
+
+
+def _flatten_tex_text(
+    tex_path: Path,
+    proj_root: Path,
+    *,
+    stack: set[Path],
+    flattened: list[str],
+) -> str:
+    text = tex_path.read_text(encoding="utf-8", errors="replace")
+    out_parts: list[str] = []
+    in_verbatim: str | None = None
+    for line in text.splitlines(keepends=True):
+        ending = "\n" if line.endswith("\n") else ""
+        body = line[:-1] if ending else line
+        if in_verbatim is not None:
+            out_parts.append(line)
+            m_end = _ARXIV_VERBATIM_END_RE.search(body)
+            if m_end and m_end.group(1) == in_verbatim:
+                in_verbatim = None
+            continue
+        pct = _first_unescaped_percent(body)
+        code = body[:pct] if pct >= 0 else body
+        comment = body[pct:] if pct >= 0 else ""
+
+        m_begin = _ARXIV_VERBATIM_BEGIN_RE.search(code)
+        if m_begin:
+            end_check = _ARXIV_VERBATIM_END_RE.search(code[m_begin.end() :])
+            if not (end_check and end_check.group(1) == m_begin.group(1)):
+                in_verbatim = m_begin.group(1)
+            out_parts.append(line)
+            continue
+
+        if not _ARXIV_INPUT_RE.search(code):
+            out_parts.append(line)
+            continue
+
+        def _repl(match: re.Match[str]) -> str:
+            ref_name = match.group(1).strip()
+            target = _resolve_tex_include(proj_root, tex_path.parent, ref_name)
+            if target in stack:
+                rel_cyc = target.relative_to(proj_root).as_posix()
+                raise ValueError(f"Circular \\input/\\include detected: {rel_cyc}")
+            if not target.is_file():
+                return match.group(0)
+            rel_posix = target.relative_to(proj_root).as_posix()
+            if rel_posix not in flattened:
+                flattened.append(rel_posix)
+            stack.add(target)
+            try:
+                inner = _flatten_tex_text(target, proj_root, stack=stack, flattened=flattened)
+            finally:
+                stack.remove(target)
+            return inner if inner.endswith("\n") or not inner else inner + "\n"
+
+        expanded = _ARXIV_INPUT_RE.sub(_repl, code)
+        out_parts.append(expanded + comment + ending)
+    return "".join(out_parts)
+
+
+def _iter_active_tex_lines(text: str) -> list[str]:
+    lines: list[str] = []
+    in_verbatim: str | None = None
+    for line in text.splitlines():
+        if in_verbatim is not None:
+            m_end = _ARXIV_VERBATIM_END_RE.search(line)
+            if m_end and m_end.group(1) == in_verbatim:
+                in_verbatim = None
+            continue
+        pct = _first_unescaped_percent(line)
+        code = line[:pct] if pct >= 0 else line
+        m_begin = _ARXIV_VERBATIM_BEGIN_RE.search(code)
+        if m_begin:
+            end_check = _ARXIV_VERBATIM_END_RE.search(code[m_begin.end() :])
+            if not (end_check and end_check.group(1) == m_begin.group(1)):
+                in_verbatim = m_begin.group(1)
+            continue
+        if code.strip():
+            lines.append(code)
+    return lines
+
+
+def _collect_arxiv_references(
+    tex_text: str,
+    tex_dir: Path,
+    proj_root: Path,
+    *,
+    follow_inputs: bool = False,
+    visited_tex: set[Path] | None = None,
+) -> set[Path]:
+    refs: set[Path] = set()
+    visited = visited_tex if visited_tex is not None else set()
+    active_code = "\n".join(_iter_active_tex_lines(tex_text))
+
+    search_dirs: list[Path] = [tex_dir]
+    if proj_root != tex_dir:
+        search_dirs.append(proj_root)
+    for m_gp in _ARXIV_GRAPHICSPATH_RE.finditer(active_code):
+        for g_entry in re.findall(r"\{([^}]+)\}", m_gp.group(1)):
+            g_dir = _resolve_under_root(proj_root, g_entry.strip(), tex_dir)
+            if g_dir.is_dir() and g_dir not in search_dirs:
+                search_dirs.append(g_dir)
+
+    for m_img in _ARXIV_INCLUDEGRAPHICS_RE.finditer(active_code):
+        img_ref = m_img.group(1).strip()
+        if not img_ref:
+            continue
+        found: Path | None = None
+        for base in search_dirs:
+            for ext in _ARXIV_IMAGE_EXTS:
+                cand = _resolve_under_root(proj_root, f"{img_ref}{ext}", base)
+                if cand.is_file():
+                    found = cand
+                    break
+            if found is not None:
+                break
+        if found is not None:
+            refs.add(found)
+
+    for m_bib in _ARXIV_BIB_RE.finditer(active_code):
+        for item in m_bib.group(1).split(","):
+            name = item.strip()
+            if not name:
+                continue
+            stem = name[:-4] if name.lower().endswith(".bib") else name
+            for ext in (".bib", ".bbl"):
+                for base in (tex_dir, proj_root):
+                    cand = _resolve_under_root(proj_root, f"{stem}{ext}", base)
+                    if cand.is_file():
+                        refs.add(cand)
+                        break
+
+    for m_ab in _ARXIV_ADDBIB_RE.finditer(active_code):
+        name = m_ab.group(1).strip()
+        if not name:
+            continue
+        for base in (tex_dir, proj_root):
+            cand = _resolve_under_root(proj_root, name, base)
+            if cand.is_file():
+                refs.add(cand)
+                break
+
+    for m_pkg in _ARXIV_USEPKG_RE.finditer(active_code):
+        for item in m_pkg.group(1).split(","):
+            name = item.strip()
+            if not name:
+                continue
+            cand_name = name if name.endswith(".sty") else f"{name}.sty"
+            for base in (tex_dir, proj_root):
+                cand = _resolve_under_root(proj_root, cand_name, base)
+                if cand.is_file():
+                    refs.add(cand)
+                    break
+
+    for m_cls in _ARXIV_DOCCLASS_RE.finditer(active_code):
+        name = m_cls.group(1).strip()
+        if not name:
+            continue
+        cand_name = name if name.endswith(".cls") else f"{name}.cls"
+        for base in (tex_dir, proj_root):
+            cand = _resolve_under_root(proj_root, cand_name, base)
+            if cand.is_file():
+                refs.add(cand)
+                break
+
+    if follow_inputs:
+        for m_in in _ARXIV_INPUT_RE.finditer(active_code):
+            target = _resolve_tex_include(proj_root, tex_dir, m_in.group(1).strip())
+            if target.is_file() and target not in visited:
+                visited.add(target)
+                refs.add(target)
+                sub_text = target.read_text(encoding="utf-8", errors="replace")
+                refs.update(
+                    _collect_arxiv_references(
+                        sub_text,
+                        target.parent,
+                        proj_root,
+                        follow_inputs=True,
+                        visited_tex=visited,
+                    )
+                )
+    return refs
+
+
+def build_arxiv_package(
+    project_dir: str | Path,
+    out_dir: str | Path,
+    *,
+    main_tex: str = "main.tex",
+    strip_comments: bool = True,
+    flatten_inputs: bool = True,
+    prune_unused: bool = True,
+    create_targz: bool = True,
+    max_size_mb: float = 50.0,
+) -> dict[str, Any]:
+    """打包洁净 arXiv 提交源码：防御路径穿越、展平 \\input/\\include、剥离注释、裁剪冗余并生成 .tar.gz 与清单 JSON。"""
+    proj_root = Path(project_dir).resolve()
+    out_root = Path(out_dir).resolve()
+    if not proj_root.is_dir():
+        raise FileNotFoundError(f"project_dir not found: {proj_root}")
+
+    main_path = _resolve_under_root(proj_root, main_tex, proj_root)
+    if not main_path.is_file():
+        raise FileNotFoundError(f"main_tex not found: {main_path}")
+    main_rel = main_path.relative_to(proj_root)
+
+    flattened_files: list[str] = []
+    if flatten_inputs:
+        processed_tex = _flatten_tex_text(main_path, proj_root, stack={main_path}, flattened=flattened_files)
+    else:
+        processed_tex = main_path.read_text(encoding="utf-8", errors="replace")
+
+    if strip_comments:
+        processed_tex = _strip_tex_comments(processed_tex)
+
+    all_project_files: list[Path] = []
+    for p in sorted(proj_root.rglob("*")):
+        if not p.is_file():
+            continue
+        if out_root in p.parents:
+            continue
+        all_project_files.append(p)
+
+    if prune_unused:
+        referenced = _collect_arxiv_references(
+            processed_tex,
+            main_path.parent,
+            proj_root,
+            follow_inputs=not flatten_inputs,
+            visited_tex={main_path},
+        )
+        matching_bbl = main_path.with_suffix(".bbl")
+        if matching_bbl.is_file():
+            referenced.add(matching_bbl.resolve())
+        selected_files = [
+            p
+            for p in referenced
+            if p != main_path and not _is_arxiv_excluded_path(p.relative_to(proj_root))
+        ]
+    else:
+        selected_files = [
+            p
+            for p in all_project_files
+            if p != main_path and not _is_arxiv_excluded_path(p.relative_to(proj_root))
+        ]
+
+    source_dir = out_root / "source"
+    if source_dir.exists():
+        shutil.rmtree(source_dir)
+    source_dir.mkdir(parents=True, exist_ok=True)
+
+    main_out = source_dir / main_rel
+    main_out.parent.mkdir(parents=True, exist_ok=True)
+    main_out.write_text(processed_tex, encoding="utf-8")
+
+    selected_set = set(selected_files)
+    included_files: list[str] = [main_rel.as_posix()]
+    for src_file in sorted(selected_set):
+        rel = src_file.relative_to(proj_root)
+        dst = source_dir / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src_file, dst)
+        included_files.append(rel.as_posix())
+
+    included_set = set(included_files)
+    pruned_files = sorted(
+        p.relative_to(proj_root).as_posix()
+        for p in all_project_files
+        if p.relative_to(proj_root).as_posix() not in included_set
+    )
+
+    total_bytes = sum(p.stat().st_size for p in source_dir.rglob("*") if p.is_file())
+    total_mb = round(total_bytes / (1024 * 1024), 4)
+
+    warnings: list[str] = []
+    errors: list[str] = []
+    has_bib = any(name.lower().endswith(".bib") for name in included_files)
+    has_bbl = any(name.lower().endswith(".bbl") for name in included_files)
+    if has_bib and not has_bbl:
+        warnings.append("Detected .bib reference file(s) without a matching .bbl file; arXiv requires precompiled .bbl.")
+
+    if total_mb > max_size_mb:
+        errors.append(f"Source package size {total_mb:.2f} MB exceeds max_size_mb limit ({max_size_mb:.2f} MB).")
+
+    targz_path: Path | None = None
+    targz_bytes = 0
+    if create_targz:
+        targz_path = out_root / "arxiv_submission.tar.gz"
+        with tarfile.open(targz_path, "w:gz") as tf:
+            for rel_posix in sorted(included_files):
+                tf.add(source_dir / rel_posix, arcname=rel_posix)
+        targz_bytes = targz_path.stat().st_size
+
+    ok = len(errors) == 0
+    manifest: dict[str, Any] = {
+        "ok": ok,
+        "main_tex": main_rel.as_posix(),
+        "source_dir": str(source_dir),
+        "targz_path": str(targz_path) if targz_path is not None else None,
+        "targz_bytes": targz_bytes,
+        "total_bytes": total_bytes,
+        "total_mb": total_mb,
+        "max_size_mb": max_size_mb,
+        "options": {
+            "strip_comments": strip_comments,
+            "flatten_inputs": flatten_inputs,
+            "prune_unused": prune_unused,
+            "create_targz": create_targz,
+        },
+        "flattened_files": flattened_files,
+        "included_files": sorted(included_files),
+        "pruned_files": pruned_files,
+        "has_bbl": has_bbl,
+        "warnings": warnings,
+        "errors": errors,
+    }
+    manifest_path = out_root / "arxiv_manifest.json"
+    manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+    manifest["manifest_path"] = str(manifest_path)
+    return manifest
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="yf-design LaTeX 论文生成、静态校验、日志诊断与双引擎编译工具")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -3687,6 +4125,16 @@ def main(argv: list[str] | None = None) -> int:
     p_diff.add_argument("--report-json", type=Path, default=None, help="可选：输出按章节统计的变更摘要 JSON")
     p_diff.add_argument("--report-md", type=Path, default=None, help="可选：输出按章节统计的 Markdown 变更清单")
 
+    p_arxiv = sub.add_parser("arxiv-pack", help="打包洁净 arXiv 源码归档（展平 \\input、剥离注释、裁剪冗余并输出 .tar.gz）")
+    p_arxiv.add_argument("project_dir", type=Path, help="LaTeX 工程根目录")
+    p_arxiv.add_argument("--out-dir", "--out", dest="out_dir", type=Path, required=True, help="归档输出目录")
+    p_arxiv.add_argument("--main-tex", default="main.tex", help="主入口 .tex 文件（默认 main.tex）")
+    p_arxiv.add_argument("--no-strip-comments", action="store_true", help="保留普通 %% 注释")
+    p_arxiv.add_argument("--no-flatten", action="store_true", help="不展平 \\input/\\include")
+    p_arxiv.add_argument("--no-prune", action="store_true", help="不裁剪未引用资源（仍过滤 .git 与构建缓存）")
+    p_arxiv.add_argument("--no-targz", action="store_true", help="仅输出洁净 source/ 目录，不生成 .tar.gz")
+    p_arxiv.add_argument("--max-size-mb", type=float, default=50.0, help="源码体积上限 MB（默认 50.0）")
+
     args = parser.parse_args(argv)
     if args.cmd == "generate":
         spec = json.loads(args.spec.read_text(encoding="utf-8-sig"))
@@ -3706,6 +4154,19 @@ def main(argv: list[str] | None = None) -> int:
             visual_audit=args.visual_audit,
             max_pages=args.max_pages,
             sarif_out=args.sarif,
+        )
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0 if res["ok"] else 1
+    if args.cmd == "arxiv-pack":
+        res = build_arxiv_package(
+            args.project_dir,
+            args.out_dir,
+            main_tex=args.main_tex,
+            strip_comments=not args.no_strip_comments,
+            flatten_inputs=not args.no_flatten,
+            prune_unused=not args.no_prune,
+            create_targz=not args.no_targz,
+            max_size_mb=args.max_size_mb,
         )
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return 0 if res["ok"] else 1

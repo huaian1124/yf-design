@@ -1,8 +1,8 @@
-# yf-design v5.44.0
+# yf-design v5.45.0
 
-统一视觉设计与学术文档出版旗舰 Agent Skill —— 通过零重依赖公共底座 **`scripts/_common.py`**、**10 端零猜错运行时契约层 `scripts/_spec_schema.py`**、**全仓 OASIS SARIF 2.1.0 统一诊断契约 `scripts/_diagnostics.py`**、共享 OKLCH / **单种子动态主题（`--seed`）** / **Radix 12 阶语义色阶（`--radix12`）** / **Leonardo 对比度反解（`solve_oklch_contrast`）** / WCAG 2.1 / **APCA-W3 (`Lc`)** / **Brettel-Viénot 色觉缺陷（CVD）仿真** 内核 **`scripts/palette.py`** 与统一薄总入口 **`scripts/yf_design.py <子命令>`**（39 项子命令 + `--schema`/`--example`/`--validate` + 10 套高内聚模块化子包 + 11 大核心底座），将 UI 设计系统、商业海报/印前/样机/ONNX 抠图、品牌视觉与治理、学术出版（DOCX/PDF/LaTeX/Distill Web 全向互通、零 Perl 大修修订与 9 大顶刊投稿打包）及 40 类顶刊科研/18 类商业可视化全面整合于同一套零 Tailwind OKLCH 审美内核之下。
+统一视觉设计与学术文档出版旗舰 Agent Skill —— 通过零重依赖公共底座 **`scripts/_common.py`**、**10 端零猜错运行时契约层 `scripts/_spec_schema.py`**、**全仓 OASIS SARIF 2.1.0 统一诊断契约 `scripts/_diagnostics.py`**、共享 OKLCH / **单种子动态主题（`--seed`）** / **Radix 12 阶语义色阶（`--radix12`）** / **Leonardo 对比度反解（`solve_oklch_contrast`）** / WCAG 2.1 / **APCA-W3 (`Lc`)** / **Brettel-Viénot 色觉缺陷（CVD）仿真** 内核 **`scripts/palette.py`** 与统一薄总入口 **`scripts/yf_design.py <子命令>`**（39 项子命令 + `--schema`/`--example`/`--validate` + 10 套高内聚模块化子包 + 14 大核心底座），将 UI 设计系统、商业海报/印前/样机/ONNX 抠图、品牌视觉与治理、学术出版（DOCX/PDF/LaTeX/Distill Web 全向互通、零 Perl 大修修订、科研统计诚信 `statcheck`/4 大报告清单/CRediT 14 角色与 9 大顶刊/arXiv 打包）及 40 类顶刊科研/18 类商业可视化全面整合于同一套零 Tailwind OKLCH 审美内核之下。
 
-## v5.44.0 统一总入口 `yf_design.py`（39 项子命令）
+## v5.45.0 统一总入口 `yf_design.py`（39 项子命令）
 
 ```powershell
 # 查看分组子命令目录（毫秒级启动，透明透传各脚本 -h/--help 与参数）
@@ -38,11 +38,11 @@
 | **品牌治理 / 合规巡检 / 6 维压测 / 视觉回归 / 交付签发证明** | `scripts/brand_kit.py`、`brand_guide.py`、`visual_diff.py`、`project_bundle.py`、`review_board.py`、`qr_svg.py` + `_brand_guide/*`、`_visual_diff/*`、`_project_bundle/*` | 多媒介品牌合规巡检 `compliance`；徽标 6 维极限可读性压测 `stress-test`（`2400×1350` 展板 + Figma/Penpot Tokens Studio 包）；**智能视觉回归 `visual-diff`**（ΔE + SSIM + 动态遮罩 `--ignore-regions` + **`v2:` 颜色/形状/基准指纹** + 多页 `pdf-diff` + `history`/`approve` + `--sarif`）；12 套结构化徽标 + 24 枚 SVG 图标工程 `icon-pipeline` + EC-Q/H 嵌标 QR + VI 规范书/物料/8 页 `.pptx`/触点墙/门户站/发行打包；图钉批注审阅看板 v4 + 11 阶段 `project_bundle` 与带全产物 SHA-256 存证的 `delivery_signoff` 签发证明 |
 | **商业 18 类 SVG 商图 / `.drawio`&2.5D 架构图 / 简报 / PGFPlots / 换图** | `scripts/viz_editorial.py`、`arch_diagram.py`、`viz_storyboard.py`、`figure_pgfplots.py`、`data_to_chart.py` + `_viz_editorial/*` | FT / The Economist / McKinsey / Editorial 4 风格 × 18 类零 CDN 商业 SVG 图谱（含全多系列 `data-series` 交互聚焦、点击无黑框、`prefers-reduced-motion` 护栏）；可拖拽 `.drawio` 系统图 + `PlotNeuralNet` 2.5D 神经网络张量图；A4 / 16:9 一页纸简报；纯矢量 LaTeX `PGFPlots`；原始 `.csv`/`.xlsx` 一键成图 & Word/Excel 丑图无损替换 |
 | **顶刊 40 类科研与临床组学配图 / 多轨分块热图 / Pareto & Scaling Law / SuperPlots / CONSORT 2025 / 7 大顶刊预检** | `scripts/_figure_audit.py`、`_zoom_inset.py`、`stats_engine.py`、`figure_chart.py`、`figure_advanced.py`、`figure_clinical_omics.py`、`figure_composer.py` + `_clinical_omics/*` | **40 类顶刊全科与临床组学配图**（新增 **ComplexHeatmap 级多轨注解分块 `clustermap`、AI/ML 帕累托前沿 `pareto_frontier`、双对数幂律缩放 `scaling_law`、Nature/Science/Cell `superplot`、DABEST `estimation_plot`、NEJM/JAMA `consort_flow` CONSORT 2025 流程图**及 `--source-data` Nature Portfolio 多 Sheet 原始数据工作簿直出）；**`stats_engine.py table1 --rct-mode/--smd`**；**CVPR 局部放大框定性对比网格 `--zoom-grid`**；**7 大顶刊投稿物理规范全自动体检 `--journal-preflight`**、物理斥力避让与 `heal_cvd_palette` 色盲自愈 + `--sarif` |
-| **学术三端全向互通 + 大修修订比对 + 9 大顶刊投稿准备度打包 + 10 校学位论文** | `scripts/paper_ingest.py`、`_submission_pack.py`、`_revision_diff.py`、`_latex_ingest.py`、`_omml_to_latex.py`、`_cjk_typography.py`、`docx_builder.py`、`gbt7714.py`、`thesis_presets.py`、`thesis_audit.py`、`thesis_fixer.py` | **双向无损反向导入全闭环**（`import-docx`/`import-pdf`/`import-latex`）；**纯 Python 零 Perl 修订比对 `docx_builder.py diff`（原生 OOXML `<w:ins>`/`<w:del>` 保护 OMML）与 `latex_builder.py diff`（蓝增红删保护数学公式并支持 Tectonic 真编译）**；**一站式 9 大顶刊投稿门禁与打包器 `paper_ingest.py submit-pack`（六维实机核查 + 离线双模式 HTML 证书 + SARIF 2.1.0 + SHA-256 ZIP）**；对称三列真居中 OMML/MathType 双轨公式；国内 10 校学位论文预设、`heti/pangu` 中文微排版、形式审查、双盲脱敏与裸 LaTeX→OMML 原位自愈 |
+| **学术三端互通 + 大修修订 + 科研诚信（`statcheck`/清单/CRediT）+ 9 大顶刊投稿打包** | `scripts/paper_ingest.py`、`_statcheck.py`、`_reporting_checklists.py`、`_credit_roles.py`、`_submission_pack.py`、`_revision_diff.py`、`docx_builder.py`、`thesis_audit.py`、`thesis_fixer.py` | **双向无损反向导入全闭环**（`import-docx`/`import-pdf`/`import-latex`）；**纯 Python 零 Perl 修订比对 `docx_builder.py diff` 与 `latex_builder.py diff`**；**科研统计完整性 `thesis_audit.py statcheck`（`t/F/χ²/r/z` 精确重算 $p$ 值 + 双模式 HTML + SARIF）、4 大报告清单 `checklist`（TRIPOD+AI/STROBE/ARRIVE 2.0/CONSORT 2025）与 CRediT 14 角色贡献矩阵 `paper_ingest.py credit`**；**9 大顶刊投稿打包 `submit-pack`**；10 校学位论文预设、`heti/pangu` 中文微排版、双盲脱敏与裸 LaTeX→OMML 原位自愈 |
 | **XLSX 动态表格、三线表与顶会 Best Paper 实验主表** | `scripts/table_builder.py` | 原生/跨 Sheet 公式、两级分组表头 `header_groups`、OKLCH 条件格式、数据验证、原生图表、LibreOffice 渲染核查 + `.xlsx` 反向抽取导出 LaTeX `booktabs`/MD/HTML；**NeurIPS/CVPR/ICLR/ACL Best Paper 实验主表引擎 `table_builder.py benchmark`（自动最优粗体、次优下划线、`Ours` 浅底高亮、`Δ` 相对基线增益与 `↑/↓` 五端同源直出）** |
 | **出版级 PDF 7 维预检自愈与 Distill 网页论文** | `scripts/pdf_builder.py` + `_pdf_builder/*` | 单/双栏与学位论文 HTML/CSS Paged Media PDF（内置 MathML Core 矢量公式、自动写入出版元数据与 `heti` 中文避头尾 CSS）；**7 维出版质量预检与无损自愈（`audit-pub`/`fix-pub`：去空白页/元数据补全/异形页等比归一化/低 DPI 高清原位替换 + `--sarif`）**；Distill.pub 离线交互式网页论文 `web-paper`；PyMuPDF 合并/拆分/转图/中文水印与灰度审计 |
-| **LaTeX 25 模板、Rebuttal 2.0 与 4 套原生英文文献引擎** | `scripts/latex_builder.py`、`_revision_diff.py`、`_intl_bib.py`、`gbt7714.py`、`thesis_presets.py` | **25 套离线真编译 LaTeX 模板**（含 10 校预设、**ACL/CVPR/ICLR**/IEEE/ACM/arXiv/Springer Nature/Elsevier/NeurIPS、`nsfc-proposal`/`academic-cv`/`academic-beamer` 与 **Rebuttal 2.0：跨审稿人共性回复 + 独立编号 `Table R1`/`Figure R1` + `compact-1page` 单页双栏与超页守卫**）；**零 Perl `latex_builder.py diff`**；4 套原生英文文献引擎 `_intl_bib.py` + GB/T 7714 双向核对与多格式互转去重；`lint/build --sarif` 与 Tectonic 真编译 |
-| **环境自检与技能卫生门禁** | `scripts/setup_runtime.py`、`tools/release.py` | `--doctor --json` 零副作用环境自检；`release.py --hygiene-only` 技能卫生硬门禁（`SKILL.md <= 50` 行、`description <= 1024` 字符、全部手册 `<= 90` 行、`SKILL.md`/`_common.py`/`README.md` 三处版本一致、0 断链、0 缺失脚本）→ 全量回归（**`834 / 834 PASS`，0 skipped**）→ 打包同步发布 |
+| **LaTeX 25 模板、Rebuttal 2.0、arXiv 洁净打包与 4 套原生英文文献引擎** | `scripts/latex_builder.py`、`_revision_diff.py`、`_intl_bib.py`、`gbt7714.py`、`thesis_presets.py` | **25 套离线真编译 LaTeX 模板**（含 10 校预设、ACL/CVPR/ICLR/IEEE/ACM/arXiv/Springer/Elsevier/NeurIPS、`nsfc-proposal`/`academic-cv`/`academic-beamer` 与 **Rebuttal 2.0**）；**零 Perl `latex_builder.py diff` 与 `arxiv-pack` 洁净打包（展平 `\input`、剥离隐私注释、裁剪冗余与 50 MB / `.bbl` 门禁直出 `.tar.gz`）**；4 套原生英文文献引擎 `_intl_bib.py` + GB/T 7714 核对去重；`lint/build --sarif` 与 Tectonic 真编译 |
+| **环境自检与技能卫生门禁** | `scripts/setup_runtime.py`、`tools/release.py` | `--doctor --json` 零副作用环境自检；`release.py --hygiene-only` 技能卫生硬门禁（`SKILL.md <= 50` 行、`description <= 1024` 字符、全部手册 `<= 90` 行、`SKILL.md`/`_common.py`/`README.md` 三处版本一致、0 断链、0 缺失脚本）→ 全量回归（**`858 / 858 PASS`，0 skipped**）→ 打包同步发布 |
 
 ## 测试与一键发布
 
@@ -50,14 +50,14 @@
 # 只读核查运行环境与能力就绪度
 .yf-design-runtime\Scripts\python.exe -X utf8 yf-design\scripts\setup_runtime.py . --doctor --json
 
-# 运行全量自动化与真编译/渲染验收套件（当前 834 / 834 PASS，0 skipped）
+# 运行全量自动化与真编译/渲染验收套件（当前 858 / 858 PASS，0 skipped）
 .yf-design-runtime\Scripts\python.exe -X utf8 tests\run_all.py
 
 # 执行技能卫生与上下文预算硬门禁（SKILL.md <= 50 行、版本一致性、断链与缺失脚本检测）
 .yf-design-runtime\Scripts\python.exe -X utf8 tools\release.py --hygiene-only
 
 # 一键验收、打包、同步本机多端并发布 GitHub Release（默认自动清理旧验证目录与旧 GitHub Releases，仅留最近 2 版，始终保留全部 Git Tags）
-.yf-design-runtime\Scripts\python.exe -X utf8 tools\release.py --version 5.44.0 --sync --publish
+.yf-design-runtime\Scripts\python.exe -X utf8 tools\release.py --version 5.45.0 --sync --publish
 
 # 单独执行旧版清理（加 --dry-run 可先预览，--keep-releases N 自定义保留版数）
 .yf-design-runtime\Scripts\python.exe -X utf8 tools\release.py --prune-only --prune-remote --keep-releases 2

@@ -57,6 +57,7 @@ python -X utf8 "<技能目录>/scripts/latex_builder.py" lint dist/tex/main.tex 
 python -X utf8 "<技能目录>/scripts/latex_builder.py" build dist/tex/main.tex --spec paper.json --fallback-pdf --visual-audit --sarif dist/tex/build.sarif.json --out dist/tex/main.pdf
 python -X utf8 "<技能目录>/scripts/latex_builder.py" diff old.tex new.tex --out dist/diff/marked.tex --compile-pdf --report-json dist/diff/summary.json --report-md dist/diff/summary.md
 python -X utf8 "<技能目录>/scripts/paper_ingest.py" submit-pack dist/tex/main.pdf --venue neurips --tex dist/tex/main.tex --bib refs.bib --out-dir dist/submit --sarif dist/submit/readiness.sarif.json --strict
+python -X utf8 "<技能目录>/scripts/latex_builder.py" arxiv-pack dist/tex --out-dir dist/arxiv --main-tex main.tex --max-size-mb 50
 ```
 
-> 修订比对与投稿就绪度门禁（v5.44.0）：`latex_builder.py diff` 零 Perl 纯 Python 生成蓝增红删修订稿（保护数学公式与结构命令，支持 Tectonic 直出 PDF）；`submit-pack` 覆盖 9 大顶刊/顶会实测 PDF/DOCX 质量、页数/字数上限（`SUB001`）、双盲脱敏（`SUB002`）、配图规范（`SUB003`）、Source Data/图形摘要（`SUB004`）与引文核对（`SUB005`），输出洁净 `package/` + SHA-256 清单 + ZIP、离线双模式 HTML 证书与 SARIF 2.1.0。
+> 修订比对、投稿就绪度门禁与 arXiv 洁净打包（v5.44.0–v5.45.0）：`latex_builder.py diff` 零 Perl 纯 Python 生成蓝增红删修订稿（保护数学公式与结构命令，支持 Tectonic 直出 PDF）；`submit-pack` 覆盖 9 大顶刊/顶会实测 PDF/DOCX 质量、页数/字数上限（`SUB001`）、双盲脱敏（`SUB002`）、配图规范（`SUB003`）、Source Data/图形摘要（`SUB004`）与引文核对（`SUB005`），输出洁净 `package/` + SHA-256 清单 + ZIP、离线双模式 HTML 证书与 SARIF 2.1.0；`arxiv-pack` 递归展平 `\input`/`\include`（拦截路径穿越与循环依赖）、保留 `%!TEX` 指令与 `\%` 转义并剥离私有注释、裁剪 `.git`/`__pycache__`/`.aux`/`.log`/未引用配图、校验 50MB 上限与 `.bbl` 就绪度，输出 `source/`、`arxiv_submission.tar.gz`（POSIX 路径）与 `arxiv_manifest.json`。
