@@ -1507,6 +1507,171 @@ def _extract_panel_source_rows(panel: dict[str, Any]) -> tuple[list[str], list[l
             for xv, yv in zip(panel["x"], panel["y"]):
                 rows.append([s_name, xv, yv])
         return headers, rows, f"Scaling law observations ({x_lbl}, {y_lbl})"
+
+    if kind == "shap_beeswarm" and panel.get("shap_values") is not None:
+        shap_raw = panel["shap_values"]
+        n_samples = len(shap_raw)
+        n_feats = len(shap_raw[0]) if n_samples > 0 else 0
+        feat_raw = panel.get("feature_values")
+        if feat_raw is None:
+            feat_raw = panel.get("features")
+        f_names = (
+            [str(x) for x in panel["feature_names"]]
+            if panel.get("feature_names") is not None
+            else [f"F{j + 1}" for j in range(n_feats)]
+        )
+        s_ids = (
+            [str(x) for x in panel["sample_ids"]]
+            if panel.get("sample_ids") is not None
+            else [f"S{i + 1}" for i in range(n_samples)]
+        )
+        headers = ["Sample", "Feature", "SHAP_Value", "Feature_Value"]
+        rows = []
+        for i in range(n_samples):
+            sid = s_ids[i] if i < len(s_ids) else f"S{i + 1}"
+            for j in range(n_feats):
+                fn = f_names[j] if j < len(f_names) else f"F{j + 1}"
+                sv = shap_raw[i][j]
+                sv = sv.item() if hasattr(sv, "item") else sv
+                fv: Any = ""
+                if feat_raw is not None and i < len(feat_raw) and j < len(feat_raw[i]):
+                    fv_i = feat_raw[i][j]
+                    fv = fv_i.item() if hasattr(fv_i, "item") else fv_i
+                rows.append([sid, fn, sv, fv])
+        return headers, rows, f"SHAP beeswarm values ({n_samples} samples x {n_feats} features)"
+
+    if kind == "shap_waterfall":
+        headers = ["Feature", "SHAP_Value", "Feature_Value", "Base_Value"]
+        base_raw = panel.get("base_value")
+        base_val = (
+            base_raw.item()
+            if base_raw is not None and hasattr(base_raw, "item")
+            else (base_raw if base_raw is not None else "")
+        )
+        rows = []
+        raw_items = panel.get("items")
+        if isinstance(raw_items, list) and raw_items and isinstance(raw_items[0], dict):
+            for idx, it in enumerate(raw_items):
+                fn = str(it.get("feature") or it.get("name") or f"F{idx + 1}")
+                sv = it.get("shap_value") if it.get("shap_value") is not None else it.get("value")
+                sv = sv.item() if sv is not None and hasattr(sv, "item") else sv
+                fv = it.get("feature_value", "")
+                fv = fv.item() if fv != "" and fv is not None and hasattr(fv, "item") else fv
+                rows.append([fn, sv, fv, base_val])
+            return headers, rows, f"SHAP waterfall contributions (base_value={base_val})"
+        sv_raw = panel.get("shap_values")
+        if sv_raw is None:
+            sv_raw = panel.get("contributions")
+        if sv_raw is not None:
+            n_f = len(sv_raw)
+            f_names = (
+                [str(x) for x in panel["feature_names"]]
+                if panel.get("feature_names") is not None
+                else [f"F{j + 1}" for j in range(n_f)]
+            )
+            fv_raw = panel.get("feature_values")
+            for j in range(n_f):
+                fn = f_names[j] if j < len(f_names) else f"F{j + 1}"
+                sv = sv_raw[j]
+                sv = sv.item() if hasattr(sv, "item") else sv
+                fv = ""
+                if fv_raw is not None and j < len(fv_raw):
+                    fv_j = fv_raw[j]
+                    fv = fv_j.item() if hasattr(fv_j, "item") else fv_j
+                rows.append([fn, sv, fv, base_val])
+            return headers, rows, f"SHAP waterfall contributions ({n_f} features, base_value={base_val})"
+
+    if kind == "spatial_tissue":
+        coords = panel.get("coords")
+        xs_raw = panel.get("x")
+        ys_raw = panel.get("y")
+        if coords is not None:
+            n_pts = len(coords)
+            xs = [c[0] for c in coords]
+            ys = [c[1] for c in coords]
+        elif xs_raw is not None and ys_raw is not None:
+            n_pts = min(len(xs_raw), len(ys_raw))
+            xs = xs_raw[:n_pts]
+            ys = ys_raw[:n_pts]
+        else:
+            n_pts = 0
+            xs, ys = [], []
+        if n_pts > 0:
+            vals = panel.get("values")
+            if vals is None:
+                vals = panel.get("expression")
+            lbls = panel.get("labels")
+            if lbls is None:
+                lbls = panel.get("clusters")
+            if lbls is None:
+                lbls = panel.get("cell_types")
+            sids = panel.get("spot_ids")
+            if sids is None:
+                sids = panel.get("barcodes")
+            headers = ["Spot_ID", "X", "Y", "Value", "Label"]
+            rows = []
+            for i in range(n_pts):
+                sid = str(sids[i]) if sids is not None and i < len(sids) else f"Spot_{i + 1}"
+                xv = xs[i].item() if hasattr(xs[i], "item") else xs[i]
+                yv = ys[i].item() if hasattr(ys[i], "item") else ys[i]
+                vv: Any = ""
+                if vals is not None and i < len(vals):
+                    vv_i = vals[i]
+                    vv = vv_i.item() if hasattr(vv_i, "item") else vv_i
+                lv = str(lbls[i]) if lbls is not None and i < len(lbls) else ""
+                rows.append([sid, xv, yv, vv, lv])
+            return headers, rows, f"Spatial tissue coordinates ({n_pts} spots)"
+
+    if kind == "cross_layout":
+        cells = panel.get("cells")
+        if isinstance(cells, list) and cells and isinstance(cells[0], dict):
+            headers = ["Row", "Col", "Label", "Value"]
+            rows = []
+            for idx, c in enumerate(cells):
+                if not isinstance(c, dict):
+                    continue
+                v = c.get("value", "")
+                v = v.item() if v != "" and v is not None and hasattr(v, "item") else v
+                rows.append([
+                    c.get("row", idx // 2),
+                    c.get("col", idx % 2),
+                    str(c.get("label") or c.get("title") or c.get("name") or f"Cell_{idx + 1}"),
+                    v,
+                ])
+            return headers, rows, f"Cross-layout cell entries ({len(rows)} cells)"
+        raw_mat = panel.get("matrix")
+        if raw_mat is not None:
+            n_r = len(raw_mat)
+            n_c = len(raw_mat[0]) if n_r > 0 else 0
+            r_lbls = (
+                [str(x) for x in panel["row_labels"]]
+                if panel.get("row_labels") is not None
+                else [f"R{i + 1}" for i in range(n_r)]
+            )
+            c_lbls = (
+                [str(x) for x in panel["col_labels"]]
+                if panel.get("col_labels") is not None
+                else [f"C{j + 1}" for j in range(n_c)]
+            )
+            headers = ["Row"] + c_lbls
+            rows = [
+                [r_lbls[i] if i < len(r_lbls) else f"R{i + 1}"]
+                + [v.item() if hasattr(v, "item") else v for v in raw_mat[i]]
+                for i in range(n_r)
+            ]
+            return headers, rows, f"Cross-layout matrix ({n_r} rows x {n_c} cols)"
+        cats = panel.get("categories")
+        if cats is None:
+            cats = panel.get("labels")
+        vals = panel.get("values")
+        if cats is not None and vals is not None:
+            n_i = min(len(cats), len(vals))
+            headers = ["Label", "Value"]
+            rows = [
+                [str(cats[i]), vals[i].item() if hasattr(vals[i], "item") else vals[i]]
+                for i in range(n_i)
+            ]
+            return headers, rows, f"Cross-layout summary values ({n_i} entries)"
     groups = panel.get("groups") or panel.get("raw_groups")
 
     if isinstance(groups, list) and groups and isinstance(groups[0], dict):

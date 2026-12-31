@@ -1,4 +1,4 @@
-# AI 生图、商业 18 类商图、`.drawio`/2.5D 架构图、原生 PGFPlots、临床 Table 1 与科研 40 类配图规范（v5.44.0）
+# AI 生图、商业 18 类商图、`.drawio`/2.5D 架构图、原生 PGFPlots、临床 Table 1 与科研 44 类配图规范（v5.46.0）
 
 ## 一、AI 概念图、海报主视觉、Logo、CIP 与 SVG 图标
 
@@ -19,10 +19,10 @@
 严禁用 AI 生图模型画含真实数据的统计图，统一用 `figure_chart.py` 精确绘制并同步输出 **300/600 DPI PNG + 矢量 SVG/PDF**（可编辑 `fonttype=42`）：
 - **常规统计图（Nature / SciencePlots / Economist 基线）**：`line`（双层白边光晕、`smooth: true` PCHIP、`ci_low`/`ci_high` 置信带、`direct_labels: true`、`hlines`、`y2_series`）、`bar`、`stacked_bar`、`box`、`violin`、**`raincloud`**、`scatter`（线性回归+$R^2$）、`radar`、`heatmap`。
 - **顶刊 6 类专业统计图（`scripts/figure_advanced.py`，零 `sklearn`/`adjustText` 依赖）**：`roc` / `pr`（分层 Bootstrap 95% 置信带 + AUC/AP±CI + 五角星最优点）、`confusion_matrix`（双行标注、WCAG 自动反色、边际汇总）、`forest`（OR/HR/SMD 三栏对齐森林图 + 亚组与合并菱形）、`volcano`（双阈值三色分区 + 全显著散点硬排斥防重叠标签）、`paired`（`slope` 斜率图 / `dumbbell` 哑铃图 + 自动配对检验）。
-- **临床、生信与循证综述 19 类高阶专业图（`scripts/figure_clinical_omics.py`，零 `lifelines`/`pandas`/`metafor`/`pyCirclize` 依赖，全部单 `ax` 内嵌兼容复合图）**：`kaplan_meier`、`clustermap`、`pca_ellipse`、`bland_altman`、`sankey`、`upset`、`prisma_flow`、`forest_meta`、`chord_circos`、`manhattan_qq`、`dca_calibration`、`dotplot_sc`、`rcs_spline`、`nomogram`、`oncoprint`、`gsea_enrichment`、`raincloud`，以及新增 **`waterfall`（RECIST 1.1 肿瘤体积变化瀑布图：降序排列、-30%/+20% 阈值线、自动核算 ORR/DCR、生物标志物分组着色）**与 **`swimmer`（临床治疗随访泳道图：时长排序、Ongoing 持续缓解箭头、CR/PR/PD/AE 事件标记与中位时长线）**。
+- **临床、生信与循证综述 28 类高阶专业图（`scripts/figure_clinical_omics.py`，零 `lifelines`/`pandas`/`metafor`/`pyCirclize` 依赖，全部单 `ax` 内嵌兼容复合图）**：`kaplan_meier`、`clustermap`、`pca_ellipse`、`bland_altman`、`sankey`、`upset`、`prisma_flow`、`forest_meta`、`chord_circos`、`manhattan_qq`、`dca_calibration`、`dotplot_sc`、`rcs_spline`、`nomogram`、`oncoprint`、`gsea_enrichment`、`raincloud`、`waterfall`、`swimmer`、`superplot`、`estimation_plot`、`consort_flow`、`pareto_frontier`、`scaling_law`，以及新增 **`shap_beeswarm`（SHAP 蜂群归因图）、`shap_waterfall`（SHAP 单样本瀑布解释图）、`spatial_tissue`（空间转录组/组织点云图）与 `cross_layout`（跨模态对照排版图）**。
 - **科研统计引擎与临床基线 Table 1（`scripts/stats_engine.py`）**：覆盖 Welch/Student/Paired t、Mann-Whitney/Wilcoxon、ANOVA/Kruskal + Holm/Bonferroni/FDR-BH + `auto` 诊断、ROC/PR Bootstrap、混淆矩阵、Kaplan-Meier/Log-Rank、Bland-Altman 与 PCA 置信椭圆；新增 **`table1`（`build_table1`，对标 `tableone`）**，自动分型连续/分类变量、Shapiro-Wilk 正态分流（Mean±SD vs Median[IQR]）、卡方/Fisher 精确检验与 SMD 标准化均数差，一步输出出版级三线表至 **Markdown / LaTeX `booktabs` / Word `.docx` / `.xlsx`**。
 - **矢量架构/流程图（`type: "diagram"` + `scripts/diagram_layout.py`）**：支持 `layout: "layered"`（`direction: "LR"|"TB"`）无坐标 Sugiyama 分层 DAG 自动布局、4 轮重心去交叉、`groups` 分组泳道容器、多端口分散附着、跨层/反馈回路圆角正交走廊（0 穿模校验）与防压线边标签。
-- **期刊复合图组图器与 Zoom-in 局部放大网格（`scripts/figure_composer.py` / `yf_design.py compose`）**：内置 11 套顶刊物理毫米栏宽预设（Nature/Science/Cell/IEEE/`cn-thesis`），支持光栅/PDF/SVG 与全部 **40 类内联 `chart_spec`**（含多轨注解分块 `clustermap`、**`pareto_frontier` 帕累托前沿**、**`scaling_law` 双对数幂律缩放**、**SuperPlots**、**DABEST 估计图**、**CONSORT 2025 流程图**、**Source Data 导出**与 **Zoom-in Inset**）跨行跨列拼图、外置防遮挡顶对齐角标、自动反色物理比例尺、有效印刷 DPI 预检、`--zoom-grid <spec.json>` 定性对比局部放大网格，以及 `--stats-table-md` / `--stats-table-tex` 一键导出统计三线表附表。
+- **期刊复合图组图器与 Zoom-in 局部放大网格（`scripts/figure_composer.py` / `yf_design.py compose`）**：内置 11 套顶刊物理毫米栏宽预设（Nature/Science/Cell/IEEE/`cn-thesis`），支持光栅/PDF/SVG 与全部 **44 类内联 `chart_spec`**（含多轨注解分块 `clustermap`、**`pareto_frontier` 帕累托前沿**、**`scaling_law` 双对数幂律缩放**、**SHAP 归因与空间组织图**、**SuperPlots**、**DABEST 估计图**、**CONSORT 2025 流程图**、**Source Data 导出**与 **Zoom-in Inset**）跨行跨列拼图、外置防遮挡顶对齐角标、自动反色物理比例尺、有效印刷 DPI 预检、`--zoom-grid <spec.json>` 定性对比局部放大网格，以及 `--stats-table-md` / `--stats-table-tex` 一键导出统计三线表附表。
 - **渲染后几何布局自检、7 大顶刊投稿体检与色盲自愈**：`figure` 与 `compose` 支持 `FIG001–FIG004` 几何布局自检、科研全谱系点标注物理斥力避让与自动细引线、色盲安全配色自愈（CVD ΔE 校正），以及 **7 大顶刊/顶会 `journal-preflight`**（Nature / Science / Cell / NEJM / Lancet / CVPR / NeurIPS 2024–2026 硬规范：`JRN001–JRN007`，校验栏宽高度、最小字号、最小线宽、面板角标大小写、PDF Type-3 禁字、DPI 与色盲安全）；CLI 提供 `--journal-preflight <journal>`、`--strict-layout` 与 `--sarif <path>`（OASIS SARIF 2.1.0）。
 
 ## 常用命令
@@ -43,4 +43,4 @@ python -X utf8 "<技能目录>/scripts/stats_engine.py" table1 cohort.csv --grou
 python -X utf8 "<技能目录>/scripts/paper_ingest.py" submit-pack dist/manuscript.pdf --venue nature --figure dist/fig_nature_panel.pdf --source-data dist/source_data.xlsx --out-dir dist/submit --sarif dist/submit/readiness.sarif.json
 ```
 
-> 顶刊 40 类图谱与投稿打包门禁（v5.44.0）：`clustermap` 支持 `top_annotations`/`right_annotations`（分类/连续/柱状多轨）与 `row_split`/`col_split` 聚类分块；新增 `pareto_frontier` 与 `scaling_law` 并接入 `--source-data`；`submit-pack` 自动校验 9 大顶刊配图（`SUB003`）、Source Data 与 Graphical Abstract（`SUB004`）并签发离线双模式 HTML 证书与 ZIP。
+> 顶刊 44 类图谱与投稿打包门禁（v5.46.0）：`figure_clinical_omics.py` 扩展至 28 类高阶图（44 类总计），新增 `shap_beeswarm`、`shap_waterfall`、`spatial_tissue` 与 `cross_layout` 并全量接入 `--source-data` `.xlsx` 导出；`submit-pack` 自动校验 9 大顶刊配图（`SUB003`）、Source Data 与 Graphical Abstract（`SUB004`）并签发离线双模式 HTML 证书与 ZIP。

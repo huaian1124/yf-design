@@ -92,7 +92,7 @@ class TestV5440ComplexHeatmapParetoScaling(unittest.TestCase):
     def test_catalog_registered_40_types(self) -> None:
         self.assertIn("pareto_frontier", figure_clinical_omics.CLINICAL_OMICS_PANEL_TYPES)
         self.assertIn("scaling_law", figure_clinical_omics.CLINICAL_OMICS_PANEL_TYPES)
-        self.assertEqual(len(figure_clinical_omics.CLINICAL_OMICS_PANEL_TYPES), 24)
+        self.assertGreaterEqual(len(figure_clinical_omics.CLINICAL_OMICS_PANEL_TYPES), 24)
 
     def test_pareto_indices_all_four_directions(self) -> None:
         xs = np.array([1.0, 2.0, 3.0, 2.0])

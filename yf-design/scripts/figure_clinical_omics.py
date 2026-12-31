@@ -38,6 +38,10 @@ CLINICAL_OMICS_PANEL_TYPES: frozenset[str] = frozenset({
     "consort_flow",
     "pareto_frontier",
     "scaling_law",
+    "shap_beeswarm",
+    "shap_waterfall",
+    "spatial_tissue",
+    "cross_layout",
 })
 
 
@@ -123,7 +127,7 @@ def draw_clinical_omics_panel(
     colors: list[str],
     theme: dict[str, Any],
 ) -> dict[str, Any]:
-    """顶刊 19 类临床、生信与系统综述科研图统一路由入口（含 oncoprint / gsea_enrichment / raincloud / waterfall / swimmer）。"""
+    """顶刊 28 类临床、生信与系统综述科研图统一路由入口（44 类全谱系）。"""
     kind = str(panel.get("type", "")).lower().strip()
     if kind == "kaplan_meier":
         return _draw_kaplan_meier(ax, panel, colors, theme)
@@ -174,4 +178,16 @@ def draw_clinical_omics_panel(
         return draw_pareto_frontier_panel(ax, panel, colors, theme)
     if kind == "scaling_law":
         return draw_scaling_law_panel(ax, panel, colors, theme)
+    if kind == "shap_beeswarm":
+        from _clinical_omics.explainability import draw_shap_beeswarm_panel
+        return draw_shap_beeswarm_panel(ax, panel, colors, theme)
+    if kind == "shap_waterfall":
+        from _clinical_omics.explainability import draw_shap_waterfall_panel
+        return draw_shap_waterfall_panel(ax, panel, colors, theme)
+    if kind == "spatial_tissue":
+        from _clinical_omics.spatial_omics import draw_spatial_tissue_panel
+        return draw_spatial_tissue_panel(ax, panel, colors, theme)
+    if kind == "cross_layout":
+        from _clinical_omics.cross_layout import draw_cross_layout_panel
+        return draw_cross_layout_panel(ax, panel, colors, theme)
     raise ValueError(f"不支持的临床/生信科研图类型：{kind}")

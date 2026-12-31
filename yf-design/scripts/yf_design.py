@@ -33,7 +33,7 @@ COMMAND_GROUPS: tuple[tuple[str, tuple[tuple[str, str, str], ...]], ...] = (
         "表格与图表",
         (
             ("table", "table_builder.py", "动态公式 XLSX 工作簿、学术三线表双向转换与顶会实验主表四端引擎（benchmark）"),
-            ("figure", "figure_chart.py", "300/600 DPI 顶刊 40 类全科与临床组学配图（含多轨分块热图/Pareto 前沿/Scaling Law/SuperPlots/DABEST/CONSORT 2025/OncoPrint/GSEA/云雨图/列线图/Circos 与 --source-data）"),
+            ("figure", "figure_chart.py", "300/600 DPI 顶刊 44 类全科与临床组学配图（含 SHAP 蜂群/瀑布、空间组学切片、marsilea 跨轨矩阵、多轨热图、Pareto/Scaling Law 与 --source-data）"),
             ("stats", "stats_engine.py", "科研统计自动假设检验、多重校正、效应量摘要与临床 Table 1（含 NEJM/JAMA --rct-mode SMD）"),
             ("compose", "figure_composer.py", "期刊复合图组图器（Nature/Science/IEEE 栏宽、--zoom-grid 局部放大网格、7 大顶刊 --journal-preflight 与 --sarif）"),
             ("editorial-chart", "viz_editorial.py", "FT/Economist/McKinsey/Editorial 级零 CDN 商业 SVG 图表引擎（18 类数据故事图四件套导出）"),
