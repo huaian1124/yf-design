@@ -3,10 +3,10 @@ name: yf-design
 description: 统一视觉设计与学术文档出版技能：覆盖网页与应用 UI 设计系统及 28 条审美无障碍门禁、商业海报/印前/3D 样机与原生 ONNX 抠图转 PSD、品牌徽标/VI 规范/合规巡检/压测与视觉回归比对、以及论文 DOCX/PDF/LaTeX 排版、大修修订/科研诚信/投稿与 arXiv 打包、表格、BioRender 级机理矢量图与 44 类顶刊科研商业图表。支持已有作品的检查、修复、导出与版本对比（不含通用 PPT 制作）。按任务选择对应手册并验证最终产物。
 license: MIT
 metadata:
-  version: "5.48.0"
+  version: "5.49.0"
 ---
 
-# yf-design v5.48.0
+# yf-design v5.49.0
 
 > **统一总入口**：所有能力均可通过 `scripts/yf_design.py <子命令>` 统一调用（39 项：`paper`/`docx`/`pdf`/`latex`/`bib`/`paper-audit`/`paper-fix`/`conference-poster`/`graphical-abstract`/`table`/`figure`/`stats`/`compose`/`editorial-chart`/`from-data`/`storyboard`/`pgfplots`/`arch-diagram`/`poster`/`factory`/`studio`/`cards`/`cutout`/`mockup`/`brand`/`brand-guide`/`qr`/`image-gen`/`palette`/`extract-palette`/`audit-image`/`visual-diff`/`ui-audit`/`ui-kit`/`ui-fix`/`review`/`bundle`/`doctor`/`showcase`），亦支持 `--schema`/`--example`/`--validate` 自省校验及各子脚本直调。
 
@@ -22,7 +22,7 @@ metadata:
 | 任务类型 | 先读手册 | 核心执行脚本 |
 | --- | --- | --- |
 | 网页/应用 UI 设计系统（单种子主题/Radix 12 阶/Leonardo OKLCH 反解/Tailwind v4 `@theme inline`+Figma Variables 双向编译 `compile-tokens`/Shadcn Registry+`@container` `registry`/DTCG 左移修复 `audit-tokens`/6 状态矩阵/演练场/简报站/文档站/邮件）、目录改版、令牌漂移与 R01–R28 全闭环（`ui-fix` 自愈） | [UI 审美与 28 条门禁](references/ui-aesthetic.md) | `scripts/ui_kit.py`、`scripts/ui_refiner.py`、`scripts/ui_audit.py`、`scripts/palette.py` |
-| 商业海报（5 模板/实拍直出/6 渠道/数据合并印前 `vdp-merge`/3mm 出血/N-up 拼版/CMYK 分色/挂网半调 `halftone`/PDF 印前体检 `preflight-pdf`/分组 PSD/社媒卡片 `--auto-fit` 几何防爆框）、7 套 3D 曲面样机/无缝底纹 `pattern`/5 套 FEFCO 刀版/条码（`mockup`）与学术展板 | [视觉与文案](references/poster-design.md)、[构建与导出](references/poster-build.md) | `scripts/mockup_engine.py`、`scripts/social_cards.py`、`scripts/poster_factory.py`、`scripts/poster_studio.py`、`scripts/academic_poster.py`、`scripts/poster.py`、`scripts/extract_palette.py`、`scripts/aesthetic_audit.py` |
+| 商业海报（5 模板/瑞士网格 `swiss-grid`/实拍直出/6 渠道/数据合并 `vdp-merge`/3mm 出血/PDF/X-4 专色烫金与局部 UV `spot-prepress`/N-up 拼版/CMYK 分色与半调/PDF 体检/纯 Python SVG 压缩 `_svg_opt`/显著性热图 `--saliency`/分组 PSD/社媒卡片 `--auto-fit`）、7 套 3D 样机/底纹/刀版/条码与学术展板 | [视觉与文案](references/poster-design.md)、[构建与导出](references/poster-build.md) | `scripts/mockup_engine.py`、`scripts/social_cards.py`、`scripts/poster_factory.py`、`scripts/poster_studio.py`、`scripts/academic_poster.py`、`scripts/poster.py`、`scripts/extract_palette.py`、`scripts/aesthetic_audit.py` |
 | 已有 PNG/JPG 原生 ONNX 深度抠图（BiRefNet/ISNet/U2Netp）、Reinhard Lab 光影融合（`harmonize`）与去色溢合成、分层矢量化转 SVG（`vectorize`）、智能裁切、调色与 16 位蒙版转 PSD | [位图转 PSD](references/image-to-psd.md) | `scripts/image_to_psd.py` |
 | 品牌徽标、SVG 图标工程（`icon-pipeline`）、EC-Q/H 嵌标 QR、动态微标、VI 规范书、物料包、8 页 PPTX、6 大触点墙（`touchpoints`）、合规巡检（`compliance`）、6 维压力测试（`stress-test`）、门户（`portal`）与打包（`package`） | [品牌视觉与多端物料](references/brand-identity.md) | `scripts/brand_kit.py`、`scripts/brand_guide.py`、`scripts/qr_svg.py`、`scripts/image_gen.py` |
 | 像素比对与遮罩/指纹静默、目录/多页 PDF 回归、趋势与基线审批（`visual-diff compare/suite/pdf-diff/history/approve`）、灰度分层审计（`audit-image`）、图钉批注审阅看板 v4（`review`）与全仓 9/9 OASIS SARIF 2.1.0 统一诊断导出（`--sarif`） | [品牌视觉与多端物料](references/brand-identity.md) | `scripts/visual_diff.py`、`scripts/aesthetic_audit.py`、`scripts/review_board.py`、`scripts/project_bundle.py`、`scripts/ui_audit.py` |

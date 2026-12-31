@@ -63,6 +63,12 @@ from _poster_factory.campaign import (
     _build_campaign_overview,
     run_campaign_pipeline,
 )
+from _poster_factory.spot_prepress import (
+    SPOT_PRESETS,
+    build_spot_overprint_pdf,
+    inspect_spot_channels,
+    load_spot_regions_json,
+)
 from _poster_factory.vdp import (
     _VDP_SPECS,
     _default_vdp_records,
@@ -1994,6 +2000,18 @@ def main(argv: list[str] | None = None) -> int:
     p_vdp.add_argument("--no-impose", action="store_true", help="跳过 A4 N-up 拼版大版 PDF 生成")
     p_vdp.add_argument("--json", dest="as_json", action="store_true", help="以 JSON 格式输出交付摘要")
 
+    p_spot = sub.add_parser(
+        "spot-prepress",
+        help="工业级 PDF/X-4 专色烫金/局部 UV 叠印印前通道生成器（Separation + Overprint + TrimBox/BleedBox + 打样对照图）",
+    )
+    p_spot.add_argument("src", type=Path, help="底稿路径（PDF 或 PNG/JPG）")
+    p_spot.add_argument("--spec", type=Path, required=True, help="专色区域 JSON 规格文件路径")
+    p_spot.add_argument("--out", type=Path, required=True, help="输出 PDF/X-4 专色印前 PDF 路径")
+    p_spot.add_argument("--proof", type=Path, default=None, help="可选左右双栏印前打样对照图 PNG 路径")
+    p_spot.add_argument("--bleed-mm", type=float, default=3.0, help="印前出血毫米数（默认 3.0）")
+    p_spot.add_argument("--pdfx-intent", default="FOGRA39", help="PDF/X-4 OutputIntent 印刷标准（默认 FOGRA39）")
+    p_spot.add_argument("--json", dest="as_json", action="store_true", help="以 JSON 格式输出交付摘要")
+
     args = parser.parse_args(argv)
     if args.cmd == "list":
         print(json.dumps({"templates": TEMPLATES, "platforms": PLATFORM_ALIASES}, ensure_ascii=False, indent=2))
@@ -2134,6 +2152,24 @@ def main(argv: list[str] | None = None) -> int:
             print(f"已完成 VDP 批量印前（{res['template']}，共 {res['count']} 张）：{res['cards_pdf']}")
             if res.get("imposed_a4_pdf"):
                 print(f"  A4 拼版印刷 PDF：{res['imposed_a4_pdf']}")
+        return 0 if res["ok"] else 1
+    if args.cmd == "spot-prepress":
+        regions = load_spot_regions_json(args.spec)
+        res = build_spot_overprint_pdf(
+            args.src,
+            regions,
+            args.out,
+            bleed_mm=float(args.bleed_mm),
+            proof_png=args.proof,
+            pdfx_intent=str(args.pdfx_intent),
+        )
+        if args.as_json:
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+        else:
+            print(f"已完成 PDF/X-4 专色叠印印前 PDF：{res['out_pdf']}")
+            print(f"  专色通道：{', '.join(res['channels'])}")
+            if res.get("proof_png"):
+                print(f"  打样对照图：{res['proof_png']}")
         return 0 if res["ok"] else 1
     return 1
 

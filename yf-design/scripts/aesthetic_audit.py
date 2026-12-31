@@ -135,6 +135,22 @@ def render_compare_sheet(
     return out_path
 
 
+def _collect_image_files(targets: list[Path]) -> list[Path]:
+    files: list[Path] = []
+    for t in targets:
+        if t.is_dir():
+            files.extend(
+                sorted(p for p in t.iterdir()
+                       if p.is_file() and p.suffix.lower() in IMAGE_SUFFIXES
+                       and not p.name.startswith("overview-"))
+            )
+        elif t.is_file() and t.suffix.lower() in IMAGE_SUFFIXES:
+            files.append(t)
+    if not files:
+        raise ValueError("未找到可审计的 PNG/JPG/WEBP 海报成品。")
+    return files
+
+
 def _audit_targets_impl(targets: list[Path], *, out_sheet: Path | None = None) -> dict[str, Any]:
     files: list[Path] = []
     for t in targets:
@@ -179,9 +195,41 @@ def audit_targets(
     *,
     out_sheet: Path | None = None,
     sarif_out: Path | None = None,
+    saliency: bool = False,
+    saliency_dir: Path | None = None,
 ) -> dict[str, Any]:
     """对海报/图像目标执行灰度动态跨度与三区曝光分层审计（支持可选 sarif_out 导出 SARIF 2.1.0）。"""
     result = _audit_targets_impl(targets, out_sheet=out_sheet)
+    if saliency or saliency_dir is not None:
+        from _saliency_audit import audit_visual_saliency
+
+        sal_files = _collect_image_files(targets)
+        sal_items: list[dict[str, Any]] = []
+        verdict_counts: dict[str, int] = {}
+        for img_path, item in zip(sal_files, result["items"]):
+            out_hm = (
+                saliency_dir / f"{img_path.stem}-saliency.png"
+                if saliency_dir is not None
+                else None
+            )
+            sal = audit_visual_saliency(img_path, out_heatmap=out_hm)
+            item["saliency"] = sal
+            sal_items.append(sal)
+            v = str(sal["verdict"])
+            verdict_counts[v] = verdict_counts.get(v, 0) + 1
+        result["saliency"] = {
+            "count": len(sal_items),
+            "avg_hierarchy_score": round(
+                sum(float(it["hierarchy_score"]) for it in sal_items) / len(sal_items),
+                1,
+            ),
+            "avg_above_fold_ratio": round(
+                sum(float(it["above_fold_ratio"]) for it in sal_items) / len(sal_items),
+                4,
+            ),
+            "verdicts": verdict_counts,
+            "items": sal_items,
+        }
     if sarif_out is not None:
         sarif_findings: list[dict[str, Any]] = []
         for item in result.get("items") or []:
@@ -244,10 +292,19 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", type=Path, help="全彩+黑白灰度对照图输出路径")
     parser.add_argument("--sarif", type=Path, default=None, help="可选：导出 OASIS SARIF 2.1.0 诊断报告路径")
     parser.add_argument("--compact", action="store_true", help="输出单行紧凑 JSON 摘要")
+    parser.add_argument("--saliency", action="store_true", help="启用 Hou & Zhang 频谱残差视觉显著性与焦点层级审计")
+    parser.add_argument("--saliency-dir", type=Path, default=None, help="可选：输出显著性热力图叠加 PNG 的目录")
+    parser.add_argument("--json", action="store_true", help="输出完整 JSON 报告（默认即为 JSON）")
     args = parser.parse_args(argv)
 
     try:
-        result = audit_targets(args.paths, out_sheet=args.out, sarif_out=args.sarif)
+        result = audit_targets(
+            args.paths,
+            out_sheet=args.out,
+            sarif_out=args.sarif,
+            saliency=bool(args.saliency or args.saliency_dir is not None),
+            saliency_dir=args.saliency_dir,
+        )
     except (OSError, ValueError) as error:
         parser.error(str(error))
     if args.compact:
@@ -259,6 +316,14 @@ def main(argv: list[str] | None = None) -> int:
         }
         if result.get("sarif_out"):
             slim["sarif_out"] = result["sarif_out"]
+        if result.get("saliency"):
+            sal = result["saliency"]
+            slim["saliency"] = {
+                "count": sal["count"],
+                "avg_hierarchy_score": sal["avg_hierarchy_score"],
+                "avg_above_fold_ratio": sal["avg_above_fold_ratio"],
+                "verdicts": sal["verdicts"],
+            }
         print(json.dumps(slim, ensure_ascii=False))
     else:
         print(json.dumps(result, ensure_ascii=False, indent=2))

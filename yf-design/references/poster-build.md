@@ -1,4 +1,4 @@
-# 构建、VDP 数据合并印前、7 套 3D 曲面样机、无缝底纹、半调/Riso 与 PDF 印前体检（v5.26.0）
+# 构建、VDP 数据合并印前、7 套 3D 曲面样机、无缝底纹、半调/Riso 与 PDF 印前体检（v5.49.0）
 
 ## 商业社媒多页视觉卡片与长信息图（`scripts/social_cards.py` / `yf_design.py cards`）
 
@@ -76,3 +76,10 @@ python -X utf8 "<技能目录>/scripts/poster.py" preflight-pdf dist/print_ready
 - **`low-contrast-text`**：隐藏 `data-yf-edit` 纯文本后每行采样 12×3 背景点，按 [WCAG 文字对比度](https://www.w3.org/WAI/WCAG22/Understanding/contrast-minimum.html)（普通字 4.5:1、大字 3:1）不舍入判定；无标记/图片/渐变文字需另验。
 - **`tool-or-demo-leak` / `ai-cliche-names` / `emoji-spam` / `wall-of-text`**：清理工具/DEMO 残留、核对人名、控制装饰 Emoji（<3）与正文篇幅。
 - **`export-error`**：核对输出权限、Chromium 与 PSD 依赖，跨层特效差异过大时合并依赖层。
+
+## v5.49.0 新增：显著性视觉审计、瑞士网格排版、专色印前与零依赖 SVG 压缩
+
+- **`aesthetic_audit.py --saliency`**：生成视觉显著性热图并校验主视觉焦点落点、留白平衡与信息层级。
+- **`poster.py swiss-grid`**：内置国际主义瑞士网格海报引擎，支持多栏模数、基线对齐与克制留白排版。
+- **`poster_factory.py spot-prepress`**：专色通道分色与印前套准检查，输出 Pantone/专色参考板与出血裁切预检。
+- **`scripts/_svg_opt.py`**：纯标准库（MIT 零依赖）SVGO 级压缩器，移除注释、编辑器元数据、空容器与冗余默认属性，安全舍入浮点精度并完整保留 `url(#id)` / `<defs>` 与 `role`/`aria-*`/`<title>` 无障碍属性（`python -X utf8 "<技能目录>/scripts/_svg_opt.py" in.svg --out out.svg --precision 2 --json`）。

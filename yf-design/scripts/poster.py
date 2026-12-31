@@ -2599,6 +2599,96 @@ def _run_preflight_pdf_cli(sub_argv: list[str]) -> None:
         print(f"{res['pdf_path']} -> {s['status']} (errors={s['error_count']}, warns={s['warn_count']})")
 
 
+def _run_swiss_grid_cli(sub_argv: list[str]) -> None:
+    from _swiss_grid import (
+        audit_swiss_poster_dom,
+        build_swiss_grid_poster,
+        compute_swiss_grid_spec,
+    )
+
+    parser = argparse.ArgumentParser(
+        prog="poster.py swiss-grid",
+        description="Josef Müller-Brockmann 瑞士国际主义网格海报生成器与数学对齐审计器。",
+    )
+    parser.add_argument("--title", required=True, help="海报主标题")
+    parser.add_argument("--subtitle", default="", help="海报副标题")
+    parser.add_argument("--kicker", default="ZÜRICH · KUNSTHALLE", help="顶部导语标签")
+    parser.add_argument("--edition", default="NO. 012 / 2026", help="右上角编号标签")
+    parser.add_argument(
+        "--body",
+        default="Strict modular division across columns and baseline units yields visual tension without ornament.",
+        help="正文段落",
+    )
+    parser.add_argument(
+        "--meta",
+        default="12-Column Swiss Grid · Zero-CDN HTML · OKLCH Palette",
+        help="元信息栏",
+    )
+    parser.add_argument("--out", required=True, type=Path, help="输出离线 HTML 海报路径")
+    parser.add_argument("--png", type=Path, default=None, help="可选导出 PNG 截图路径")
+    parser.add_argument("--width", type=int, default=1080, help="画布宽度像素（默认 1080）")
+    parser.add_argument("--height", type=int, default=1350, help="画布高度像素（默认 1350）")
+    parser.add_argument("--columns", type=int, default=12, help="网格列数（默认 12）")
+    parser.add_argument("--margin", type=int, default=60, help="外边距像素（默认 60）")
+    parser.add_argument("--gutter", type=int, default=16, help="列间距像素（默认 16）")
+    parser.add_argument("--baseline", type=int, default=12, help="基线步长像素（默认 12）")
+    parser.add_argument("--palette", default="warm-editorial", help="OKLCH 策展色板名（默认 warm-editorial）")
+    parser.add_argument("--show-grid", action="store_true", help="叠加半透明红/青网格参考线")
+    parser.add_argument("--audit-alignment", action="store_true", help="使用无头浏览器实测 DOM 单元对齐精度")
+    parser.add_argument("--tolerance", type=float, default=3.0, help="DOM 对齐审计容差像素（默认 3.0）")
+    parser.add_argument("--json", action="store_true", help="以 JSON 输出结果")
+    args = parser.parse_args(sub_argv)
+    if args.json:
+        configure_utf8_stdio()
+    spec = compute_swiss_grid_spec(
+        width=args.width,
+        height=args.height,
+        columns=args.columns,
+        margin_px=args.margin,
+        gutter_px=args.gutter,
+        baseline_px=args.baseline,
+    )
+    res = build_swiss_grid_poster(
+        spec,
+        args.out,
+        palette_name=args.palette,
+        show_grid_overlay=args.show_grid,
+        title=args.title,
+        subtitle=args.subtitle,
+        kicker=args.kicker,
+        edition=args.edition,
+        body=args.body,
+        meta=args.meta,
+    )
+    res["grid_spec"] = {
+        "width": spec["width"],
+        "height": spec["height"],
+        "columns": spec["columns"],
+        "margin_px": spec["margin_px"],
+        "gutter_px": spec["gutter_px"],
+        "baseline_px": spec["baseline_px"],
+        "col_width": spec["col_width"],
+        "row_count": spec["row_count"],
+    }
+    if args.audit_alignment or args.png is not None:
+        audit = audit_swiss_poster_dom(
+            args.out,
+            spec,
+            out_png=args.png,
+            tolerance_px=args.tolerance,
+        )
+        res["audit"] = audit
+        if audit.get("out_png"):
+            res["out_png"] = audit["out_png"]
+    if args.json:
+        print(json.dumps(res, ensure_ascii=False, separators=(",", ":")))
+    else:
+        line = f"{res['out_html']} ({spec['columns']}col/{int(spec['baseline_px'])}px, palette={args.palette})"
+        if "audit" in res:
+            line += f" alignment={res['audit']['alignment_score']:.1f}"
+        print(line)
+
+
 def main(argv: list[str] | None = None) -> None:
     raw_argv = list(sys.argv[1:] if argv is None else argv)
     if raw_argv and raw_argv[0] == "impose":
@@ -2609,6 +2699,9 @@ def main(argv: list[str] | None = None) -> None:
         return
     if raw_argv and raw_argv[0] == "halftone":
         _run_halftone_cli(raw_argv[1:])
+        return
+    if raw_argv and raw_argv[0] == "swiss-grid":
+        _run_swiss_grid_cli(raw_argv[1:])
         return
     if raw_argv and raw_argv[0] == "preflight-pdf":
         _run_preflight_pdf_cli(raw_argv[1:])
