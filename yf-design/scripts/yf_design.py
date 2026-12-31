@@ -18,10 +18,10 @@ COMMAND_GROUPS: tuple[tuple[str, tuple[tuple[str, str, str], ...]], ...] = (
     (
         "学术出版",
         (
-            ("paper", "paper_ingest.py", "Markdown 单源论文脚手架、DOCX/PDF/LaTeX 三端无损反向导入（import-docx/import-pdf/import-latex 含 OMML↔LaTeX）与多端编排"),
-            ("docx", "docx_builder.py", "出版级 Word (.docx) / 高校学位论文排版、批注修订与母版审计"),
+            ("paper", "paper_ingest.py", "Markdown 单源论文脚手架、DOCX/PDF/LaTeX 三端无损反向导入（import-docx/import-pdf/import-latex）、多端编排与 9 大顶刊投稿准备度打包（submit-pack）"),
+            ("docx", "docx_builder.py", "出版级 Word (.docx) / 高校学位论文排版、原生修订比对（diff）、批注修订与母版审计"),
             ("pdf", "pdf_builder.py", "出版级 HTML/CSS Paged Media PDF（自动写入元数据）、Distill 网页论文、7 维出版预检与无损修复（audit-pub/fix-pub）及拆合/水印"),
-            ("latex", "latex_builder.py", "LaTeX 25 模板（含 10 校学位论文、国际顶刊/顶会 ACL/CVPR/ICLR、NSFC、CV、Rebuttal 与 16:9 Beamer）校验与 Tectonic/XeLaTeX 编译"),
+            ("latex", "latex_builder.py", "LaTeX 25 模板（含 10 校学位论文、国际顶刊/顶会 ACL/CVPR/ICLR、NSFC、CV、Rebuttal 2.0 与 16:9 Beamer）、零 Perl 修订比对（diff）与 Tectonic/XeLaTeX 编译"),
             ("bib", "gbt7714.py", "GB/T 7714-2015 参考文献解析、双向交叉核对（cross-check）与 BibTeX↔RIS↔CSL-JSON 互转去重（convert/dedupe）"),
             ("paper-audit", "thesis_audit.py", "学位论文与学术稿件 DOCX/PDF 形式审查器、双盲防泄密审计/脱敏（blind-audit/anonymize）与离线审计报告"),
             ("paper-fix", "thesis_fixer.py", "存量 Word 论文无损自动修复（含裸 LaTeX→原生 OMML 公式自愈）、原位审阅批注与双模式前后对比报告"),
@@ -33,7 +33,7 @@ COMMAND_GROUPS: tuple[tuple[str, tuple[tuple[str, str, str], ...]], ...] = (
         "表格与图表",
         (
             ("table", "table_builder.py", "动态公式 XLSX 工作簿、学术三线表双向转换与顶会实验主表四端引擎（benchmark）"),
-            ("figure", "figure_chart.py", "300/600 DPI 顶刊 38 类全科与临床组学配图（含 SuperPlots/DABEST/CONSORT 2025/OncoPrint/GSEA/云雨图/列线图/Circos 与 --source-data）"),
+            ("figure", "figure_chart.py", "300/600 DPI 顶刊 40 类全科与临床组学配图（含多轨分块热图/Pareto 前沿/Scaling Law/SuperPlots/DABEST/CONSORT 2025/OncoPrint/GSEA/云雨图/列线图/Circos 与 --source-data）"),
             ("stats", "stats_engine.py", "科研统计自动假设检验、多重校正、效应量摘要与临床 Table 1（含 NEJM/JAMA --rct-mode SMD）"),
             ("compose", "figure_composer.py", "期刊复合图组图器（Nature/Science/IEEE 栏宽、--zoom-grid 局部放大网格、7 大顶刊 --journal-preflight 与 --sarif）"),
             ("editorial-chart", "viz_editorial.py", "FT/Economist/McKinsey/Editorial 级零 CDN 商业 SVG 图表引擎（18 类数据故事图四件套导出）"),

@@ -27,7 +27,7 @@
 | `iclr` | ICLR 风格机器学习顶会 | Letter 单栏 5.5in 版心、标志性上下双横线标题（2pt/0.8pt）与按 `anonymous` 切换的审稿/发表页眉 |
 | `nsfc-proposal` | 国家自然科学基金正文参考版式 | 借鉴 `NSFC-LaTex`：`ctexart`、浅蓝层级标题 `（一）`/`1.`/`(1)`、楷体填写提纲提示、三线表与 GB/T 7714（正式申报前请核对当年官方 Word 模板） |
 | `academic-cv` | 单源中英双语学术简历 | 借鉴 `rendercv`/`Awesome-CV`：模块化教育/任职/基金/论文自动加粗本人姓名、联络栏，同步兼容 `pdf_builder.py` 导出 HTML/PDF |
-| `rebuttal` | 审稿意见逐条回复信 | 借鉴 `ReplyTeX`/`latex-rebuttal`：支持 `double-blind`/`single-blind` 切换、首页修改索引三线表、审稿/回复/修改摘录色条框，纯原生离线 Tectonic 编译并同步兼容 `pdf_builder.py` |
+| `rebuttal` | 审稿意见逐条回复信 2.0 | 支持 `common_responses` 跨审稿人共性回复、独立编号嵌入式 `Table R1`/`Figure R1`、`layout: "compact-1page"` 双栏单页与 `max_pages` 超页门禁、`double-blind`/`single-blind` 切换，离线 Tectonic 真编译 |
 | `academic-beamer` | 16:9 学术答辩/顶会幻灯片 | 借鉴 Metropolis 极简风格：原生 `beamer` 16:9 宽屏进度条、封面/章节/两栏/公式/三线表/文献帧，自动兼容常规论文 `sections` 分帧，离线 Tectonic 真编译并同步兼容 `pdf_builder.py` |
 
 > 高校模板均由 `scripts/thesis_presets.py` + `scripts/gbt7714.py` 驱动，基于离线缓存完备的 `ctexart`+`\ctexset`+`amsmath`+零宏包依赖 `thebibliography`（同时写出 `references.bib` 备份），无需额外宏包即可通过 Tectonic 纯离线真编译；XeLaTeX 分支自动按需执行 `bibtex` + 多遍编译。
@@ -55,4 +55,8 @@ python -X utf8 "<技能目录>/scripts/gbt7714.py" convert refs.bib --out dist/r
 python -X utf8 "<技能目录>/scripts/gbt7714.py" dedupe refs_a.bib refs_b.ris refs_c.json --out dist/merged.bib --json
 python -X utf8 "<技能目录>/scripts/latex_builder.py" lint dist/tex/main.tex --sarif dist/tex/lint.sarif.json
 python -X utf8 "<技能目录>/scripts/latex_builder.py" build dist/tex/main.tex --spec paper.json --fallback-pdf --visual-audit --sarif dist/tex/build.sarif.json --out dist/tex/main.pdf
+python -X utf8 "<技能目录>/scripts/latex_builder.py" diff old.tex new.tex --out dist/diff/marked.tex --compile-pdf --report-json dist/diff/summary.json --report-md dist/diff/summary.md
+python -X utf8 "<技能目录>/scripts/paper_ingest.py" submit-pack dist/tex/main.pdf --venue neurips --tex dist/tex/main.tex --bib refs.bib --out-dir dist/submit --sarif dist/submit/readiness.sarif.json --strict
 ```
+
+> 修订比对与投稿就绪度门禁（v5.44.0）：`latex_builder.py diff` 零 Perl 纯 Python 生成蓝增红删修订稿（保护数学公式与结构命令，支持 Tectonic 直出 PDF）；`submit-pack` 覆盖 9 大顶刊/顶会实测 PDF/DOCX 质量、页数/字数上限（`SUB001`）、双盲脱敏（`SUB002`）、配图规范（`SUB003`）、Source Data/图形摘要（`SUB004`）与引文核对（`SUB005`），输出洁净 `package/` + SHA-256 清单 + ZIP、离线双模式 HTML 证书与 SARIF 2.1.0。

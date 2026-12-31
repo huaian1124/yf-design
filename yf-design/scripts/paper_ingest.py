@@ -2037,6 +2037,26 @@ def main(argv: list[str] | None = None) -> int:
     p_imp_tex.add_argument("--no-resolve-inputs", action="store_true", help="禁用 \\input/\\include 递归展平")
     p_imp_tex.add_argument("--json", action="store_true", help="以 JSON 格式输出导入结果")
 
+    p_sub = sub.add_parser("submit-pack", help="统一学术投稿就绪度门禁与洁净投稿包打包（9 大顶刊/顶会）")
+    p_sub.add_argument("manuscript", type=Path, help="主稿 .pdf 或 .docx 路径")
+    p_sub.add_argument(
+        "--venue",
+        required=True,
+        choices=("nature", "science", "cell", "nejm", "lancet", "cvpr", "neurips", "iclr", "acl"),
+        help="目标期刊/会议标识",
+    )
+    p_sub.add_argument("--out-dir", type=Path, required=True, help="输出目录（含 package/、JSON、HTML 证书与 ZIP）")
+    p_sub.add_argument("--figure", action="append", default=[], dest="figures", type=Path, help="可重复：配图文件路径")
+    p_sub.add_argument("--source-data", type=Path, default=None, help="可选：Source Data (.xlsx) 文件路径")
+    p_sub.add_argument("--graphical-abstract", type=Path, default=None, help="可选：图形摘要文件路径")
+    p_sub.add_argument("--bib", type=Path, default=None, dest="bib_path", help="可选：参考文献 .bib 文件路径")
+    p_sub.add_argument("--tex", type=Path, default=None, dest="manuscript_tex", help="可选：主稿 .tex 源文件路径")
+    p_sub.add_argument("--rebuttal", type=Path, default=None, dest="rebuttal_pdf", help="可选：回复信 PDF 文件路径")
+    p_sub.add_argument("--terms", default="", help="可选：逗号分隔双盲敏感词列表")
+    p_sub.add_argument("--strict", action="store_true", help="严格模式：存在 warning 时也返回非零退出码")
+    p_sub.add_argument("--no-zip", action="store_true", help="仅生成 package/ 目录与清单，不压缩 ZIP")
+    p_sub.add_argument("--sarif", type=Path, default=None, dest="sarif_out", help="可选：导出 SARIF 2.1.0 路径")
+
     args = parser.parse_args(argv)
     if args.cmd == "init":
         res = init_paper_project(args.out_dir, template=args.template)
@@ -2079,6 +2099,28 @@ def main(argv: list[str] | None = None) -> int:
         res = import_pdf_to_markdown(args.source, args.out, assets_dir=args.assets_dir)
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return 0 if res["ok"] else 1
+    if args.cmd == "submit-pack":
+        import _submission_pack
+
+        terms = [t.strip() for t in str(args.terms or "").split(",") if t.strip()] or None
+        res = _submission_pack.build_submission_pack(
+            venue=args.venue,
+            manuscript=args.manuscript,
+            out_dir=args.out_dir,
+            figures=args.figures or None,
+            source_data=args.source_data,
+            graphical_abstract=args.graphical_abstract,
+            bib_path=args.bib_path,
+            manuscript_tex=args.manuscript_tex,
+            rebuttal_pdf=args.rebuttal_pdf,
+            sensitive_terms=terms,
+            strict=args.strict,
+            create_zip=not args.no_zip,
+            sarif_out=args.sarif_out,
+        )
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        ok = res["strict_ok"] if args.strict else res["ok"]
+        return 0 if ok else 1
     return 0
 
 

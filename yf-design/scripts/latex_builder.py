@@ -644,6 +644,496 @@ def _render_academic_cv_body_tex(
     return out
 
 
+def _is_compact_rebuttal_layout(layout_raw: Any) -> bool:
+    """判断 rebuttal 模板是否启用紧凑双栏顶会布局。"""
+    return str(layout_raw or "").strip().lower() in (
+        "compact-1page",
+        "compact",
+        "twocolumn",
+        "two-column",
+        "1page",
+    )
+
+
+def _resolve_rebuttal_max_pages(spec: dict[str, Any]) -> int | None:
+    """解析 rebuttal 页数上限（compact-1page / 1page 默认为 1）。"""
+    raw_mp = spec.get("max_pages")
+    if raw_mp is not None and not isinstance(raw_mp, bool) and str(raw_mp).strip() != "":
+        try:
+            mp = int(raw_mp)
+            return mp if mp > 0 else None
+        except (TypeError, ValueError):
+            return None
+    if str(spec.get("layout") or "").strip().lower() in ("compact-1page", "1page"):
+        return 1
+    return None
+
+
+def _check_rebuttal_pdf_pages(pdf_path: Path, max_pages: int) -> dict[str, Any] | None:
+    """使用 PyMuPDF 校验 rebuttal PDF 实际页数是否超过 max_pages。"""
+    if not pdf_path.is_file() or max_pages <= 0:
+        return None
+    try:
+        import pymupdf as _pm  # type: ignore
+    except ImportError:
+        try:
+            import fitz as _pm  # type: ignore
+        except ImportError:
+            return None
+    with _pm.open(pdf_path) as doc:
+        actual = int(doc.page_count)
+    return {
+        "max_pages": int(max_pages),
+        "actual_pages": actual,
+        "page_limit_exceeded": actual > int(max_pages),
+    }
+
+
+def _extract_rebuttal_max_pages_from_tex(tex_path: Path) -> int | None:
+    """从 .tex 注释标记 `% yf-rebuttal-max-pages: N` 提取页数上限。"""
+    try:
+        head = tex_path.read_text(encoding="utf-8", errors="replace")[:4096]
+    except OSError:
+        return None
+    m = re.search(r"%\s*yf-rebuttal-max-pages\s*:\s*(\d+)", head)
+    if not m:
+        return None
+    val = int(m.group(1))
+    return val if val > 0 else None
+
+
+def _format_rebuttal_reviewer_badges(reviewers_field: Any) -> str:
+    """格式化公共回复关联的审稿人标签，如 `[R1, R2, R3]`。"""
+    if isinstance(reviewers_field, (list, tuple)):
+        items = [str(x).strip() for x in reviewers_field if str(x).strip()]
+        if not items:
+            return ""
+        return f"[{', '.join(items)}]"
+    s = str(reviewers_field or "").strip()
+    if not s:
+        return ""
+    if s.startswith("[") and s.endswith("]"):
+        return s
+    return f"[{s}]"
+
+
+def _render_rebuttal_table_tex(
+    tbl: dict[str, Any],
+    table_num: int,
+    inline_fn: Any,
+    *,
+    compact: bool = False,
+) -> list[str]:
+    """在 rebuttal 内渲染独立编号 (Table R1, R2...) 的非浮动 booktabs 迷你表格。"""
+    headers = [str(h) for h in (tbl.get("headers") or tbl.get("columns") or [])]
+    rows = tbl.get("rows") or []
+    if not headers and rows and isinstance(rows[0], (list, tuple)):
+        headers = [f"Col {i + 1}" for i in range(len(rows[0]))]
+    if not headers:
+        return []
+    n_cols = len(headers)
+    col_spec = str(tbl.get("col_spec") or ("l" + "c" * max(0, n_cols - 1)))
+    cap_txt = str(tbl.get("caption") or tbl.get("title") or "").strip()
+    cap_label = f"Table R{table_num}" + (f": {inline_fn(cap_txt)}" if cap_txt else "")
+    font_cmd = r"\scriptsize" if compact else r"\footnotesize"
+    vpad = "2pt" if compact else "3pt"
+    use_resize = bool(tbl.get("resize")) or compact or n_cols >= 5
+
+    tab_lines = [
+        f"\\begin{{tabular}}{{{col_spec}}}",
+        r"\toprule",
+        " & ".join(f"\\textbf{{{inline_fn(h)}}}" for h in headers) + r" \\",
+        r"\midrule",
+    ]
+    for row in rows:
+        if isinstance(row, (list, tuple)):
+            cells = [inline_fn(str(c)) for c in row[:n_cols]]
+            while len(cells) < n_cols:
+                cells.append("")
+            tab_lines.append(" & ".join(cells) + r" \\")
+    tab_lines.extend([r"\bottomrule", r"\end{tabular}"])
+
+    out: list[str] = [
+        f"\\par\\vspace{{{vpad}}}\\noindent\\begin{{minipage}}{{\\linewidth}}",
+        r"\centering",
+        f"{{{font_cmd}\\bfseries\\color{{yfAccentDark}} {cap_label}}}\\par\\vspace{{1.5pt}}",
+    ]
+    if use_resize:
+        out.append(f"{{{font_cmd}\\resizebox{{\\linewidth}}{{!}}{{%")
+        out.extend(tab_lines)
+        out.append("}}")
+    else:
+        out.append(f"{{{font_cmd}")
+        out.extend(tab_lines)
+        out.append("}")
+    note = str(tbl.get("note") or "").strip()
+    if note:
+        note_cmd = r"\tiny" if compact else r"\scriptsize"
+        out.append(f"\\par\\vspace{{1pt}}{{{note_cmd}\\color{{yfMuted}} {inline_fn(note)}}}")
+    out.append(f"\\end{{minipage}}\\par\\vspace{{{vpad}}}")
+    return out
+
+
+def _render_rebuttal_figure_tex(
+    fig: dict[str, Any],
+    fig_num: int,
+    out_dir: Path,
+    inline_fn: Any,
+    *,
+    compact: bool = False,
+) -> list[str]:
+    """在 rebuttal 内安全复制本地图片至 figures/（带唯一编号前缀防重名覆盖）并渲染独立编号 (Figure R1, R2...) 非浮动插图。"""
+    raw_src = fig.get("path") or fig.get("src") or fig.get("file") or fig.get("image") or ""
+    if not raw_src:
+        return []
+    src_p = Path(str(raw_src))
+    if src_p.is_file():
+        fig_dir = out_dir / "figures"
+        fig_dir.mkdir(parents=True, exist_ok=True)
+        dest_name = f"fig_r{fig_num}_{src_p.name}"
+        dest_p = fig_dir / dest_name
+        if src_p.resolve() != dest_p.resolve():
+            shutil.copy2(src_p, dest_p)
+        rel_path = f"figures/{dest_name}"
+    else:
+        rel_path = _stage_beamer_image(raw_src, out_dir)
+    if not rel_path:
+        return []
+    width_raw = fig.get("width")
+    width_opt = r"0.92\linewidth" if compact else r"0.78\linewidth"
+    if isinstance(width_raw, (int, float)) and not isinstance(width_raw, bool):
+        if 0.1 <= float(width_raw) <= 1.0:
+            width_opt = f"{float(width_raw):.2f}\\linewidth"
+    elif isinstance(width_raw, str) and width_raw.strip():
+        w_s = width_raw.strip()
+        try:
+            w_f = float(w_s)
+            if 0.1 <= w_f <= 1.0:
+                width_opt = f"{w_f:.2f}\\linewidth"
+        except ValueError:
+            width_opt = w_s
+    cap_txt = str(fig.get("caption") or fig.get("title") or "").strip()
+    cap_label = f"Figure R{fig_num}" + (f": {inline_fn(cap_txt)}" if cap_txt else "")
+    font_cmd = r"\scriptsize" if compact else r"\footnotesize"
+    vpad = "2pt" if compact else "3pt"
+    return [
+        f"\\par\\vspace{{{vpad}}}\\noindent\\begin{{minipage}}{{\\linewidth}}",
+        r"\centering",
+        f"\\includegraphics[width={width_opt}]{{{rel_path}}}\\par\\vspace{{1.5pt}}",
+        f"{{{font_cmd}\\bfseries\\color{{yfAccentDark}} {cap_label}}}",
+        f"\\end{{minipage}}\\par\\vspace{{{vpad}}}",
+    ]
+
+
+def _build_rebuttal_preamble_tex(
+    spec: dict[str, Any],
+    *,
+    cjk_pkg: str,
+    reb_hdr_l: str,
+    reb_hdr_r: str,
+) -> str:
+    """生成 rebuttal 模板导言区（支持标准单栏与 compact-1page 紧凑双栏布局）。"""
+    reb_compact = _is_compact_rebuttal_layout(spec.get("layout"))
+    reb_max_pages = _resolve_rebuttal_max_pages(spec)
+    reb_max_pages_comment = (
+        f"% yf-rebuttal-max-pages: {reb_max_pages}\n" if reb_max_pages is not None else ""
+    )
+    if reb_compact:
+        return (
+            reb_max_pages_comment
+            + "\\documentclass[twocolumn,letterpaper]{article}\n"
+            + cjk_pkg
+            + "\\usepackage[top=0.55in,bottom=0.55in,left=0.55in,right=0.55in,columnsep=0.18in,headheight=12pt]{geometry}\n"
+            + "\\usepackage{amsmath,amssymb,booktabs,graphicx,xcolor,hyperref,caption,fancyhdr,setspace}\n"
+            + "\\input{yf-colors.tex}\n"
+            + "\\definecolor{rebCommentBar}{HTML}{4A6B8A}\n"
+            + "\\definecolor{rebCommentBg}{HTML}{F3F6FA}\n"
+            + "\\definecolor{rebRevisionBar}{HTML}{B85D3B}\n"
+            + "\\definecolor{rebRevisionBg}{HTML}{FBF5F2}\n"
+            + "\\definecolor{rebBadgeBg}{HTML}{E6EEF5}\n"
+            + "\\setlength{\\parindent}{0pt}\n"
+            + "\\setlength{\\parskip}{2pt}\n"
+            + "\\setstretch{1.05}\n"
+            + "\\AtBeginDocument{\\fontsize{9}{10.4}\\selectfont}\n"
+            + "\\pagestyle{fancy}\n"
+            + "\\fancyhf{}\n"
+            + f"\\fancyhead[L]{{\\scriptsize\\color{{yfMuted}}{reb_hdr_l}}}\n"
+            + f"\\fancyhead[R]{{\\scriptsize\\color{{yfMuted}}{reb_hdr_r}}}\n"
+            + "\\fancyfoot[C]{\\scriptsize\\color{yfMuted}Page \\thepage}\n"
+            + "\\renewcommand{\\headrulewidth}{0.3pt}\n"
+            + "\\renewcommand{\\footrulewidth}{0pt}\n"
+            + "\\hypersetup{colorlinks=true,linkcolor=yfAccentDark,citecolor=yfAccentDark,urlcolor=yfAccentDark}\n"
+            + "\\captionsetup{font=scriptsize,labelfont=bf}\n"
+            + "\\newcommand{\\rebbadge}[1]{{\\colorbox{rebBadgeBg}{\\scriptsize\\bfseries\\color{rebCommentBar}#1}}}\n"
+            + "\\newcommand{\\rebsection}[1]{%\n"
+            + "  \\par\\vspace{4pt}{\\small\\bfseries\\color{yfAccentDark}#1}\\par\\vspace{1pt}{\\color{yfAccent}\\hrule height 0.6pt}\\vspace{2pt}%\n"
+            + "}\n"
+            + "\\newcommand{\\rebcomment}[2]{%\n"
+            + "  \\par\\vspace{2pt}\\noindent\n"
+            + "  {\\color{rebCommentBar}\\vrule width 2.0pt}%\n"
+            + "  \\colorbox{rebCommentBg}{%\n"
+            + "    \\parbox{\\dimexpr\\linewidth-2.0pt-2\\fboxsep\\relax}{%\n"
+            + "      {\\scriptsize\\bfseries\\color{rebCommentBar}#1}\\par\\vspace{1pt}%\n"
+            + "      {\\footnotesize\\color{yfInk}#2}%\n"
+            + "    }%\n"
+            + "  }\\par\\vspace{2pt}%\n"
+            + "}\n"
+            + "\\newcommand{\\rebrevision}[2]{%\n"
+            + "  \\par\\vspace{1.5pt}\\noindent\n"
+            + "  {\\color{rebRevisionBar}\\vrule width 2.0pt}%\n"
+            + "  \\colorbox{rebRevisionBg}{%\n"
+            + "    \\parbox{\\dimexpr\\linewidth-2.0pt-2\\fboxsep\\relax}{%\n"
+            + "      {\\scriptsize\\bfseries\\color{rebRevisionBar}#1}\\par\\vspace{1pt}%\n"
+            + "      {\\footnotesize\\itshape\\color{yfInk}#2}%\n"
+            + "    }%\n"
+            + "  }\\par\\vspace{2pt}%\n"
+            + "}\n"
+        )
+    return (
+        reb_max_pages_comment
+        + "\\documentclass[10.5pt,a4paper]{article}\n"
+        + cjk_pkg
+        + "\\usepackage[top=2.1cm,bottom=2.1cm,left=2.1cm,right=2.1cm,headheight=14pt]{geometry}\n"
+        + "\\usepackage{amsmath,amssymb,booktabs,graphicx,xcolor,hyperref,caption,fancyhdr,setspace}\n"
+        + "\\input{yf-colors.tex}\n"
+        + "\\definecolor{rebCommentBar}{HTML}{4A6B8A}\n"
+        + "\\definecolor{rebCommentBg}{HTML}{F3F6FA}\n"
+        + "\\definecolor{rebRevisionBar}{HTML}{B85D3B}\n"
+        + "\\definecolor{rebRevisionBg}{HTML}{FBF5F2}\n"
+        + "\\definecolor{rebBadgeBg}{HTML}{E6EEF5}\n"
+        + "\\setlength{\\parindent}{0pt}\n"
+        + "\\setlength{\\parskip}{4pt}\n"
+        + "\\setstretch{1.22}\n"
+        + "\\pagestyle{fancy}\n"
+        + "\\fancyhf{}\n"
+        + f"\\fancyhead[L]{{\\footnotesize\\color{{yfMuted}}{reb_hdr_l}}}\n"
+        + f"\\fancyhead[R]{{\\footnotesize\\color{{yfMuted}}{reb_hdr_r}}}\n"
+        + "\\fancyfoot[C]{\\footnotesize\\color{yfMuted}Page \\thepage}\n"
+        + "\\renewcommand{\\headrulewidth}{0.4pt}\n"
+        + "\\renewcommand{\\footrulewidth}{0pt}\n"
+        + "\\hypersetup{colorlinks=true,linkcolor=yfAccentDark,citecolor=yfAccentDark,urlcolor=yfAccentDark}\n"
+        + "\\captionsetup{font=small,labelfont=bf}\n"
+        + "\\newcommand{\\rebbadge}[1]{{\\colorbox{rebBadgeBg}{\\footnotesize\\bfseries\\color{rebCommentBar}#1}}}\n"
+        + "\\newcommand{\\rebsection}[1]{%\n"
+        + "  \\par\\vspace{10pt}{\\large\\bfseries\\color{yfAccentDark}#1}\\par\\vspace{2pt}{\\color{yfAccent}\\hrule height 0.8pt}\\vspace{5pt}%\n"
+        + "}\n"
+        + "\\newcommand{\\rebcomment}[2]{%\n"
+        + "  \\par\\vspace{4pt}\\noindent\n"
+        + "  {\\color{rebCommentBar}\\vrule width 2.6pt}%\n"
+        + "  \\colorbox{rebCommentBg}{%\n"
+        + "    \\parbox{\\dimexpr\\linewidth-2.6pt-2\\fboxsep\\relax}{%\n"
+        + "      {\\footnotesize\\bfseries\\color{rebCommentBar}#1}\\par\\vspace{2pt}%\n"
+        + "      {\\small\\color{yfInk}#2}%\n"
+        + "    }%\n"
+        + "  }\\par\\vspace{4pt}%\n"
+        + "}\n"
+        + "\\newcommand{\\rebrevision}[2]{%\n"
+        + "  \\par\\vspace{3pt}\\noindent\n"
+        + "  {\\color{rebRevisionBar}\\vrule width 2.6pt}%\n"
+        + "  \\colorbox{rebRevisionBg}{%\n"
+        + "    \\parbox{\\dimexpr\\linewidth-2.6pt-2\\fboxsep\\relax}{%\n"
+        + "      {\\footnotesize\\bfseries\\color{rebRevisionBar}#1}\\par\\vspace{2pt}%\n"
+        + "      {\\small\\itshape\\color{yfInk}#2}%\n"
+        + "    }%\n"
+        + "  }\\par\\vspace{5pt}%\n"
+        + "}\n"
+    )
+
+
+def _render_rebuttal_body_tex(
+    spec: dict[str, Any],
+    *,
+    out_dir: Path,
+    title: str,
+    authors_tex: str,
+    affil: str,
+    date_str: str,
+    inline_fn: Any,
+) -> list[str]:
+    """渲染 rebuttal 正文（支持 common_responses、Table R1/Figure R1 与 compact-1page 双栏模式）。"""
+    reb_compact = _is_compact_rebuttal_layout(spec.get("layout"))
+    default_blind = "double-blind" if reb_compact else "single-blind"
+    blind_mode = str(spec.get("blind_mode") or default_blind).strip().lower()
+    is_double_blind = blind_mode in ("double-blind", "double", "anonymous", "blind")
+    reb_ms_id = _esc_tex(spec.get("manuscript_id") or "")
+    reb_journal = _esc_tex(spec.get("journal") or "")
+    reb_author_clean = re.sub(r"\s*\\and\s*", ", ", authors_tex)
+    reb_author_line = "Anonymous Authors" if is_double_blind else reb_author_clean
+    reb_affil_line = "" if is_double_blind else affil
+    meta_bits: list[str] = []
+    if reb_journal:
+        meta_bits.append(f"\\textbf{{Journal / Venue:}} {reb_journal}")
+    if reb_ms_id:
+        meta_bits.append(f"\\textbf{{Manuscript ID:}} {reb_ms_id}")
+    if date_str:
+        meta_bits.append(f"\\textbf{{Date:}} {date_str}")
+
+    hdr_block: list[str] = [
+        "{\\centering\\scriptsize\\bfseries\\color{yfAccentDark} AUTHOR REBUTTAL\\par}"
+        if reb_compact
+        else "{\\centering\\small\\bfseries\\color{yfAccentDark} POINT-BY-POINT RESPONSE TO REVIEWERS\\par}",
+        f"\\vspace{{{'2' if reb_compact else '4'}pt}}{{\\centering\\{'normalsize' if reb_compact else 'Large'}\\bfseries\\color{{yfInk}} {title}\\par}}",
+    ]
+    if meta_bits:
+        hdr_block.append(
+            f"\\vspace{{{'2' if reb_compact else '4'}pt}}{{\\centering\\{'scriptsize' if reb_compact else 'footnotesize'}\\color{{yfMuted}} "
+            + " \\;\\textbar\\; ".join(meta_bits)
+            + "\\par}"
+        )
+    if reb_author_line:
+        hdr_block.append(
+            f"\\vspace{{{'1' if reb_compact else '3'}pt}}{{\\centering\\{'scriptsize' if reb_compact else 'small'}\\color{{yfInk}} {reb_author_line}\\par}}"
+        )
+    if reb_affil_line:
+        hdr_block.append(
+            f"\\vspace{{1pt}}{{\\centering\\{'scriptsize' if reb_compact else 'footnotesize'}\\color{{yfMuted}} {reb_affil_line}\\par}}"
+        )
+    hdr_block.append(
+        "\\vspace{3pt}{\\color{yfAccent}\\hrule height 0.8pt}\\vspace{4pt}"
+        if reb_compact
+        else "\\vspace{6pt}{\\color{yfAccent}\\hrule height 1.0pt}\\vspace{8pt}"
+    )
+
+    lines: list[str] = ["\\begin{document}"]
+    if reb_compact:
+        lines.append("\\twocolumn[")
+        lines.extend(hdr_block)
+        lines.append("]")
+    else:
+        lines.extend(hdr_block)
+
+    tbl_counter = 0
+    fig_counter = 0
+
+    def _append_media(item: dict[str, Any]) -> None:
+        nonlocal tbl_counter, fig_counter
+        raw_tbls = item.get("table")
+        if isinstance(raw_tbls, dict):
+            tbl_list = [raw_tbls]
+        elif isinstance(raw_tbls, list):
+            tbl_list = [t for t in raw_tbls if isinstance(t, dict)]
+        else:
+            tbl_list = []
+        for tbl in tbl_list:
+            rendered_tbl = _render_rebuttal_table_tex(tbl, tbl_counter + 1, inline_fn, compact=reb_compact)
+            if rendered_tbl:
+                tbl_counter += 1
+                lines.extend(rendered_tbl)
+
+        raw_figs = item.get("figure")
+        if isinstance(raw_figs, dict):
+            fig_list = [raw_figs]
+        elif isinstance(raw_figs, list):
+            fig_list = [f for f in raw_figs if isinstance(f, dict)]
+        else:
+            fig_list = []
+        for fig in fig_list:
+            rendered_fig = _render_rebuttal_figure_tex(fig, fig_counter + 1, out_dir, inline_fn, compact=reb_compact)
+            if rendered_fig:
+                fig_counter += 1
+                lines.extend(rendered_fig)
+
+    cover_raw = spec.get("cover_letter")
+    if cover_raw:
+        lines.append("\\rebsection{Cover Letter to the Editor}")
+        cover_paras = (
+            cover_raw
+            if isinstance(cover_raw, list)
+            else [p.strip() for p in str(cover_raw).split("\n\n") if p.strip()]
+        )
+        for cp in cover_paras:
+            lines.append(inline_fn(cp) + "\\par")
+
+    common_responses = spec.get("common_responses") if isinstance(spec.get("common_responses"), list) else []
+    if common_responses:
+        lines.append("\\rebsection{Global Response to Common Concerns}")
+        for c_i, cr in enumerate(common_responses, start=1):
+            if not isinstance(cr, dict):
+                continue
+            badge_txt = _format_rebuttal_reviewer_badges(cr.get("reviewers"))
+            cr_title = str(cr.get("title") or cr.get("topic") or f"Common Concern {c_i}").strip()
+            title_parts: list[str] = []
+            if badge_txt:
+                title_parts.append(f"\\rebbadge{{{_esc_tex(badge_txt)}}}\\;")
+            title_parts.append(f"\\textbf{{\\color{{yfAccentDark}}{inline_fn(cr_title)}}}")
+            lines.append(f"\\par\\vspace{{{'2' if reb_compact else '4'}pt}}\\noindent " + "".join(title_parts) + "\\par")
+            cr_comment = str(cr.get("comment") or "").strip()
+            if cr_comment:
+                lines.append(f"\\rebcomment{{{_esc_tex(badge_txt or f'G{c_i}')}}}{{{inline_fn(cr_comment)}}}")
+            cr_resp = str(cr.get("response") or "").strip()
+            if cr_resp:
+                lines.append(f"\\noindent {inline_fn(cr_resp)}\\par")
+            _append_media(cr)
+            cr_rev = str(cr.get("revision") or "").strip()
+            if cr_rev:
+                cr_loc = str(cr.get("location") or "").strip()
+                rev_hdr = f"Revised Manuscript Excerpt ({cr_loc})" if cr_loc else "Revised Manuscript Excerpt"
+                lines.append(f"\\rebrevision{{{_esc_tex(rev_hdr)}}}{{{inline_fn(cr_rev)}}}")
+
+    reviewers = spec.get("reviewers") if isinstance(spec.get("reviewers"), list) else []
+    index_rows: list[tuple[str, str, str, str]] = []
+    for r_i, rev in enumerate(reviewers, start=1):
+        if not isinstance(rev, dict):
+            continue
+        r_name = str(rev.get("name") or f"Reviewer {r_i}")
+        for p_i, pt in enumerate(rev.get("points") or [], start=1):
+            if not isinstance(pt, dict):
+                continue
+            pid = str(pt.get("id") or f"R{r_i}.C{p_i}")
+            loc = str(pt.get("location") or "—")
+            st = str(pt.get("status") or "Revised")
+            index_rows.append((pid, r_name, loc, st))
+
+    if index_rows and not reb_compact:
+        lines.extend([
+            "\\rebsection{Summary of Revisions}",
+            "\\begin{center}",
+            "\\small",
+            "\\begin{tabular}{p{0.14\\linewidth}p{0.20\\linewidth}p{0.42\\linewidth}p{0.15\\linewidth}}",
+            "\\toprule",
+            "\\textbf{Point ID} & \\textbf{Reviewer} & \\textbf{Location in Manuscript} & \\textbf{Status} \\\\",
+            "\\midrule",
+        ])
+        for pid, r_name, loc, st in index_rows:
+            lines.append(
+                f"{_esc_tex(pid)} & {_esc_tex(r_name)} & {_esc_tex(loc)} & \\textbf{{{_esc_tex(st)}}} \\\\"
+            )
+        lines.extend([
+            "\\bottomrule",
+            "\\end{tabular}",
+            "\\end{center}\\vspace{4pt}",
+        ])
+
+    for r_i, rev in enumerate(reviewers, start=1):
+        if not isinstance(rev, dict):
+            continue
+        r_name = str(rev.get("name") or f"Reviewer {r_i}")
+        lines.append(f"\\rebsection{{Response to {_esc_tex(r_name)}}}")
+        if rev.get("summary"):
+            lines.append(inline_fn(rev["summary"]) + "\\par\\vspace{3pt}")
+        for p_i, pt in enumerate(rev.get("points") or [], start=1):
+            if not isinstance(pt, dict):
+                continue
+            pid = str(pt.get("id") or f"R{r_i}.C{p_i}")
+            loc = str(pt.get("location") or "").strip()
+            st = str(pt.get("status") or "Revised").strip()
+            hdr_parts = [f"Comment {pid}"]
+            if st:
+                hdr_parts.append(f"[{st}]")
+            if loc:
+                hdr_parts.append(f"({loc})")
+            lines.append(f"\\rebcomment{{{_esc_tex(' '.join(hdr_parts))}}}{{{inline_fn(pt.get('comment') or '')}}}")
+            resp_txt = pt.get("response") or ""
+            if resp_txt:
+                lines.append(f"\\noindent\\textbf{{\\color{{yfAccentDark}}Author Response:}} {inline_fn(resp_txt)}\\par")
+            _append_media(pt)
+            rev_txt = pt.get("revision") or ""
+            if rev_txt:
+                rev_hdr = f"Revised Manuscript Excerpt ({loc})" if loc else "Revised Manuscript Excerpt"
+                lines.append(f"\\rebrevision{{{_esc_tex(rev_hdr)}}}{{{inline_fn(rev_txt)}}}")
+    return lines
+
+
 def _stage_beamer_image(raw_path: Any, out_dir: Path) -> str:
     """将幻灯片引用的本地图片安全复制到工程 figures/ 目录并返回 POSIX 相对路径。"""
     s = str(raw_path or "").strip()
@@ -1473,52 +1963,7 @@ def _generate_latex_project_impl(
         reb_journal = _esc_tex(spec.get("journal") or "")
         reb_hdr_l = " · ".join(x for x in (reb_journal, reb_ms_id) if x) or "Response to Reviewers"
         reb_hdr_r = _esc_tex(_smart_short_title(str(spec.get("title") or "Point-by-Point Response"), max_len=40))
-        preamble = (
-            "\\documentclass[10.5pt,a4paper]{article}\n"
-            + cjk_pkg
-            + "\\usepackage[top=2.1cm,bottom=2.1cm,left=2.1cm,right=2.1cm,headheight=14pt]{geometry}\n"
-            + "\\usepackage{amsmath,amssymb,booktabs,graphicx,xcolor,hyperref,caption,fancyhdr,setspace}\n"
-            + "\\input{yf-colors.tex}\n"
-            + "\\definecolor{rebCommentBar}{HTML}{4A6B8A}\n"
-            + "\\definecolor{rebCommentBg}{HTML}{F3F6FA}\n"
-            + "\\definecolor{rebRevisionBar}{HTML}{B85D3B}\n"
-            + "\\definecolor{rebRevisionBg}{HTML}{FBF5F2}\n"
-            + "\\setlength{\\parindent}{0pt}\n"
-            + "\\setlength{\\parskip}{4pt}\n"
-            + "\\setstretch{1.22}\n"
-            + "\\pagestyle{fancy}\n"
-            + "\\fancyhf{}\n"
-            + f"\\fancyhead[L]{{\\footnotesize\\color{{yfMuted}}{reb_hdr_l}}}\n"
-            + f"\\fancyhead[R]{{\\footnotesize\\color{{yfMuted}}{reb_hdr_r}}}\n"
-            + "\\fancyfoot[C]{\\footnotesize\\color{yfMuted}Page \\thepage}\n"
-            + "\\renewcommand{\\headrulewidth}{0.4pt}\n"
-            + "\\renewcommand{\\footrulewidth}{0pt}\n"
-            + "\\hypersetup{colorlinks=true,linkcolor=yfAccentDark,citecolor=yfAccentDark,urlcolor=yfAccentDark}\n"
-            + "\\captionsetup{font=small,labelfont=bf}\n"
-            + "\\newcommand{\\rebsection}[1]{%\n"
-            + "  \\par\\vspace{10pt}{\\large\\bfseries\\color{yfAccentDark}#1}\\par\\vspace{2pt}{\\color{yfAccent}\\hrule height 0.8pt}\\vspace{5pt}%\n"
-            + "}\n"
-            + "\\newcommand{\\rebcomment}[2]{%\n"
-            + "  \\par\\vspace{4pt}\\noindent\n"
-            + "  {\\color{rebCommentBar}\\vrule width 2.6pt}%\n"
-            + "  \\colorbox{rebCommentBg}{%\n"
-            + "    \\parbox{\\dimexpr\\linewidth-2.6pt-2\\fboxsep\\relax}{%\n"
-            + "      {\\footnotesize\\bfseries\\color{rebCommentBar}#1}\\par\\vspace{2pt}%\n"
-            + "      {\\small\\color{yfInk}#2}%\n"
-            + "    }%\n"
-            + "  }\\par\\vspace{4pt}%\n"
-            + "}\n"
-            + "\\newcommand{\\rebrevision}[2]{%\n"
-            + "  \\par\\vspace{3pt}\\noindent\n"
-            + "  {\\color{rebRevisionBar}\\vrule width 2.6pt}%\n"
-            + "  \\colorbox{rebRevisionBg}{%\n"
-            + "    \\parbox{\\dimexpr\\linewidth-2.6pt-2\\fboxsep\\relax}{%\n"
-            + "      {\\footnotesize\\bfseries\\color{rebRevisionBar}#1}\\par\\vspace{2pt}%\n"
-            + "      {\\small\\itshape\\color{yfInk}#2}%\n"
-            + "    }%\n"
-            + "  }\\par\\vspace{5pt}%\n"
-            + "}\n"
-        )
+        preamble = _build_rebuttal_preamble_tex(spec, cjk_pkg=cjk_pkg, reb_hdr_l=reb_hdr_l, reb_hdr_r=reb_hdr_r)
     elif tpl == "academic-beamer":
         beamer_cjk = (
             "\\usepackage{xeCJK}\n"
@@ -2487,101 +2932,17 @@ def _generate_latex_project_impl(
             doc_lines.append(f"\\noindent{{\\small\\color{{yfInk}}{_inline(summary_raw)}}}\\par\\vspace{{4pt}}")
         doc_lines.extend(_render_academic_cv_body_tex(spec, has_cjk=has_cjk, inline_fn=_inline))
     elif tpl == "rebuttal":
-        blind_mode = str(spec.get("blind_mode") or "single-blind").strip().lower()
-        is_double_blind = blind_mode in ("double-blind", "double", "anonymous", "blind")
-        reb_ms_id = _esc_tex(spec.get("manuscript_id") or "")
-        reb_journal = _esc_tex(spec.get("journal") or "")
-        reb_author_clean = re.sub(r"\s*\\and\s*", ", ", authors_tex)
-        reb_author_line = "Anonymous Authors" if is_double_blind else reb_author_clean
-        reb_affil_line = "" if is_double_blind else affil
-        meta_bits: list[str] = []
-        if reb_journal:
-            meta_bits.append(f"\\textbf{{Journal / Venue:}} {reb_journal}")
-        if reb_ms_id:
-            meta_bits.append(f"\\textbf{{Manuscript ID:}} {reb_ms_id}")
-        if date_str:
-            meta_bits.append(f"\\textbf{{Date:}} {date_str}")
-        doc_lines.extend([
-            "\\begin{document}",
-            "{\\centering\\small\\bfseries\\color{yfAccentDark} POINT-BY-POINT RESPONSE TO REVIEWERS\\par}",
-            f"\\vspace{{4pt}}{{\\centering\\Large\\bfseries\\color{{yfInk}} {title}\\par}}",
-            (
-                "\\vspace{4pt}{\\centering\\footnotesize\\color{yfMuted} "
-                + " \\;\\textbar\\; ".join(meta_bits)
-                + "\\par}"
-            ) if meta_bits else "",
-            f"\\vspace{{3pt}}{{\\centering\\small\\color{{yfInk}} {reb_author_line}\\par}}" if reb_author_line else "",
-            f"\\vspace{{1pt}}{{\\centering\\footnotesize\\color{{yfMuted}} {reb_affil_line}\\par}}" if reb_affil_line else "",
-            "\\vspace{6pt}{\\color{yfAccent}\\hrule height 1.0pt}\\vspace{8pt}",
-        ])
-
-        cover_raw = spec.get("cover_letter")
-        if cover_raw:
-            doc_lines.append("\\rebsection{Cover Letter to the Editor}")
-            cover_paras = cover_raw if isinstance(cover_raw, list) else [p.strip() for p in str(cover_raw).split("\n\n") if p.strip()]
-            for cp in cover_paras:
-                doc_lines.append(_inline(cp) + "\\par")
-
-        reviewers = spec.get("reviewers") if isinstance(spec.get("reviewers"), list) else []
-        index_rows: list[tuple[str, str, str, str]] = []
-        for r_i, rev in enumerate(reviewers, start=1):
-            if not isinstance(rev, dict):
-                continue
-            r_name = str(rev.get("name") or f"Reviewer {r_i}")
-            for p_i, pt in enumerate(rev.get("points") or [], start=1):
-                if not isinstance(pt, dict):
-                    continue
-                pid = str(pt.get("id") or f"R{r_i}.C{p_i}")
-                loc = str(pt.get("location") or "—")
-                st = str(pt.get("status") or "Revised")
-                index_rows.append((pid, r_name, loc, st))
-
-        if index_rows:
-            doc_lines.extend([
-                "\\rebsection{Summary of Revisions}",
-                "\\begin{center}",
-                "\\small",
-                "\\begin{tabular}{p{0.14\\linewidth}p{0.20\\linewidth}p{0.42\\linewidth}p{0.15\\linewidth}}",
-                "\\toprule",
-                "\\textbf{Point ID} & \\textbf{Reviewer} & \\textbf{Location in Manuscript} & \\textbf{Status} \\\\",
-                "\\midrule",
-            ])
-            for pid, r_name, loc, st in index_rows:
-                doc_lines.append(
-                    f"{_esc_tex(pid)} & {_esc_tex(r_name)} & {_esc_tex(loc)} & \\textbf{{{_esc_tex(st)}}} \\\\"
-                )
-            doc_lines.extend([
-                "\\bottomrule",
-                "\\end{tabular}",
-                "\\end{center}\\vspace{4pt}",
-            ])
-
-        for r_i, rev in enumerate(reviewers, start=1):
-            if not isinstance(rev, dict):
-                continue
-            r_name = str(rev.get("name") or f"Reviewer {r_i}")
-            doc_lines.append(f"\\rebsection{{Response to {_esc_tex(r_name)}}}")
-            if rev.get("summary"):
-                doc_lines.append(_inline(rev["summary"]) + "\\par\\vspace{3pt}")
-            for p_i, pt in enumerate(rev.get("points") or [], start=1):
-                if not isinstance(pt, dict):
-                    continue
-                pid = str(pt.get("id") or f"R{r_i}.C{p_i}")
-                loc = str(pt.get("location") or "").strip()
-                st = str(pt.get("status") or "Revised").strip()
-                hdr_parts = [f"Comment {pid}"]
-                if st:
-                    hdr_parts.append(f"[{st}]")
-                if loc:
-                    hdr_parts.append(f"({loc})")
-                doc_lines.append(f"\\rebcomment{{{_esc_tex(' '.join(hdr_parts))}}}{{{_inline(pt.get('comment') or '')}}}")
-                resp_txt = pt.get("response") or ""
-                if resp_txt:
-                    doc_lines.append(f"\\noindent\\textbf{{\\color{{yfAccentDark}}Author Response:}} {_inline(resp_txt)}\\par")
-                rev_txt = pt.get("revision") or ""
-                if rev_txt:
-                    rev_hdr = f"Revised Manuscript Excerpt ({loc})" if loc else "Revised Manuscript Excerpt"
-                    doc_lines.append(f"\\rebrevision{{{_esc_tex(rev_hdr)}}}{{{_inline(rev_txt)}}}")
+        doc_lines.extend(
+            _render_rebuttal_body_tex(
+                spec,
+                out_dir=out_dir,
+                title=title,
+                authors_tex=authors_tex,
+                affil=affil,
+                date_str=date_str,
+                inline_fn=_inline,
+            )
+        )
     elif tpl == "academic-beamer":
         beamer_author_clean = re.sub(r"\s*\\and\s*", ", ", authors_tex)
         doc_lines.extend(
@@ -2838,6 +3199,7 @@ def _compile_latex_impl(
     fallback_pdf: bool = False,
     out_pdf: Path | None = None,
     visual_audit: bool = False,
+    max_pages: int | None = None,
 ) -> dict[str, Any]:
     """双引擎编译：优先调用本机/运行时 Tectonic 或 XeLaTeX 真编译并解析编译日志；缺失编译器且开启 --fallback-pdf 时以同色板 HTML/Playwright 输出出版 PDF。"""
     lint = lint_latex(tex_path)
@@ -2926,6 +3288,20 @@ def _compile_latex_impl(
                 "audit": audit,
             }
             res["ok"] = res["ok"] and va_ok
+        eff_max_pages = max_pages
+        if eff_max_pages is None and spec_path and spec_path.is_file():
+            try:
+                _sp = json.loads(spec_path.read_text(encoding="utf-8-sig"))
+                if isinstance(_sp, dict):
+                    eff_max_pages = _resolve_rebuttal_max_pages(_sp)
+            except Exception:
+                eff_max_pages = None
+        if eff_max_pages is None:
+            eff_max_pages = _extract_rebuttal_max_pages_from_tex(tex_path)
+        if eff_max_pages is not None and target_pdf.is_file():
+            pg_check = _check_rebuttal_pdf_pages(target_pdf, eff_max_pages)
+            if pg_check is not None:
+                res["rebuttal_page_check"] = pg_check
         return res
 
     if fallback_pdf and spec_path and spec_path.is_file():
@@ -2944,6 +3320,13 @@ def _compile_latex_impl(
             fb_res["visual_audit"] = pdf_res["visual_audit"]
         if "preview_pages" in pdf_res:
             fb_res["preview_pages"] = pdf_res["preview_pages"]
+        eff_mp = max_pages if max_pages is not None else (_resolve_rebuttal_max_pages(spec) if isinstance(spec, dict) else None)
+        if eff_mp is None:
+            eff_mp = _extract_rebuttal_max_pages_from_tex(tex_path)
+        if eff_mp is not None and target_pdf.is_file():
+            pg_chk = _check_rebuttal_pdf_pages(target_pdf, eff_mp)
+            if pg_chk is not None:
+                fb_res["rebuttal_page_check"] = pg_chk
         return fb_res
 
     return {
@@ -3246,6 +3629,7 @@ def compile_latex(
     fallback_pdf: bool = False,
     out_pdf: Path | None = None,
     visual_audit: bool = False,
+    max_pages: int | None = None,
     sarif_out: Path | None = None,
 ) -> dict[str, Any]:
     """双引擎编译封装：支持将 lint 与编译日志诊断统一导出为 OASIS SARIF 2.1.0。"""
@@ -3255,6 +3639,7 @@ def compile_latex(
         fallback_pdf=fallback_pdf,
         out_pdf=out_pdf,
         visual_audit=visual_audit,
+        max_pages=max_pages,
     )
     if sarif_out is not None:
         lint_obj = res.get("lint") if isinstance(res.get("lint"), dict) else {}
@@ -3291,7 +3676,16 @@ def main(argv: list[str] | None = None) -> int:
     p_build.add_argument("--fallback-pdf", action="store_true")
     p_build.add_argument("--out", type=Path)
     p_build.add_argument("--visual-audit", action="store_true", help="编译成功后对输出 PDF 执行逐页栅格化与灰度视觉审计")
+    p_build.add_argument("--max-pages", type=int, default=None, help="可选：校验 Rebuttal PDF 页数上限")
     p_build.add_argument("--sarif", type=Path, default=None, help="可选：导出 OASIS SARIF 2.1.0 诊断报告路径")
+
+    p_diff = sub.add_parser("diff", help="纯 Python 零 Perl 论文修订比对（保护数学公式，输出蓝增红删修订稿与摘要）")
+    p_diff.add_argument("old_tex", type=Path, help="旧版 .tex 稿件")
+    p_diff.add_argument("new_tex", type=Path, help="新版 .tex 稿件")
+    p_diff.add_argument("--out", type=Path, required=True, help="输出带修订标记的 .tex 路径")
+    p_diff.add_argument("--compile-pdf", action="store_true", help="调用本地 Tectonic/XeLaTeX 直接编译为修订稿 PDF")
+    p_diff.add_argument("--report-json", type=Path, default=None, help="可选：输出按章节统计的变更摘要 JSON")
+    p_diff.add_argument("--report-md", type=Path, default=None, help="可选：输出按章节统计的 Markdown 变更清单")
 
     args = parser.parse_args(argv)
     if args.cmd == "generate":
@@ -3310,10 +3704,24 @@ def main(argv: list[str] | None = None) -> int:
             fallback_pdf=args.fallback_pdf,
             out_pdf=args.out,
             visual_audit=args.visual_audit,
+            max_pages=args.max_pages,
             sarif_out=args.sarif,
         )
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return 0 if res["ok"] else 1
+    if args.cmd == "diff":
+        import _revision_diff
+
+        res = _revision_diff.diff_latex_files(
+            args.old_tex,
+            args.new_tex,
+            args.out,
+            compile_pdf=args.compile_pdf,
+            report_json=args.report_json,
+            report_md=args.report_md,
+        )
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0 if res.get("ok") else 1
     return 0
 
 

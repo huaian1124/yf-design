@@ -3105,7 +3105,26 @@ def main(argv: list[str] | None = None) -> int:
     p_ext.add_argument("target", type=Path, help="要抽取的 .docx 路径")
     p_ext.add_argument("--out", type=Path, help="可选：将抽取结果 JSON 写入文件")
 
+    p_diff = sub.add_parser("diff", help="Compare two .docx files and write native OOXML tracked changes on a copy")
+    p_diff.add_argument("old_docx", type=Path)
+    p_diff.add_argument("new_docx", type=Path)
+    p_diff.add_argument("--out", type=Path, required=True)
+    p_diff.add_argument("--author", default="Author")
+    p_diff.add_argument("--report", type=Path, default=None)
+
     args = parser.parse_args(argv)
+    if args.cmd == "diff":
+        from _revision_diff import diff_docx_files
+
+        res = diff_docx_files(
+            args.old_docx,
+            args.new_docx,
+            args.out,
+            author=args.author,
+            report_json=args.report,
+        )
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0 if res["ok"] else 1
     if args.cmd == "build":
         spec = json.loads(args.spec.read_text(encoding="utf-8-sig"))
         res = build_docx(

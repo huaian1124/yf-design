@@ -37,4 +37,8 @@ python -X utf8 "<技能目录>/scripts/thesis_audit.py" dist/paper.docx --preset
 python -X utf8 "<技能目录>/scripts/thesis_audit.py" blind-audit dist/paper.docx --terms "作者名,高校名" --report-html dist/blind_report.html --json
 python -X utf8 "<技能目录>/scripts/thesis_audit.py" anonymize dist/paper.docx --out dist/paper_blind.docx --terms "作者名,高校名" --json
 python -X utf8 "<技能目录>/scripts/thesis_fixer.py" legacy.docx --out dist/legacy_fixed.docx --preset cn-thesis-fudan --fix-cjk --html dist/fix_compare.html
+python -X utf8 "<技能目录>/scripts/docx_builder.py" diff old.docx new.docx --out dist/marked_rev.docx --report dist/diff_summary.json
+python -X utf8 "<技能目录>/scripts/paper_ingest.py" submit-pack dist/paper.docx --venue nature --source-data dist/source_data.xlsx --out-dir dist/submit --sarif dist/submit/readiness.sarif.json --strict
 ```
+
+> 修订比对与投稿门禁（v5.44.0）：`docx_builder.py diff` 自动比对新旧 `.docx` 并写入原生 OOXML `<w:ins>`/`<w:del>` 追踪修订（无损保护 OMML 公式）；`submit-pack` 支持 `.docx`/`.pdf` 主稿，联合 `thesis_audit.audit_docx` / `audit_double_blind`、`pub_audit`、`_figure_audit` 与 `gbt7714.cross_check_citations` 输出 `READY`/`NEEDS_REVISION`/`BLOCKED` 判定、洁净 `package/` + SHA-256 清单 + ZIP、离线双模式 HTML 证书与 SARIF 2.1.0。

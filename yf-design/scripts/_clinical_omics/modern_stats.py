@@ -39,6 +39,581 @@ def _clean_finite_1d(vals: Any) -> np.ndarray:
     return arr[np.isfinite(arr)]
 
 
+def _normalize_opt_goal(raw: Any, default: str = "max") -> str:
+    """标准化优化目标方向为 'min' 或 'max'。"""
+    if raw is None or str(raw).strip() == "":
+        return default
+    s = str(raw).lower().strip()
+    if s in ("min", "minimize", "lower", "low", "smaller"):
+        return "min"
+    if s in ("max", "maximize", "higher", "high", "larger"):
+        return "max"
+    raise ValueError(f"不支持的优化方向：{raw}（可选 'min' / 'max'）")
+
+
+def _compute_pareto_indices(xs: np.ndarray, ys: np.ndarray, x_goal: str, y_goal: str) -> list[int]:
+    """精确计算二维 Pareto 非支配前沿点索引（支持 4 种 min/max 组合方向）。"""
+    tx = xs if x_goal == "max" else -xs
+    ty = ys if y_goal == "max" else -ys
+    n = len(xs)
+    frontier: list[int] = []
+    for i in range(n):
+        dominated = False
+        for j in range(n):
+            if i == j:
+                continue
+            if tx[j] >= tx[i] and ty[j] >= ty[i] and (tx[j] > tx[i] or ty[j] > ty[i]):
+                dominated = True
+                break
+        if not dominated:
+            frontier.append(i)
+    frontier.sort(key=lambda idx: (float(xs[idx]), float(ys[idx])))
+    return frontier
+
+
+def draw_pareto_frontier_panel(
+    ax,
+    panel: dict[str, Any],
+    colors: list[str] | None = None,
+    theme: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """绘制顶刊级 AI/ML 帕累托前沿分析图（支持 4 向目标、支配域阴影、气泡大小、星标高亮与斥力避让）。"""
+    series_colors, resolved_theme = _resolve_colors_and_theme(colors, theme)
+    bg = resolved_theme["bg"]
+    ink = resolved_theme["ink"]
+    sec = resolved_theme["semantic"]["text_secondary"]
+    border_col = resolved_theme["semantic"]["border_subtle"]
+    accent = resolved_theme["accent"]
+
+    x_goal = _normalize_opt_goal(panel.get("x_goal"), default="max")
+    y_goal = _normalize_opt_goal(panel.get("y_goal"), default="max")
+    xlabel = str(panel.get("xlabel") or "X Metric")
+    ylabel = str(panel.get("ylabel") or "Y Metric")
+    title = str(panel.get("title") or "")
+    show_dominated = bool(panel.get("show_dominated_region", True))
+    show_gain_callouts = bool(panel.get("show_gain_callouts", True))
+
+    raw_points = panel.get("points")
+    points: list[dict[str, Any]] = []
+    if isinstance(raw_points, list) and raw_points:
+        for idx, pt in enumerate(raw_points):
+            if not isinstance(pt, dict):
+                continue
+            xv = float(pt["x"])
+            yv = float(pt["y"])
+            if not (math.isfinite(xv) and math.isfinite(yv)):
+                continue
+            points.append({
+                "name": str(pt.get("name") or pt.get("label") or f"P{idx + 1}"),
+                "x": xv,
+                "y": yv,
+                "size": pt.get("size"),
+                "group": str(pt["group"]) if pt.get("group") is not None else None,
+                "color": pt.get("color"),
+                "is_ours": bool(pt.get("is_ours") or pt.get("highlight")),
+            })
+    elif panel.get("x") is not None and panel.get("y") is not None:
+        xs_in = list(panel["x"])
+        ys_in = list(panel["y"])
+        raw_names = panel.get("labels") if panel.get("labels") is not None else panel.get("names")
+        names_in = list(raw_names) if raw_names is not None else [f"P{i + 1}" for i in range(len(xs_in))]
+        sizes_in = list(panel["sizes"]) if panel.get("sizes") is not None else []
+        groups_in = list(panel["groups"]) if panel.get("groups") is not None else []
+        raw_ours = panel.get("is_ours") if panel.get("is_ours") is not None else panel.get("highlight")
+        ours_in = list(raw_ours) if raw_ours is not None else []
+        for idx, (xv_raw, yv_raw) in enumerate(zip(xs_in, ys_in)):
+            xv, yv = float(xv_raw), float(yv_raw)
+            if not (math.isfinite(xv) and math.isfinite(yv)):
+                continue
+            points.append({
+                "name": str(names_in[idx]) if idx < len(names_in) else f"P{idx + 1}",
+                "x": xv,
+                "y": yv,
+                "size": sizes_in[idx] if idx < len(sizes_in) else None,
+                "group": str(groups_in[idx]) if idx < len(groups_in) else None,
+                "color": None,
+                "is_ours": bool(ours_in[idx]) if idx < len(ours_in) else False,
+            })
+
+    if len(points) < 2:
+        raise ValueError("pareto_frontier 图表至少需要 2 个有效数据点")
+
+    xs = np.array([p["x"] for p in points], dtype=float)
+    ys = np.array([p["y"] for p in points], dtype=float)
+    frontier_idxs = _compute_pareto_indices(xs, ys, x_goal, y_goal)
+    frontier_set = set(frontier_idxs)
+    frontier_names = [points[i]["name"] for i in frontier_idxs]
+    highlight_names = [p["name"] for p in points if p["is_ours"]]
+
+    raw_sizes = [float(p["size"]) for p in points if p["size"] is not None and math.isfinite(float(p["size"]))]
+    has_sizes = len(raw_sizes) == len(points) and (max(raw_sizes) > min(raw_sizes))
+    if has_sizes:
+        s_min, s_max = min(raw_sizes), max(raw_sizes)
+        marker_areas = [
+            48.0 + 250.0 * (float(p["size"]) - s_min) / max(s_max - s_min, 1e-12)
+            for p in points
+        ]
+    else:
+        marker_areas = [78.0] * len(points)
+
+    uniq_groups: list[str] = []
+    for p in points:
+        if p["group"] and p["group"] not in uniq_groups:
+            uniq_groups.append(p["group"])
+    grp_colors: dict[str, str] = {
+        g: series_colors[gi % len(series_colors)] for gi, g in enumerate(uniq_groups)
+    }
+
+    x_min, x_max = float(np.min(xs)), float(np.max(xs))
+    y_min, y_max = float(np.min(ys)), float(np.max(ys))
+    x_span = max(x_max - x_min, abs(x_max) * 0.1, 1e-6)
+    y_span = max(y_max - y_min, abs(y_max) * 0.1, 1e-6)
+    xlim_lo, xlim_hi = x_min - x_span * 0.16, x_max + x_span * 0.22
+    ylim_lo, ylim_hi = y_min - y_span * 0.16, y_max + y_span * 0.24
+
+    ax.set_facecolor(bg)
+    fx = [float(xs[i]) for i in frontier_idxs]
+    fy = [float(ys[i]) for i in frontier_idxs]
+
+    if show_dominated and len(frontier_idxs) >= 1:
+        x_bad = xlim_lo if x_goal == "max" else xlim_hi
+        y_bad = ylim_lo if y_goal == "max" else ylim_hi
+        if x_goal == "max":
+            ordered_f = sorted(zip(fx, fy), key=lambda t: t[0])
+            poly_x = [x_bad, x_bad]
+            poly_y = [y_bad, ordered_f[0][1]]
+            for k in range(len(ordered_f)):
+                cx, cy = ordered_f[k]
+                poly_x.append(cx)
+                poly_y.append(cy)
+                if k + 1 < len(ordered_f):
+                    poly_x.append(cx)
+                    poly_y.append(ordered_f[k + 1][1])
+            poly_x.append(ordered_f[-1][0])
+            poly_y.append(y_bad)
+        else:
+            ordered_f = sorted(zip(fx, fy), key=lambda t: t[0], reverse=True)
+            poly_x = [x_bad, x_bad]
+            poly_y = [y_bad, ordered_f[0][1]]
+            for k in range(len(ordered_f)):
+                cx, cy = ordered_f[k]
+                poly_x.append(cx)
+                poly_y.append(cy)
+                if k + 1 < len(ordered_f):
+                    poly_x.append(cx)
+                    poly_y.append(ordered_f[k + 1][1])
+            poly_x.append(ordered_f[-1][0])
+            poly_y.append(y_bad)
+        ax.fill(poly_x, poly_y, color=border_col, alpha=0.22, zorder=0.5, label="Dominated region")
+
+    ax.plot(
+        fx,
+        fy,
+        color=accent,
+        linewidth=1.8,
+        linestyle="-",
+        alpha=0.88,
+        zorder=2.5,
+        label="Pareto frontier",
+    )
+
+    for i, p in enumerate(points):
+        is_f = i in frontier_set
+        is_o = p["is_ours"]
+        p_col = str(p["color"]) if p["color"] else (grp_colors.get(p["group"]) if p["group"] else (accent if (is_f or is_o) else sec))
+        if is_o:
+            ax.scatter(
+                [p["x"]],
+                [p["y"]],
+                s=max(160.0, marker_areas[i] * 1.65),
+                marker="*",
+                color=p_col,
+                edgecolors="white",
+                linewidths=1.0,
+                zorder=5.0,
+            )
+        else:
+            ax.scatter(
+                [p["x"]],
+                [p["y"]],
+                s=marker_areas[i],
+                marker="o",
+                color=p_col,
+                alpha=0.92 if is_f else 0.72,
+                edgecolors=ink if is_f else "white",
+                linewidths=1.05 if is_f else 0.75,
+                zorder=4.0 if is_f else 3.2,
+            )
+
+    non_ours_frontier = [points[i] for i in frontier_idxs if not points[i]["is_ours"]]
+    if show_gain_callouts and non_ours_frontier:
+        for p in points:
+            if not p["is_ours"]:
+                continue
+            ref = min(
+                non_ours_frontier,
+                key=lambda q: ((p["x"] - q["x"]) / x_span) ** 2 + ((p["y"] - q["y"]) / y_span) ** 2,
+            )
+            ax.plot(
+                [ref["x"], p["x"]],
+                [ref["y"], p["y"]],
+                color=accent,
+                linestyle="--",
+                linewidth=0.9,
+                alpha=0.65,
+                zorder=2.2,
+            )
+            dy = p["y"] - ref["y"]
+            dx = p["x"] - ref["x"]
+            mid_x = (p["x"] + ref["x"]) * 0.5
+            mid_y = (p["y"] + ref["y"]) * 0.5
+            if abs(dy) / y_span >= abs(dx) / x_span:
+                gain_txt = f"\u0394y = {_fmt_signed(dy, 2)}"
+            else:
+                gain_txt = f"\u0394x = {_fmt_signed(dx, 2)}"
+            ax.text(
+                mid_x,
+                mid_y,
+                gain_txt,
+                fontsize=6.7,
+                color=accent,
+                ha="center",
+                va="center",
+                bbox={"boxstyle": "round,pad=0.16", "fc": bg, "ec": border_col, "lw": 0.45, "alpha": 0.88},
+                zorder=4.6,
+            )
+
+    for i, p in enumerate(points):
+        is_o = p["is_ours"]
+        is_f = i in frontier_set
+        near_right = p["x"] > x_min + 0.85 * x_span
+        near_left = p["x"] < x_min + 0.04 * x_span
+        near_top = p["y"] > y_min + 0.88 * y_span
+        near_bottom = p["y"] < y_min + 0.08 * y_span
+        if is_f:
+            # 将帕累托前沿标签置于非支配空白侧，避免与前沿连线相交
+            prefer_left = (x_goal == "min" and not near_left) or near_right
+            prefer_up = (y_goal == "max" and not near_top) or near_bottom
+            ox = -8 if prefer_left else 8
+            oy = 8 if prefer_up else -11
+            ha_lbl = "right" if prefer_left else "left"
+        else:
+            ox = -6 if near_right else 6
+            oy = -10
+            ha_lbl = "right" if near_right else "left"
+        ax.annotate(
+            _sanitize(p["name"]),
+            xy=(p["x"], p["y"]),
+            xytext=(ox, oy),
+            textcoords="offset points",
+            ha=ha_lbl,
+            fontsize=7.6 if is_o else 7.0,
+            fontweight="bold" if (is_o or is_f) else "normal",
+            color=ink if (is_o or is_f) else sec,
+            zorder=5.5,
+        )
+
+    ax.set_xlim(xlim_lo, xlim_hi)
+    ax.set_ylim(ylim_lo, ylim_hi)
+    arrow_x = "\u2192 higher better" if x_goal == "max" else "\u2190 lower better"
+    arrow_y = "\u2191 higher better" if y_goal == "max" else "\u2193 lower better"
+    ax.set_xlabel(_sanitize(f"{xlabel}  ({arrow_x})" if panel.get("show_goal_hint", True) else xlabel), fontsize=9.0, color=ink)
+    ax.set_ylabel(_sanitize(f"{ylabel}  ({arrow_y})" if panel.get("show_goal_hint", True) else ylabel), fontsize=9.0, color=ink)
+    ax.spines["top"].set_visible(False)
+    ax.spines["right"].set_visible(False)
+    ax.spines["left"].set_color(ink)
+    ax.spines["bottom"].set_color(ink)
+    ax.spines["left"].set_linewidth(0.85)
+    ax.spines["bottom"].set_linewidth(0.85)
+    ax.grid(True, linestyle="--", linewidth=0.5, alpha=0.22, color=border_col)
+    ax.tick_params(labelsize=8.0, colors=ink)
+
+    if uniq_groups:
+        from matplotlib.lines import Line2D
+        handles = [
+            Line2D([0], [0], marker="o", color="none", markerfacecolor=grp_colors[g], markeredgecolor="white", markersize=6.5, label=_sanitize(g))
+            for g in uniq_groups
+        ]
+        handles.append(Line2D([0], [0], color=accent, linewidth=1.8, label="Pareto frontier"))
+        ax.legend(handles=handles, frameon=False, fontsize=7.2, loc="best")
+    else:
+        ax.legend(frameon=False, fontsize=7.2, loc="best")
+
+    if title:
+        ax.set_title(_sanitize(title), fontsize=11.0, fontweight="bold", pad=8, loc="left")
+
+    try:
+        import _figure_audit
+        fig_ref = getattr(ax, "figure", None)
+        if fig_ref is not None and getattr(fig_ref, "canvas", None) is not None and len(getattr(fig_ref, "axes", [])) == 1:
+            _figure_audit.repel_figure_labels(fig_ref, max_iter=120, draw_leaders=True)
+    except Exception:
+        pass
+
+    stats_summary: dict[str, Any] = {
+        "type": "pareto_frontier",
+        "x_goal": x_goal,
+        "y_goal": y_goal,
+        "pareto_frontier_names": frontier_names,
+        "n_points": len(points),
+        "n_frontier": len(frontier_idxs),
+        "highlight_names": highlight_names,
+        "frontier_points": [
+            {"name": points[i]["name"], "x": points[i]["x"], "y": points[i]["y"]}
+            for i in frontier_idxs
+        ],
+    }
+    return {
+        "pareto_frontier_names": frontier_names,
+        "n_points": len(points),
+        "n_frontier": len(frontier_idxs),
+        "stats": stats_summary,
+        "brackets": [],
+    }
+
+
+def _fit_power_law_bootstrap(
+    xs: np.ndarray,
+    ys: np.ndarray,
+    grid_x: np.ndarray,
+    *,
+    n_bootstrap: int = 400,
+    ci_level: float = 0.95,
+    seed: int = 42,
+) -> dict[str, Any]:
+    """在 log-log 空间拟合幂律 y = a * x^alpha 并执行确定性 Bootstrap 置信区间估计。"""
+    log_x = np.log(xs)
+    log_y = np.log(ys)
+    if float(np.ptp(log_x)) < 1e-12:
+        raise ValueError("scaling_law 的自变量 x 至少需要两个不同的正值以拟合幂律斜率")
+    slope, intercept = np.polyfit(log_x, log_y, 1)
+    alpha = float(slope)
+    a_coef = float(math.exp(intercept))
+    pred_log_y = intercept + slope * log_x
+    ss_res = float(np.sum((log_y - pred_log_y) ** 2))
+    ss_tot = float(np.sum((log_y - np.mean(log_y)) ** 2))
+    r2 = 1.0 - (ss_res / ss_tot) if ss_tot > 1e-18 else 1.0
+
+    log_grid = np.log(grid_x)
+    y_fit = np.exp(intercept + slope * log_grid)
+
+    rng = np.random.default_rng(seed)
+    n = len(xs)
+    boot_preds: list[np.ndarray] = []
+    boot_alphas: list[float] = []
+    if n >= 3 and n_bootstrap > 0:
+        for _ in range(n_bootstrap):
+            idx = rng.integers(0, n, size=n)
+            bx = log_x[idx]
+            if np.ptp(bx) < 1e-12:
+                continue
+            bs, bi = np.polyfit(bx, log_y[idx], 1)
+            boot_alphas.append(float(bs))
+            boot_preds.append(np.exp(bi + bs * log_grid))
+
+    tail = (1.0 - ci_level) * 50.0
+    if boot_preds:
+        arr_p = np.vstack(boot_preds)
+        ci_low = np.percentile(arr_p, tail, axis=0)
+        ci_high = np.percentile(arr_p, 100.0 - tail, axis=0)
+        ci_low_alpha = float(np.percentile(boot_alphas, tail))
+        ci_high_alpha = float(np.percentile(boot_alphas, 100.0 - tail))
+    else:
+        ci_low = y_fit.copy()
+        ci_high = y_fit.copy()
+        ci_low_alpha = alpha
+        ci_high_alpha = alpha
+
+    return {
+        "alpha": alpha,
+        "a": a_coef,
+        "r2": float(r2),
+        "y_fit": y_fit,
+        "ci_low": ci_low,
+        "ci_high": ci_high,
+        "ci_low_alpha": ci_low_alpha,
+        "ci_high_alpha": ci_high_alpha,
+    }
+
+
+def draw_scaling_law_panel(
+    ax,
+    panel: dict[str, Any],
+    colors: list[str] | None = None,
+    theme: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """绘制顶刊级 AI/ML Scaling Law 双对数幂律拟合图（y = a*x^alpha + Bootstrap 95% CI + 虚线外推）。"""
+    series_colors, resolved_theme = _resolve_colors_and_theme(colors, theme)
+    bg = resolved_theme["bg"]
+    ink = resolved_theme["ink"]
+    border_col = resolved_theme["semantic"]["border_subtle"]
+
+    xlabel = str(panel.get("xlabel") or "Compute / Parameters (x)")
+    ylabel = str(panel.get("ylabel") or "Test Loss (y)")
+    title = str(panel.get("title") or "")
+    ci_level = float(panel.get("ci_level", 0.95))
+    n_bootstrap = int(panel.get("n_bootstrap", 400))
+    seed = int(panel.get("seed", 42))
+    global_extrap = panel.get("extrapolate_to")
+    show_equations = bool(panel.get("show_equations", True))
+
+    raw_series = panel.get("series")
+    if not raw_series:
+        if panel.get("x") is not None and panel.get("y") is not None:
+            raw_series = [{
+                "name": str(panel.get("name") or panel.get("label") or "Scaling fit"),
+                "x": panel.get("x"),
+                "y": panel.get("y"),
+                "extrapolate_to": global_extrap,
+            }]
+        else:
+            raise ValueError("scaling_law 图表需要非空 series 列表或成对的 x / y 数组")
+
+    markers = ("o", "s", "^", "D", "v", "P")
+    ax.set_facecolor(bg)
+    ax.set_xscale("log")
+    ax.set_yscale("log")
+
+    fitted_series_meta: list[dict[str, Any]] = []
+    for s_idx, s in enumerate(raw_series):
+        if not isinstance(s, dict):
+            continue
+        s_name = str(s.get("name") or s.get("label") or f"Series {s_idx + 1}")
+        xs_raw = np.asarray(s["x"] if s.get("x") is not None else [], dtype=float).ravel()
+        ys_raw = np.asarray(s["y"] if s.get("y") is not None else [], dtype=float).ravel()
+        n_pair = min(xs_raw.size, ys_raw.size)
+        mask = np.isfinite(xs_raw[:n_pair]) & np.isfinite(ys_raw[:n_pair]) & (xs_raw[:n_pair] > 0) & (ys_raw[:n_pair] > 0)
+        xs = xs_raw[:n_pair][mask]
+        ys = ys_raw[:n_pair][mask]
+        if xs.size < 2:
+            raise ValueError(f"scaling_law 序列 '{s_name}' 至少需要 2 个正有限数据点")
+
+        col = str(s.get("color") or series_colors[s_idx % len(series_colors)])
+        mk = str(s.get("marker") or markers[s_idx % len(markers)])
+        extrap_val = s.get("extrapolate_to", global_extrap)
+        extrap_to = float(extrap_val) if (extrap_val is not None and math.isfinite(float(extrap_val)) and float(extrap_val) > 0) else None
+
+        x_lo, x_hi = float(np.min(xs)), float(np.max(xs))
+        grid_x = np.geomspace(x_lo, x_hi, 80)
+        fit = _fit_power_law_bootstrap(
+            xs,
+            ys,
+            grid_x,
+            n_bootstrap=n_bootstrap,
+            ci_level=ci_level,
+            seed=seed + s_idx * 17,
+        )
+
+        ax.scatter(
+            xs,
+            ys,
+            s=46,
+            marker=mk,
+            color=col,
+            edgecolors="white",
+            linewidths=0.75,
+            zorder=4.0,
+        )
+
+        alpha_str = f"{fit['alpha']:.3f}".replace("-", "\u2212")
+        leg_label = (
+            f"{_sanitize(s_name)}\n$y = {fit['a']:.2g}x^{{{alpha_str}}}$ ($R^2={fit['r2']:.3f}$)"
+            if show_equations
+            else _sanitize(s_name)
+        )
+        ax.plot(grid_x, fit["y_fit"], color=col, linewidth=1.9, zorder=3.2, label=leg_label)
+        ax.fill_between(
+            grid_x,
+            fit["ci_low"],
+            fit["ci_high"],
+            color=col,
+            alpha=0.18,
+            linewidth=0.0,
+            zorder=2.0,
+        )
+
+        extrapolated_y: float | None = None
+        if extrap_to is not None:
+            extrapolated_y = float(fit["a"] * (extrap_to ** fit["alpha"]))
+            if extrap_to > x_hi:
+                ext_grid = np.geomspace(x_hi, extrap_to, 40)
+            elif extrap_to < x_lo:
+                ext_grid = np.geomspace(extrap_to, x_lo, 40)
+            else:
+                ext_grid = None
+            if ext_grid is not None:
+                ext_y = fit["a"] * (ext_grid ** fit["alpha"])
+                ax.plot(ext_grid, ext_y, color=col, linestyle="--", linewidth=1.45, alpha=0.82, zorder=2.8)
+                ax.scatter(
+                    [extrap_to],
+                    [extrapolated_y],
+                    s=44,
+                    marker="D",
+                    facecolors=bg,
+                    edgecolors=col,
+                    linewidths=1.2,
+                    zorder=4.2,
+                )
+
+        fitted_series_meta.append({
+            "name": s_name,
+            "alpha": fit["alpha"],
+            "a": fit["a"],
+            "r2": fit["r2"],
+            "n_points": int(xs.size),
+            "ci_low_alpha": fit["ci_low_alpha"],
+            "ci_high_alpha": fit["ci_high_alpha"],
+            "extrapolate_to": extrap_to,
+            "extrapolated_y": extrapolated_y,
+        })
+
+    ax.set_xlabel(_sanitize(xlabel), fontsize=9.0, color=ink)
+    ax.set_ylabel(_sanitize(ylabel), fontsize=9.0, color=ink)
+    ax.spines["top"].set_visible(False)
+    ax.spines["right"].set_visible(False)
+    ax.spines["left"].set_color(ink)
+    ax.spines["bottom"].set_color(ink)
+    ax.spines["left"].set_linewidth(0.85)
+    ax.spines["bottom"].set_linewidth(0.85)
+    ax.margins(x=0.10, y=0.12)
+    # 仅保留位于当前可见 log 坐标范围内的刻度标签，避免离轴 10^k 刻度被裁切检测误判
+    from matplotlib.ticker import FixedLocator, NullFormatter
+    x_lo_v, x_hi_v = ax.get_xlim()
+    y_lo_v, y_hi_v = ax.get_ylim()
+    y_in_ticks = [t for t in ax.get_yticks() if y_lo_v * 1.02 <= t <= y_hi_v * 0.98]
+    if len(y_in_ticks) < 3:
+        y_in_ticks = [float(v) for v in np.geomspace(y_lo_v * 1.06, y_hi_v * 0.94, 4)]
+        ax.yaxis.set_major_locator(FixedLocator(y_in_ticks))
+        ax.set_yticklabels([f"{v:.2g}" for v in y_in_ticks], fontsize=8.0, color=ink)
+        ax.yaxis.set_minor_formatter(NullFormatter())
+    else:
+        ax.yaxis.set_major_locator(FixedLocator(y_in_ticks))
+        ax.yaxis.set_minor_formatter(NullFormatter())
+    x_in_ticks = [t for t in ax.get_xticks() if x_lo_v * 1.02 <= t <= x_hi_v * 0.98]
+    if x_in_ticks:
+        ax.xaxis.set_major_locator(FixedLocator(x_in_ticks))
+        ax.xaxis.set_minor_formatter(NullFormatter())
+    ax.grid(True, which="major", linestyle="--", linewidth=0.55, alpha=0.25, color=border_col)
+    ax.grid(True, which="minor", linestyle=":", linewidth=0.35, alpha=0.14, color=border_col)
+    ax.tick_params(labelsize=8.0, colors=ink)
+    ax.legend(frameon=True, facecolor=bg, edgecolor=border_col, fontsize=6.8, loc="best")
+
+    if title:
+        ax.set_title(_sanitize(title), fontsize=11.0, fontweight="bold", pad=8, loc="left")
+
+    stats_summary: dict[str, Any] = {
+        "type": "scaling_law",
+        "n_bootstrap": n_bootstrap,
+        "ci_level": ci_level,
+        "series": fitted_series_meta,
+    }
+    return {
+        "series": fitted_series_meta,
+        "stats": stats_summary,
+        "brackets": [],
+    }
+
+
 def _normalize_superplot_groups(panel: dict[str, Any]) -> list[dict[str, Any]]:
     """标准化 SuperPlots 输入为 [{label, replicates: [{label, values}]}]。"""
     raw_groups = panel.get("groups") or []

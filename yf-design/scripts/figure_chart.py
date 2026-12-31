@@ -1438,6 +1438,75 @@ def _sanitize_sheet_name(raw: str, used: set[str]) -> str:
 def _extract_panel_source_rows(panel: dict[str, Any]) -> tuple[list[str], list[list[Any]], str]:
     """从单个面板 spec 中提取 Source Data 明细表格（headers, rows, variables_note）。"""
     kind = str(panel.get("type", "line")).lower().strip()
+
+    if kind == "clustermap" and panel.get("matrix") is not None:
+        raw_mat = panel["matrix"]
+        n_rows = len(raw_mat)
+        n_cols = len(raw_mat[0]) if n_rows > 0 else 0
+        row_labels = [str(x) for x in (panel["row_labels"] if panel.get("row_labels") is not None else [f"R{i + 1}" for i in range(n_rows)])]
+        col_labels = [str(x) for x in (panel["col_labels"] if panel.get("col_labels") is not None else [f"C{j + 1}" for j in range(n_cols)])]
+        headers = ["Row"] + col_labels
+        rows = [[row_labels[i] if i < len(row_labels) else f"R{i + 1}"] + list(r) for i, r in enumerate(raw_mat)]
+        return headers, rows, f"Raw matrix values ({n_rows} rows x {n_cols} cols)"
+
+    if kind == "pareto_frontier":
+        x_lbl = str(panel.get("xlabel") or "X")
+        y_lbl = str(panel.get("ylabel") or "Y")
+        headers = ["Name", x_lbl, y_lbl, "Size", "Group", "Highlight"]
+        rows = []
+        raw_pts = panel.get("points")
+        if isinstance(raw_pts, list) and raw_pts:
+            for idx, pt in enumerate(raw_pts):
+                if not isinstance(pt, dict):
+                    continue
+                rows.append([
+                    str(pt.get("name") or pt.get("label") or f"P{idx + 1}"),
+                    pt.get("x"),
+                    pt.get("y"),
+                    pt.get("size", ""),
+                    pt.get("group", ""),
+                    bool(pt.get("is_ours") or pt.get("highlight")),
+                ])
+        elif panel.get("x") is not None and panel.get("y") is not None:
+            xs = list(panel["x"])
+            ys = list(panel["y"])
+            raw_names = panel.get("labels") if panel.get("labels") is not None else panel.get("names")
+            names = list(raw_names) if raw_names is not None else [f"P{i + 1}" for i in range(len(xs))]
+            sizes = list(panel["sizes"]) if panel.get("sizes") is not None else []
+            grps = list(panel["groups"]) if panel.get("groups") is not None else []
+            raw_ours = panel.get("is_ours") if panel.get("is_ours") is not None else panel.get("highlight")
+            ours = list(raw_ours) if raw_ours is not None else []
+            for idx, (xv, yv) in enumerate(zip(xs, ys)):
+                rows.append([
+                    str(names[idx]) if idx < len(names) else f"P{idx + 1}",
+                    xv,
+                    yv,
+                    sizes[idx] if idx < len(sizes) else "",
+                    grps[idx] if idx < len(grps) else "",
+                    bool(ours[idx]) if idx < len(ours) else False,
+                ])
+        return headers, rows, f"Pareto optimization points ({x_lbl}, {y_lbl})"
+
+    if kind == "scaling_law":
+        x_lbl = str(panel.get("xlabel") or "X")
+        y_lbl = str(panel.get("ylabel") or "Y")
+        headers = ["Series", x_lbl, y_lbl]
+        rows = []
+        raw_series = panel.get("series")
+        if isinstance(raw_series, list) and raw_series:
+            for si, s in enumerate(raw_series):
+                if not isinstance(s, dict):
+                    continue
+                s_name = str(s.get("name") or s.get("label") or f"Series {si + 1}")
+                sx = s["x"] if s.get("x") is not None else []
+                sy = s["y"] if s.get("y") is not None else []
+                for xv, yv in zip(sx, sy):
+                    rows.append([s_name, xv, yv])
+        elif panel.get("x") is not None and panel.get("y") is not None:
+            s_name = str(panel.get("name") or panel.get("label") or "Scaling fit")
+            for xv, yv in zip(panel["x"], panel["y"]):
+                rows.append([s_name, xv, yv])
+        return headers, rows, f"Scaling law observations ({x_lbl}, {y_lbl})"
     groups = panel.get("groups") or panel.get("raw_groups")
 
     if isinstance(groups, list) and groups and isinstance(groups[0], dict):

@@ -8,7 +8,7 @@ import sys
 from typing import Any
 
 import numpy as np
-from scipy.cluster.hierarchy import dendrogram, linkage
+from scipy.cluster.hierarchy import dendrogram, fcluster, linkage
 from scipy import stats as sp_stats
 
 _SCRIPTS_DIR = Path(__file__).resolve().parent.parent
@@ -361,7 +361,673 @@ def _draw_kaplan_meier(
     }
 
 
+def _resolve_split_blocks(
+    split_spec: Any,
+    order: list[int],
+    linkage_mat: Any,
+    n_items: int,
+) -> tuple[list[int], list[list[int]], list[str] | None]:
+    """将 row_split / col_split（int 或 list[str]）解析为连续分块索引与分块标签。"""
+    if split_spec is None or split_spec is False or split_spec == 0 or split_spec == 1:
+        return order, [list(range(n_items))], None
+
+    if isinstance(split_spec, (int, np.integer)) and not isinstance(split_spec, bool):
+        k = int(split_spec)
+        if k < 2 or k >= n_items or linkage_mat is None:
+            return order, [list(range(n_items))], None
+        raw_clusters = fcluster(linkage_mat, t=k, criterion="maxclust")
+        labels_ord = [f"Cluster {int(raw_clusters[i])}" for i in order]
+        uniq_order: list[str] = []
+        for lb in labels_ord:
+            if lb not in uniq_order:
+                uniq_order.append(lb)
+        grouped_order: list[int] = []
+        blocks: list[list[int]] = []
+        block_labels: list[str] = []
+        pos = 0
+        for g_lb in uniq_order:
+            idxs = [idx for idx, lb in zip(order, labels_ord) if lb == g_lb]
+            if idxs:
+                grouped_order.extend(idxs)
+                blocks.append(list(range(pos, pos + len(idxs))))
+                block_labels.append(g_lb)
+                pos += len(idxs)
+        return grouped_order, blocks, block_labels
+
+    if isinstance(split_spec, (list, tuple, np.ndarray)):
+        raw_list = [str(x) for x in split_spec]
+        if len(raw_list) != n_items:
+            raise ValueError(f"split 列表长度 ({len(raw_list)}) 须与矩阵维度 ({n_items}) 一致")
+        labels_ord = [raw_list[i] for i in order]
+        uniq_order = []
+        for lb in labels_ord:
+            if lb not in uniq_order:
+                uniq_order.append(lb)
+        if len(uniq_order) <= 1:
+            return order, [list(range(n_items))], uniq_order
+        grouped_order = []
+        blocks = []
+        block_labels = []
+        pos = 0
+        for g_lb in uniq_order:
+            idxs = [idx for idx, lb in zip(order, labels_ord) if lb == g_lb]
+            if idxs:
+                grouped_order.extend(idxs)
+                blocks.append(list(range(pos, pos + len(idxs))))
+                block_labels.append(g_lb)
+                pos += len(idxs)
+        return grouped_order, blocks, block_labels
+
+    return order, [list(range(n_items))], None
+
+
+def _draw_clustermap_complex(
+    ax,
+    panel: dict[str, Any],
+    colors: list[str],
+    theme: dict[str, Any],
+) -> dict[str, Any]:
+    """绘制支持多轨道 top_annotations / right_annotations 与 row_split / col_split 的层次聚类热图。"""
+    import matplotlib.pyplot as plt
+    from matplotlib.cm import ScalarMappable
+    from matplotlib.colors import Normalize, to_rgb
+    from matplotlib.patches import Patch
+
+    raw_mat = panel.get("matrix")
+    if raw_mat is None:
+        raise ValueError("clustermap 图表需要 matrix 二维数值矩阵")
+    mat = np.asarray(raw_mat, dtype=float)
+    if mat.ndim != 2 or mat.shape[0] < 2 or mat.shape[1] < 2:
+        raise ValueError(f"clustermap 矩阵至少为 2×2，当前形状 {mat.shape}")
+    if not np.all(np.isfinite(mat)):
+        col_means = np.nanmean(mat, axis=0)
+        col_means = np.where(np.isfinite(col_means), col_means, 0.0)
+        nan_r, nan_c = np.where(~np.isfinite(mat))
+        mat = mat.copy()
+        mat[nan_r, nan_c] = col_means[nan_c]
+
+    n_rows, n_cols = mat.shape
+    row_labels = [str(x) for x in (panel.get("row_labels") or [f"R{i + 1}" for i in range(n_rows)])]
+    col_labels = [str(x) for x in (panel.get("col_labels") or [f"C{j + 1}" for j in range(n_cols)])]
+    if len(row_labels) != n_rows or len(col_labels) != n_cols:
+        raise ValueError("row_labels / col_labels 长度须与 matrix 行列数一致")
+
+    row_groups = panel.get("row_groups")
+    col_groups = panel.get("col_groups")
+    if row_groups is not None and len(row_groups) != n_rows:
+        raise ValueError("row_groups 长度须与 matrix 行数一致")
+    if col_groups is not None and len(col_groups) != n_cols:
+        raise ValueError("col_groups 长度须与 matrix 列数一致")
+
+    top_annots_raw = list(panel.get("top_annotations") or [])
+    right_annots_raw = list(panel.get("right_annotations") or [])
+    for ann in top_annots_raw:
+        if len(ann.get("values") or []) != n_cols:
+            raise ValueError(f"top_annotations '{ann.get('name', '')}' 长度须与 matrix 列数 ({n_cols}) 一致")
+    for ann in right_annots_raw:
+        if len(ann.get("values") or []) != n_rows:
+            raise ValueError(f"right_annotations '{ann.get('name', '')}' 长度须与 matrix 行数 ({n_rows}) 一致")
+
+    zscore_raw = panel.get("zscore", "row")
+    zscore = None if zscore_raw in (None, "", "none", False) else str(zscore_raw).lower().strip()
+    cluster_rows = bool(panel.get("cluster_rows", True))
+    cluster_cols = bool(panel.get("cluster_cols", True))
+    linkage_method = str(panel.get("linkage_method", "ward")).lower().strip()
+    title = str(panel.get("title", ""))
+    row_split_spec = panel.get("row_split")
+    col_split_spec = panel.get("col_split")
+
+    data = mat.copy()
+    if zscore == "row":
+        mu = np.mean(data, axis=1, keepdims=True)
+        sd = np.std(data, axis=1, keepdims=True)
+        sd = np.where(sd > 1e-12, sd, 1.0)
+        data = (data - mu) / sd
+    elif zscore == "col":
+        mu = np.mean(data, axis=0, keepdims=True)
+        sd = np.std(data, axis=0, keepdims=True)
+        sd = np.where(sd > 1e-12, sd, 1.0)
+        data = (data - mu) / sd
+    elif zscore is not None:
+        raise ValueError(f"不支持的 zscore 模式：{zscore}（可选 row / col / None）")
+
+    z_row = None
+    if cluster_rows and n_rows >= 2:
+        z_row = linkage(data, method=linkage_method)
+        d_row = dendrogram(z_row, no_plot=True)
+        row_order = [int(i) for i in d_row["leaves"]]
+    else:
+        d_row = None
+        row_order = list(range(n_rows))
+
+    z_col = None
+    if cluster_cols and n_cols >= 2:
+        z_col = linkage(data.T, method=linkage_method)
+        d_col = dendrogram(z_col, no_plot=True)
+        col_order = [int(j) for j in d_col["leaves"]]
+    else:
+        d_col = None
+        col_order = list(range(n_cols))
+
+    row_order, r_blocks, r_block_labels = _resolve_split_blocks(row_split_spec, row_order, z_row, n_rows)
+    col_order, c_blocks, c_block_labels = _resolve_split_blocks(col_split_spec, col_order, z_col, n_cols)
+    has_r_split = len(r_blocks) > 1
+    has_c_split = len(c_blocks) > 1
+    show_d_row = d_row is not None and not (has_r_split and isinstance(row_split_spec, (list, tuple, np.ndarray)))
+    show_d_col = d_col is not None and not (has_c_split and isinstance(col_split_spec, (list, tuple, np.ndarray)))
+
+    mat_ord = data[np.ix_(row_order, col_order)]
+    r_lbls_ord = [row_labels[i] for i in row_order]
+    c_lbls_ord = [col_labels[j] for j in col_order]
+    r_grps_ord = [str(row_groups[i]) for i in row_order] if row_groups is not None else None
+    c_grps_ord = [str(col_groups[j]) for j in col_order] if col_groups is not None else None
+
+    ax.axis("off")
+    bg = theme["bg"]
+    ink = theme["ink"]
+    sec = theme["semantic"]["text_secondary"]
+    border_col = theme["semantic"]["border_subtle"]
+
+    gap = 0.010
+    split_gap_r = 0.018 if has_r_split else 0.0
+    split_gap_c = 0.018 if has_c_split else 0.0
+
+    top_track_heights: list[float] = []
+    for ann in top_annots_raw:
+        t_kind = str(ann.get("type", "categorical")).lower().strip()
+        default_h = 0.068 if t_kind == "bar" else 0.030
+        top_track_heights.append(float(ann.get("height", default_h)))
+    total_top_ann_h = sum(top_track_heights) + len(top_track_heights) * gap
+
+    right_track_widths: list[float] = []
+    for ann in right_annots_raw:
+        t_kind = str(ann.get("type", "categorical")).lower().strip()
+        default_w = 0.066 if t_kind == "bar" else 0.026
+        right_track_widths.append(float(ann.get("width", ann.get("height", default_w))))
+    total_right_ann_w = sum(right_track_widths) + len(right_track_widths) * gap
+
+    w_rd = 0.11 if show_d_row else 0.0
+    w_rb = 0.026 if r_grps_ord is not None else 0.0
+    h_cd = 0.11 if show_d_col else 0.0
+    h_cb = 0.032 if c_grps_ord is not None else 0.0
+
+    has_cat_top = any(str(a.get("type", "categorical")).lower() == "categorical" for a in top_annots_raw)
+    has_cat_right = any(str(a.get("type", "categorical")).lower() == "categorical" for a in right_annots_raw)
+    has_cont_ann = any(
+        str(a.get("type", "categorical")).lower() == "continuous"
+        for a in top_annots_raw + right_annots_raw
+    )
+    has_annot_leg = (c_grps_ord is not None) or (r_grps_ord is not None) or has_cat_top or has_cat_right or has_cont_ann
+    max_rl_len = max((len(lb) for lb in r_lbls_ord), default=5)
+    right_lbl_space = min(0.120, max(0.066, 0.016 + max_rl_len * 0.0078))
+    right_info_w = 0.175 if has_annot_leg else 0.085
+    cbar_w = 0.022
+
+    left_x = 0.025
+    hm_x = left_x + w_rd + (gap if w_rd > 0 else 0.0) + w_rb + (gap if w_rb > 0 else 0.0)
+    hm_w = max(0.28, 0.985 - hm_x - total_right_ann_w - right_lbl_space - right_info_w)
+
+    bottom_lbl_space = 0.165
+    hm_y = bottom_lbl_space
+    top_cap = 0.930
+    hm_h = max(
+        0.30,
+        top_cap - hm_y - h_cd - (gap if h_cd > 0 else 0.0) - h_cb - (gap if h_cb > 0 else 0.0) - total_top_ann_h,
+    )
+
+    cmap_opt = panel.get("cmap")
+    cmap = cmap_opt if cmap_opt else _build_diverging_cmap(theme["accent"], "#F8F9FA", "#B83B2A")
+    if zscore is not None:
+        v_abs = float(max(np.abs(np.percentile(mat_ord, 2)), np.abs(np.percentile(mat_ord, 98)), 1.0))
+        vmin, vmax = -v_abs, v_abs
+    else:
+        vmin, vmax = float(np.min(mat_ord)), float(np.max(mat_ord))
+        if abs(vmax - vmin) < 1e-12:
+            vmin, vmax = vmin - 1.0, vmax + 1.0
+
+    avail_c_w = hm_w - split_gap_c * (len(c_blocks) - 1)
+    c_block_spans: list[tuple[float, float]] = []
+    cur_x = hm_x
+    for blk in c_blocks:
+        bw = avail_c_w * (len(blk) / n_cols)
+        c_block_spans.append((cur_x, bw))
+        cur_x += bw + split_gap_c
+
+    avail_r_h = hm_h - split_gap_r * (len(r_blocks) - 1)
+    r_block_spans: list[tuple[float, float]] = []
+    cur_y_top = hm_y + hm_h
+    for blk in r_blocks:
+        bh = avail_r_h * (len(blk) / n_rows)
+        r_block_spans.append((cur_y_top - bh, bh))
+        cur_y_top -= bh + split_gap_r
+
+    row_fs = max(5.8, min(8.4, 110.0 / max(n_rows, 1)))
+    col_fs = max(6.0, min(8.4, 92.0 / max(n_cols, 1)))
+    show_row_labels_on_hm = total_right_ann_w == 0.0
+
+    im = None
+    for ri_b, (r_idxs, (ry0, rh)) in enumerate(zip(r_blocks, r_block_spans)):
+        for ci_b, (c_idxs, (cx0, cw)) in enumerate(zip(c_blocks, c_block_spans)):
+            sub_mat = mat_ord[np.ix_(r_idxs, c_idxs)]
+            ax_b = ax.inset_axes([cx0, ry0, cw, rh])
+            im = ax_b.imshow(
+                sub_mat, aspect="auto", cmap=cmap, vmin=vmin, vmax=vmax, interpolation="nearest"
+            )
+            for sp in ax_b.spines.values():
+                sp.set_visible(True)
+                sp.set_color(border_col)
+                sp.set_linewidth(0.6)
+            ax_b.set_xticks(np.arange(len(c_idxs) + 1) - 0.5, minor=True)
+            ax_b.set_yticks(np.arange(len(r_idxs) + 1) - 0.5, minor=True)
+            ax_b.grid(which="minor", color=bg, linestyle="-", linewidth=0.65, alpha=0.85)
+            ax_b.tick_params(which="minor", length=0)
+
+            if ci_b == len(c_blocks) - 1 and show_row_labels_on_hm:
+                ax_b.yaxis.tick_right()
+                ax_b.set_yticks(np.arange(len(r_idxs)))
+                ax_b.set_yticklabels([_sanitize(r_lbls_ord[k]) for k in r_idxs], fontsize=row_fs, color=ink)
+            else:
+                ax_b.set_yticks([])
+
+            if ri_b == len(r_blocks) - 1:
+                ax_b.set_xticks(np.arange(len(c_idxs)))
+                ax_b.set_xticklabels(
+                    [_sanitize(c_lbls_ord[k]) for k in c_idxs],
+                    fontsize=col_fs,
+                    rotation=40,
+                    ha="right",
+                    color=ink,
+                )
+            else:
+                ax_b.set_xticks([])
+            ax_b.tick_params(axis="both", which="major", length=2.0, width=0.55, pad=2.0)
+
+    if show_d_row:
+        ax_rd = ax.inset_axes([left_x, hm_y, w_rd, hm_h])
+        ax_rd.set_facecolor(bg)
+        max_d = max((max(dc) for dc in d_row["dcoord"]), default=1.0)
+        for ic, dc in zip(d_row["icoord"], d_row["dcoord"]):
+            ax_rd.plot(
+                dc, ic, color=sec,
+                linewidth=0.9 if not has_r_split else 0.75,
+                alpha=1.0 if not has_r_split else 0.55,
+                solid_capstyle="round",
+            )
+        ax_rd.set_ylim(10.0 * n_rows, 0.0)
+        ax_rd.set_xlim(max_d * 1.06, 0.0)
+        ax_rd.axis("off")
+
+    top_stack_y_for_cd = hm_y + hm_h + gap + (h_cb + gap if c_grps_ord is not None else 0.0) + total_top_ann_h
+    if show_d_col:
+        ax_cd = ax.inset_axes([hm_x, top_stack_y_for_cd, hm_w, h_cd])
+        ax_cd.set_facecolor(bg)
+        max_d = max((max(dc) for dc in d_col["dcoord"]), default=1.0)
+        for ic, dc in zip(d_col["icoord"], d_col["dcoord"]):
+            ax_cd.plot(
+                ic, dc, color=sec,
+                linewidth=0.9 if not has_c_split else 0.75,
+                alpha=1.0 if not has_c_split else 0.55,
+                solid_capstyle="round",
+            )
+        ax_cd.set_xlim(0.0, 10.0 * n_cols)
+        ax_cd.set_ylim(0.0, max_d * 1.06)
+        ax_cd.axis("off")
+
+    is_zh_cm = any(
+        _has_cjk(s)
+        for s in [title] + row_labels + col_labels + (r_grps_ord or []) + (c_grps_ord or [])
+    )
+    legend_blocks: list[tuple[str, list[Any]]] = []
+    cont_bars: list[tuple[str, Any, float, float]] = []
+    grp_palette = palette.colorblind_safe_series(8, accent_hex=colors[2 % len(colors)])
+
+    def _map_cat_colors(
+        vals: list[str], offset: int, explicit_colors: Any = None
+    ) -> tuple[dict[str, str], list[Any]]:
+        uniq: list[str] = []
+        for v in vals:
+            if v not in uniq:
+                uniq.append(v)
+        cmap_local: dict[str, str] = {}
+        handles: list[Any] = []
+        for i_u, g in enumerate(uniq):
+            if isinstance(explicit_colors, dict) and g in explicit_colors:
+                c_hex = str(explicit_colors[g])
+            elif isinstance(explicit_colors, (list, tuple)) and i_u < len(explicit_colors):
+                c_hex = str(explicit_colors[i_u])
+            else:
+                c_hex = grp_palette[(offset + i_u) % len(grp_palette)]
+            cmap_local[g] = c_hex
+            handles.append(Patch(facecolor=c_hex, edgecolor="none", label=_sanitize(g)))
+        return cmap_local, handles
+
+    if c_grps_ord is not None:
+        cb_y = hm_y + hm_h + gap
+        c_map, col_handles = _map_cat_colors(c_grps_ord, offset=0)
+        for ci_b, (c_idxs, (cx0, cw)) in enumerate(zip(c_blocks, c_block_spans)):
+            ax_cb = ax.inset_axes([cx0, cb_y, cw, h_cb])
+            rgb_row = np.array([to_rgb(c_map[c_grps_ord[k]]) for k in c_idxs], dtype=float)
+            ax_cb.imshow(rgb_row[None, :, :], aspect="auto", interpolation="nearest")
+            ax_cb.axis("off")
+            if ci_b == 0:
+                col_track_lbl = str(panel.get("col_track_label") or ("分组" if is_zh_cm else "Group"))
+                ax_cb.text(
+                    -0.025, 0.5, _sanitize(col_track_lbl), transform=ax_cb.transAxes,
+                    ha="right", va="center", fontsize=6.8, fontweight="bold", color=sec, clip_on=False,
+                )
+        col_leg_title = str(panel.get("col_group_title") or ("样本分组" if is_zh_cm else "Sample Group"))
+        legend_blocks.append((col_leg_title, col_handles))
+
+    if r_grps_ord is not None:
+        rb_x = hm_x - gap - w_rb
+        r_map, row_handles = _map_cat_colors(r_grps_ord, offset=3)
+        for ri_b, (r_idxs, (ry0, rh)) in enumerate(zip(r_blocks, r_block_spans)):
+            ax_rb = ax.inset_axes([rb_x, ry0, w_rb, rh])
+            rgb_col = np.array([to_rgb(r_map[r_grps_ord[k]]) for k in r_idxs], dtype=float)
+            ax_rb.imshow(rgb_col[:, None, :], aspect="auto", interpolation="nearest")
+            ax_rb.axis("off")
+            if ri_b == len(r_blocks) - 1:
+                row_track_lbl = str(panel.get("row_track_label") or ("通路" if is_zh_cm else "Pathway"))
+                ax_rb.text(
+                    0.5, -0.025, _sanitize(row_track_lbl), transform=ax_rb.transAxes,
+                    ha="center", va="top", fontsize=6.8, fontweight="bold", color=sec, clip_on=False,
+                )
+        row_leg_title = str(panel.get("row_group_title") or ("功能通路" if is_zh_cm else "Row Group"))
+        legend_blocks.append((row_leg_title, row_handles))
+
+    cur_top_y = hm_y + hm_h + gap + (h_cb + gap if c_grps_ord is not None else 0.0)
+    for t_idx, (ann, th) in enumerate(zip(top_annots_raw, top_track_heights)):
+        t_name = str(ann.get("name") or f"Track {t_idx + 1}")
+        t_kind = str(ann.get("type", "categorical")).lower().strip()
+        raw_vals = list(ann.get("values") or [])
+        ord_vals = [raw_vals[j] for j in col_order]
+
+        if t_kind == "categorical":
+            str_vals = [str(v) for v in ord_vals]
+            c_map, h_list = _map_cat_colors(str_vals, offset=(t_idx * 2) % 8, explicit_colors=ann.get("colors"))
+            for ci_b, (c_idxs, (cx0, cw)) in enumerate(zip(c_blocks, c_block_spans)):
+                ax_t = ax.inset_axes([cx0, cur_top_y, cw, th])
+                rgb_arr = np.array([to_rgb(c_map[str_vals[k]]) for k in c_idxs], dtype=float)
+                ax_t.imshow(rgb_arr[None, :, :], aspect="auto", interpolation="nearest")
+                ax_t.axis("off")
+                if ci_b == 0:
+                    ax_t.text(
+                        -0.025, 0.5, _sanitize(t_name), transform=ax_t.transAxes,
+                        ha="right", va="center", fontsize=6.4, fontweight="bold", color=sec, clip_on=False,
+                    )
+            legend_blocks.append((t_name, h_list))
+        elif t_kind == "continuous":
+            num_vals = np.asarray(ord_vals, dtype=float)
+            finite = num_vals[np.isfinite(num_vals)]
+            nv_min = float(np.min(finite)) if finite.size else 0.0
+            nv_max = float(np.max(finite)) if finite.size else 1.0
+            if abs(nv_max - nv_min) < 1e-12:
+                nv_min, nv_max = nv_min - 0.5, nv_max + 0.5
+            cmap_t = plt.get_cmap(ann.get("cmap") or "viridis")
+            norm_t = Normalize(vmin=nv_min, vmax=nv_max)
+            for ci_b, (c_idxs, (cx0, cw)) in enumerate(zip(c_blocks, c_block_spans)):
+                ax_t = ax.inset_axes([cx0, cur_top_y, cw, th])
+                sub_v = num_vals[c_idxs]
+                rgba = cmap_t(norm_t(np.where(np.isfinite(sub_v), sub_v, nv_min)))
+                ax_t.imshow(rgba[None, :, :3], aspect="auto", interpolation="nearest")
+                ax_t.axis("off")
+                if ci_b == 0:
+                    ax_t.text(
+                        -0.025, 0.5, _sanitize(t_name), transform=ax_t.transAxes,
+                        ha="right", va="center", fontsize=6.4, fontweight="bold", color=sec, clip_on=False,
+                    )
+            cont_bars.append((t_name, cmap_t, nv_min, nv_max))
+        elif t_kind == "bar":
+            num_vals = np.asarray(ord_vals, dtype=float)
+            finite = num_vals[np.isfinite(num_vals)]
+            y_lo = min(0.0, float(np.min(finite))) if finite.size else 0.0
+            y_hi = max(0.0, float(np.max(finite))) if finite.size else 1.0
+            if abs(y_hi - y_lo) < 1e-12:
+                y_hi = y_lo + 1.0
+            bar_color = ann.get("colors") or theme["accent"]
+            for ci_b, (c_idxs, (cx0, cw)) in enumerate(zip(c_blocks, c_block_spans)):
+                ax_t = ax.inset_axes([cx0, cur_top_y, cw, th])
+                ax_t.set_facecolor(bg)
+                sub_v = num_vals[c_idxs]
+                sub_c = (
+                    [bar_color[col_order[k] % len(bar_color)] for k in c_idxs]
+                    if isinstance(bar_color, (list, tuple))
+                    else bar_color
+                )
+                ax_t.bar(np.arange(len(c_idxs)), np.where(np.isfinite(sub_v), sub_v, 0.0), color=sub_c, width=0.72, edgecolor="none")
+                ax_t.set_xlim(-0.5, len(c_idxs) - 0.5)
+                ax_t.set_ylim(y_lo * 1.12 if y_lo < 0 else y_lo, y_hi * 1.12 if y_hi > 0 else y_hi)
+                ax_t.spines["top"].set_visible(False)
+                ax_t.spines["right"].set_visible(False)
+                ax_t.spines["left"].set_color(border_col)
+                ax_t.spines["bottom"].set_color(border_col)
+                ax_t.set_xticks([])
+                if ci_b == 0:
+                    ax_t.tick_params(axis="y", labelsize=5.5, length=1.6, pad=1.2, colors=sec)
+                    ax_t.yaxis.set_major_locator(plt_max_n_locator(2))
+                    ax_t.text(
+                        -0.14 if len(c_idxs) < 8 else -0.05, 0.5, _sanitize(t_name), transform=ax_t.transAxes,
+                        ha="right", va="center", fontsize=6.2, fontweight="bold", color=sec, clip_on=False,
+                    )
+                else:
+                    ax_t.spines["left"].set_visible(False)
+                    ax_t.set_yticks([])
+        else:
+            raise ValueError(f"不支持的注释轨道类型：{t_kind}（可选 categorical / continuous / bar）")
+        cur_top_y += th + gap
+
+    cur_right_x = hm_x + hm_w + gap
+    for r_idx, (ann, rw) in enumerate(zip(right_annots_raw, right_track_widths)):
+        r_name = str(ann.get("name") or f"RTrack {r_idx + 1}")
+        r_kind = str(ann.get("type", "categorical")).lower().strip()
+        raw_vals = list(ann.get("values") or [])
+        ord_vals = [raw_vals[i] for i in row_order]
+        is_last_r = r_idx == len(right_annots_raw) - 1
+
+        if r_kind == "categorical":
+            str_vals = [str(v) for v in ord_vals]
+            r_map, h_list = _map_cat_colors(str_vals, offset=(r_idx * 2 + 4) % 8, explicit_colors=ann.get("colors"))
+            for ri_b, (r_idxs, (ry0, rh)) in enumerate(zip(r_blocks, r_block_spans)):
+                ax_r = ax.inset_axes([cur_right_x, ry0, rw, rh])
+                rgb_arr = np.array([to_rgb(r_map[str_vals[k]]) for k in r_idxs], dtype=float)
+                ax_r.imshow(rgb_arr[:, None, :], aspect="auto", interpolation="nearest")
+                if is_last_r:
+                    ax_r.yaxis.tick_right()
+                    ax_r.set_yticks(np.arange(len(r_idxs)))
+                    ax_r.set_yticklabels([_sanitize(r_lbls_ord[k]) for k in r_idxs], fontsize=row_fs, color=ink)
+                    ax_r.set_xticks([])
+                    ax_r.tick_params(axis="y", length=1.8, width=0.5, pad=1.8)
+                    for sp in ax_r.spines.values():
+                        sp.set_visible(False)
+                else:
+                    ax_r.axis("off")
+                if ri_b == len(r_blocks) - 1:
+                    ax_r.text(
+                        0.5, -0.095, _sanitize(r_name), transform=ax_r.transAxes,
+                        ha="center", va="top", fontsize=6.0, fontweight="bold", color=sec, clip_on=False,
+                    )
+            legend_blocks.append((r_name, h_list))
+        elif r_kind == "continuous":
+            num_vals = np.asarray(ord_vals, dtype=float)
+            finite = num_vals[np.isfinite(num_vals)]
+            nv_min = float(np.min(finite)) if finite.size else 0.0
+            nv_max = float(np.max(finite)) if finite.size else 1.0
+            if abs(nv_max - nv_min) < 1e-12:
+                nv_min, nv_max = nv_min - 0.5, nv_max + 0.5
+            cmap_r = plt.get_cmap(ann.get("cmap") or "plasma")
+            norm_r = Normalize(vmin=nv_min, vmax=nv_max)
+            for ri_b, (r_idxs, (ry0, rh)) in enumerate(zip(r_blocks, r_block_spans)):
+                ax_r = ax.inset_axes([cur_right_x, ry0, rw, rh])
+                sub_v = num_vals[r_idxs]
+                rgba = cmap_r(norm_r(np.where(np.isfinite(sub_v), sub_v, nv_min)))
+                ax_r.imshow(rgba[:, None, :3], aspect="auto", interpolation="nearest")
+                if is_last_r:
+                    ax_r.yaxis.tick_right()
+                    ax_r.set_yticks(np.arange(len(r_idxs)))
+                    ax_r.set_yticklabels([_sanitize(r_lbls_ord[k]) for k in r_idxs], fontsize=row_fs, color=ink)
+                    ax_r.set_xticks([])
+                    ax_r.tick_params(axis="y", length=1.8, width=0.5, pad=1.8)
+                    for sp in ax_r.spines.values():
+                        sp.set_visible(False)
+                else:
+                    ax_r.axis("off")
+                if ri_b == len(r_blocks) - 1:
+                    ax_r.text(
+                        0.5, -0.095, _sanitize(r_name), transform=ax_r.transAxes,
+                        ha="center", va="top", fontsize=6.0, fontweight="bold", color=sec, clip_on=False,
+                    )
+            cont_bars.append((r_name, cmap_r, nv_min, nv_max))
+        elif r_kind == "bar":
+            num_vals = np.asarray(ord_vals, dtype=float)
+            finite = num_vals[np.isfinite(num_vals)]
+            x_lo = min(0.0, float(np.min(finite))) if finite.size else 0.0
+            x_hi = max(0.0, float(np.max(finite))) if finite.size else 1.0
+            if abs(x_hi - x_lo) < 1e-12:
+                x_hi = x_lo + 1.0
+            bar_color = ann.get("colors") or colors[1 % len(colors)]
+            for ri_b, (r_idxs, (ry0, rh)) in enumerate(zip(r_blocks, r_block_spans)):
+                ax_r = ax.inset_axes([cur_right_x, ry0, rw, rh])
+                ax_r.set_facecolor(bg)
+                sub_v = num_vals[r_idxs]
+                sub_c = (
+                    [bar_color[row_order[k] % len(bar_color)] for k in r_idxs]
+                    if isinstance(bar_color, (list, tuple))
+                    else bar_color
+                )
+                y_pos = np.arange(len(r_idxs))
+                ax_r.barh(y_pos, np.where(np.isfinite(sub_v), sub_v, 0.0), color=sub_c, height=0.72, edgecolor="none")
+                ax_r.set_ylim(len(r_idxs) - 0.5, -0.5)
+                ax_r.set_xlim(x_lo * 1.12 if x_lo < 0 else x_lo, x_hi * 1.12 if x_hi > 0 else x_hi)
+                ax_r.spines["top"].set_visible(False)
+                ax_r.spines["right"].set_visible(False)
+                ax_r.spines["left"].set_color(border_col)
+                ax_r.spines["bottom"].set_color(border_col)
+                if is_last_r:
+                    ax_r.yaxis.tick_right()
+                    ax_r.set_yticks(y_pos)
+                    ax_r.set_yticklabels([_sanitize(r_lbls_ord[k]) for k in r_idxs], fontsize=row_fs, color=ink)
+                    ax_r.tick_params(axis="y", length=1.8, width=0.5, pad=1.8)
+                else:
+                    ax_r.set_yticks([])
+                if ri_b == len(r_blocks) - 1:
+                    ax_r.tick_params(axis="x", labelsize=5.5, length=1.6, pad=1.2, colors=sec)
+                    ax_r.xaxis.set_major_locator(plt_max_n_locator(2))
+                    ax_r.text(
+                        0.5, -0.20 if len(r_idxs) < 8 else -0.10, _sanitize(r_name), transform=ax_r.transAxes,
+                        ha="center", va="top", fontsize=6.0, fontweight="bold", color=sec, clip_on=False,
+                    )
+                else:
+                    ax_r.spines["bottom"].set_visible(False)
+                    ax_r.set_xticks([])
+        else:
+            raise ValueError(f"不支持的注释轨道类型：{r_kind}（可选 categorical / continuous / bar）")
+        cur_right_x += rw + gap
+
+    info_x = hm_x + hm_w + total_right_ann_w + right_lbl_space + 0.010
+    total_leg_items = sum(len(h) + 1 for _, h in legend_blocks) + len(cont_bars) * 2
+    step_unit = 0.036 if total_leg_items <= 12 else max(0.024, 0.42 / max(total_leg_items, 1))
+    leg_fs = 6.7 if total_leg_items <= 12 else 5.9
+    leg_title_fs = leg_fs + 0.4
+    leg_cursor_y = top_cap + 0.01
+
+    for l_title, l_handles in legend_blocks:
+        if not l_handles:
+            continue
+        leg_obj = ax.legend(
+            handles=l_handles,
+            title=_sanitize(l_title),
+            loc="upper left",
+            bbox_to_anchor=(info_x, leg_cursor_y),
+            ncol=1,
+            frameon=False,
+            fontsize=leg_fs,
+            title_fontsize=leg_title_fs,
+            handlelength=0.88,
+            handletextpad=0.36,
+            labelspacing=0.20,
+            borderaxespad=0.0,
+            alignment="left",
+        )
+        if leg_obj.get_title() is not None:
+            leg_obj.get_title().set_fontweight("bold")
+            leg_obj.get_title().set_color(ink)
+        ax.add_artist(leg_obj)
+        leg_cursor_y -= (len(l_handles) + 1) * step_unit + 0.018
+
+    for c_name, c_cmap, c_vmin, c_vmax in cont_bars:
+        mini_h = 0.020
+        mini_w = min(0.095, max(0.055, right_info_w - 0.04))
+        mini_y = leg_cursor_y - mini_h - 0.024
+        if mini_y > hm_y + 0.14:
+            ax_mc = ax.inset_axes([info_x + 0.004, mini_y, mini_w, mini_h])
+            sm = ScalarMappable(norm=Normalize(vmin=c_vmin, vmax=c_vmax), cmap=c_cmap)
+            mc = ax.figure.colorbar(sm, cax=ax_mc, orientation="horizontal")
+            mc.outline.set_linewidth(0.5)
+            mc.outline.set_edgecolor(border_col)
+            mc.set_ticks([c_vmin, c_vmax])
+            mc.ax.set_xticklabels([_format_compact_num(c_vmin), _format_compact_num(c_vmax)], fontsize=5.6, color=sec)
+            mc.ax.tick_params(length=1.4, pad=1.0)
+            ax_mc.set_title(_sanitize(c_name), loc="left", fontsize=leg_title_fs - 0.2, fontweight="bold", color=ink, pad=2.0)
+            leg_cursor_y = mini_y - 0.028
+
+    if has_annot_leg:
+        avail_cbar_h = max(0.14, leg_cursor_y - hm_y - 0.022)
+        cbar_h = min(hm_h * 0.42, avail_cbar_h)
+        cbar_y = hm_y
+        cbar_x = info_x + 0.008
+    else:
+        cbar_h = hm_h * 0.65
+        cbar_y = hm_y + (hm_h - cbar_h) * 0.5
+        cbar_x = info_x
+
+    ax_cbar = ax.inset_axes([cbar_x, cbar_y, cbar_w, cbar_h])
+    cbar = ax.figure.colorbar(im, cax=ax_cbar)
+    cbar.outline.set_linewidth(0.6)
+    cbar.outline.set_edgecolor(border_col)
+    cbar.ax.tick_params(labelsize=7.0, length=2.0, width=0.6)
+    cbar_label = str(panel.get("cbar_label") or ("Z-score" if zscore else "Value"))
+    cbar.set_label(_sanitize(cbar_label), fontsize=7.5, labelpad=3)
+
+    if title:
+        ax.set_title(_sanitize(title), fontsize=11.2, fontweight="bold", pad=8, loc="left")
+
+    return {
+        "stats": {
+            "shape": [n_rows, n_cols],
+            "row_order": row_order,
+            "col_order": col_order,
+            "row_labels_ordered": r_lbls_ord,
+            "col_labels_ordered": c_lbls_ord,
+            "zscore": zscore,
+            "linkage_method": linkage_method,
+            "row_splits": r_block_labels,
+            "col_splits": c_block_labels,
+            "top_annotation_names": [str(a.get("name", "")) for a in top_annots_raw],
+            "right_annotation_names": [str(a.get("name", "")) for a in right_annots_raw],
+        },
+        "brackets": [],
+        "diagram_nodes": None,
+    }
+
+
 def _draw_clustermap(
+    ax,
+    panel: dict[str, Any],
+    colors: list[str],
+    theme: dict[str, Any],
+) -> dict[str, Any]:
+    """绘制 Nature Biotech 级单 ax 内嵌层次聚类热图（向后兼容 + 多轨道注释与行列分块聚类）。"""
+    if (
+        panel.get("top_annotations")
+        or panel.get("right_annotations")
+        or panel.get("row_split") not in (None, False, 0, 1)
+        or panel.get("col_split") not in (None, False, 0, 1)
+    ):
+        return _draw_clustermap_complex(ax, panel, colors, theme)
+    return _draw_clustermap_base(ax, panel, colors, theme)
+
+
+def _draw_clustermap_base(
     ax,
     panel: dict[str, Any],
     colors: list[str],

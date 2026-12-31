@@ -36,6 +36,8 @@ CLINICAL_OMICS_PANEL_TYPES: frozenset[str] = frozenset({
     "superplot",
     "estimation_plot",
     "consort_flow",
+    "pareto_frontier",
+    "scaling_law",
 })
 
 
@@ -110,6 +112,8 @@ from _clinical_omics.oncology_response import (
 from _clinical_omics.modern_stats import (
     draw_superplot_panel,
     draw_estimation_plot_panel,
+    draw_pareto_frontier_panel,
+    draw_scaling_law_panel,
 )
 
 
@@ -166,4 +170,8 @@ def draw_clinical_omics_panel(
     if kind == "consort_flow":
         from _clinical_omics.consort_flow import draw_consort_flow_panel
         return draw_consort_flow_panel(ax, panel, colors, theme)
+    if kind == "pareto_frontier":
+        return draw_pareto_frontier_panel(ax, panel, colors, theme)
+    if kind == "scaling_law":
+        return draw_scaling_law_panel(ax, panel, colors, theme)
     raise ValueError(f"不支持的临床/生信科研图类型：{kind}")
