@@ -11,6 +11,8 @@ import math
 from pathlib import Path
 from typing import Any
 
+import re
+import _common
 import _diagnostics
 
 try:
@@ -1076,6 +1078,610 @@ def auto_heal_figure_layout(
         result["repel_stats"] = repel_stats
     if cvd_heal is not None:
         result["cvd_heal"] = cvd_heal
+    return result
+
+
+# ---------------------------------------------------------------------------
+# 7 大顶刊/顶会 2024-2026 投稿物理规范全自动体检器 (journal-preflight)
+# ---------------------------------------------------------------------------
+
+JOURNAL_RULES: dict[str, dict[str, Any]] = {
+    "nature": {
+        "name": "Nature",
+        "single_mm": 89.0,
+        "onehalf_mm": 120.0,
+        "double_mm": 183.0,
+        "max_height_mm": 247.0,
+        "min_font_pt": 5.0,
+        "rec_font_pt": (5.0, 7.0),
+        "min_line_pt": 0.25,
+        "panel_case": "lower",
+        "min_dpi": 300,
+    },
+    "science": {
+        "name": "Science",
+        "single_mm": 90.0,
+        "onehalf_mm": 120.0,
+        "double_mm": 185.0,
+        "max_height_mm": 230.0,
+        "min_font_pt": 7.0,
+        "rec_font_pt": (8.0, 10.0),
+        "min_line_pt": 0.30,
+        "panel_case": "upper",
+        "min_dpi": 300,
+    },
+    "cell": {
+        "name": "Cell",
+        "single_mm": 85.0,
+        "onehalf_mm": 114.0,
+        "double_mm": 174.0,
+        "max_height_mm": 230.0,
+        "min_font_pt": 6.0,
+        "rec_font_pt": (6.0, 8.0),
+        "min_line_pt": 0.25,
+        "panel_case": "upper",
+        "min_dpi": 300,
+    },
+    "nejm": {
+        "name": "NEJM",
+        "single_mm": 84.0,
+        "double_mm": 175.0,
+        "max_height_mm": 230.0,
+        "min_font_pt": 6.0,
+        "min_line_pt": 0.35,
+        "panel_case": "upper",
+        "min_dpi": 300,
+    },
+    "lancet": {
+        "name": "The Lancet",
+        "single_mm": 85.0,
+        "double_mm": 175.0,
+        "max_height_mm": 235.0,
+        "min_font_pt": 6.0,
+        "min_line_pt": 0.30,
+        "panel_case": "upper",
+        "min_dpi": 300,
+    },
+    "cvpr": {
+        "name": "CVPR",
+        "single_mm": 82.5,
+        "double_mm": 174.6,
+        "max_height_mm": 225.0,
+        "min_font_pt": 6.5,
+        "min_line_pt": 0.35,
+        "panel_case": "lower",
+        "min_dpi": 300,
+    },
+    "neurips": {
+        "name": "NeurIPS",
+        "single_mm": 139.7,
+        "double_mm": 139.7,
+        "max_height_mm": 228.6,
+        "min_font_pt": 7.0,
+        "min_line_pt": 0.35,
+        "panel_case": "lower",
+        "min_dpi": 300,
+    },
+}
+
+_PANEL_LABEL_RE = re.compile(r"^\s*[\(\[]?([A-Za-z])[\)\]\.]?\s*$")
+_COLUMN_ALIASES: dict[str, str] = {
+    "single": "single",
+    "1col": "single",
+    "1-col": "single",
+    "onehalf": "onehalf",
+    "1.5": "onehalf",
+    "1.5col": "onehalf",
+    "1.5-col": "onehalf",
+    "one-half": "onehalf",
+    "double": "double",
+    "2col": "double",
+    "2-col": "double",
+    "full": "double",
+}
+
+
+def _normalize_journal_spec(journal: str, column: str) -> tuple[str, str, dict[str, Any]]:
+    raw_j = str(journal or "").strip().lower()
+    raw_c = str(column or "double").strip().lower()
+    jkey = raw_j
+    col_key = _COLUMN_ALIASES.get(raw_c, raw_c)
+
+    if raw_j in JOURNAL_RULES:
+        jkey = raw_j
+    else:
+        matched = False
+        for key in sorted(JOURNAL_RULES, key=len, reverse=True):
+            if raw_j.startswith(f"{key}-") or raw_j.startswith(f"{key}_"):
+                suffix = raw_j[len(key) + 1 :]
+                jkey = key
+                if suffix in _COLUMN_ALIASES:
+                    col_key = _COLUMN_ALIASES[suffix]
+                matched = True
+                break
+        if not matched:
+            raise ValueError(
+                f"未知期刊 {journal!r}，可选：{', '.join(sorted(JOURNAL_RULES))}"
+            )
+
+    rule = JOURNAL_RULES[jkey]
+    if f"{col_key}_mm" not in rule:
+        col_key = "double" if "double_mm" in rule else "single"
+    return jkey, col_key, rule
+
+
+def _is_panel_label_candidate(text_obj: Any, fig: Any, ax: Any | None) -> bool:
+    """判断文本对象是否位于 transFigure 或 transAxes 的独立角标位置。"""
+    if text_obj is getattr(fig, "_suptitle", None):
+        return False
+    try:
+        trans = text_obj.get_transform()
+    except Exception:
+        return False
+    if ax is None:
+        return trans is fig.transFigure or trans == fig.transFigure
+    return (
+        trans is ax.transAxes
+        or trans == ax.transAxes
+        or trans is fig.transFigure
+        or trans == fig.transFigure
+    )
+
+
+def _preflight_matplotlib_figure(
+    fig: Any,
+    *,
+    jkey: str,
+    col_key: str,
+    rule: dict[str, Any],
+    palette_colors: list[str] | None,
+) -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, Any]]:
+    issues: list[dict[str, Any]] = []
+    allowed_w_mm = float(rule[f"{col_key}_mm"])
+    max_h_mm = float(rule["max_height_mm"])
+    min_font_pt = float(rule["min_font_pt"])
+    min_line_pt = float(rule["min_line_pt"])
+    panel_case = str(rule.get("panel_case") or "").lower()
+
+    width_mm = float(fig.get_figwidth()) * 25.4
+    height_mm = float(fig.get_figheight()) * 25.4
+    tol_mm = 2.5
+
+    if width_mm > allowed_w_mm + tol_mm:
+        detail = (
+            f"实测图宽 {width_mm:.1f}mm 超出 {rule['name']} ({col_key}) "
+            f"栏宽上限 {allowed_w_mm:.1f}mm (+{tol_mm:.1f}mm 容差)"
+        )
+        issues.append({
+            "code": "JRN001-WIDTH",
+            "severity": "error",
+            "title": "图件物理宽度超限",
+            "detail": detail,
+            "message": f"[JRN001-WIDTH] {detail}",
+            "fix": f"将图宽调整至 <= {allowed_w_mm:.1f}mm。",
+            "measured_mm": round(width_mm, 2),
+            "allowed_mm": allowed_w_mm,
+        })
+    if height_mm > max_h_mm + tol_mm:
+        detail = (
+            f"实测图高 {height_mm:.1f}mm 超出 {rule['name']} "
+            f"版心高度上限 {max_h_mm:.1f}mm (+{tol_mm:.1f}mm 容差)"
+        )
+        issues.append({
+            "code": "JRN001-WIDTH",
+            "severity": "error",
+            "title": "图件物理高度超限",
+            "detail": detail,
+            "message": f"[JRN001-WIDTH] {detail}",
+            "fix": f"将图高调整至 <= {max_h_mm:.1f}mm。",
+            "measured_mm": round(height_mm, 2),
+            "allowed_mm": max_h_mm,
+        })
+
+    layout_audit = audit_figure_layout(fig, min_font_pt=min_font_pt, palette_colors=None)
+    renderer = fig.canvas.get_renderer()
+    records = _collect_visible_texts(fig, renderer)
+
+    min_found_font: float | None = None
+    for rec in records:
+        fs = float(rec["fontsize"] or 0.0)
+        if fs <= 0.0:
+            continue
+        min_found_font = fs if min_found_font is None else min(min_found_font, fs)
+        if fs < min_font_pt - 1e-6:
+            detail = (
+                f"{rec['role']}({rec['text']!r}) 字号 {fs:.2f}pt 低于 "
+                f"{rule['name']} 下限 {min_font_pt:.2f}pt"
+            )
+            issues.append({
+                "code": "JRN002-FONT-SIZE",
+                "severity": "error",
+                "title": "图内字号低于期刊下限",
+                "detail": detail,
+                "message": f"[JRN002-FONT-SIZE] {detail}",
+                "fix": f"将字号提升至 >= {min_font_pt:.1f}pt。",
+                "role": rec["role"],
+                "fontsize_pt": round(fs, 2),
+                "min_font_pt": min_font_pt,
+                "text": rec["text"],
+            })
+
+    min_found_lw: float | None = None
+    axes = list(getattr(fig, "axes", []))
+    for ax_idx, ax in enumerate(axes):
+        for line in getattr(ax, "lines", []):
+            try:
+                if not line.get_visible():
+                    continue
+                ls = line.get_linestyle()
+                if ls in ("None", "none", ""):
+                    continue
+                lw = float(line.get_linewidth() or 0.0)
+            except Exception:
+                continue
+            if lw <= 0.0:
+                continue
+            min_found_lw = lw if min_found_lw is None else min(min_found_lw, lw)
+            if lw < min_line_pt - 1e-6:
+                sev = "error" if lw < 0.15 else "warning"
+                detail = (
+                    f"axes[{ax_idx}] 线条线宽 {lw:.2f}pt 低于 "
+                    f"{rule['name']} 最小线宽 {min_line_pt:.2f}pt"
+                )
+                issues.append({
+                    "code": "JRN003-LINE-WIDTH",
+                    "severity": sev,
+                    "title": "图内线宽过细",
+                    "detail": detail,
+                    "message": f"[JRN003-LINE-WIDTH] {detail}",
+                    "fix": f"将线宽提升至 >= {min_line_pt:.2f}pt 以防印刷断线。",
+                    "axes_index": ax_idx,
+                    "linewidth_pt": round(lw, 3),
+                    "min_line_pt": min_line_pt,
+                })
+        for patch in getattr(ax, "patches", []):
+            try:
+                if not patch.get_visible():
+                    continue
+                ec = patch.get_edgecolor()
+                if isinstance(ec, tuple) and len(ec) == 4 and ec[3] <= 0.0:
+                    continue
+                ls = patch.get_linestyle()
+                if ls in ("None", "none", ""):
+                    continue
+                lw = float(patch.get_linewidth() or 0.0)
+            except Exception:
+                continue
+            if lw <= 0.0:
+                continue
+            min_found_lw = lw if min_found_lw is None else min(min_found_lw, lw)
+            if lw < min_line_pt - 1e-6:
+                sev = "error" if lw < 0.15 else "warning"
+                detail = (
+                    f"axes[{ax_idx}] 图形描边线宽 {lw:.2f}pt 低于 "
+                    f"{rule['name']} 最小线宽 {min_line_pt:.2f}pt"
+                )
+                issues.append({
+                    "code": "JRN003-LINE-WIDTH",
+                    "severity": sev,
+                    "title": "图形描边线宽过细",
+                    "detail": detail,
+                    "message": f"[JRN003-LINE-WIDTH] {detail}",
+                    "fix": f"将描边线宽提升至 >= {min_line_pt:.2f}pt。",
+                    "axes_index": ax_idx,
+                    "linewidth_pt": round(lw, 3),
+                    "min_line_pt": min_line_pt,
+                })
+
+    panel_labels_found: list[str] = []
+    if panel_case in ("lower", "upper"):
+        candidates: list[tuple[Any, Any | None]] = [(t, None) for t in getattr(fig, "texts", [])]
+        for ax in axes:
+            for t in getattr(ax, "texts", []):
+                candidates.append((t, ax))
+        for t, ax in candidates:
+            if not _is_text_collectible(t):
+                continue
+            if not _is_panel_label_candidate(t, fig, ax):
+                continue
+            raw_txt = str(t.get_text() or "").strip()
+            m = _PANEL_LABEL_RE.match(raw_txt)
+            if not m:
+                continue
+            ch = m.group(1)
+            panel_labels_found.append(raw_txt)
+            wrong_case = (panel_case == "lower" and ch.isupper()) or (
+                panel_case == "upper" and ch.islower()
+            )
+            if wrong_case:
+                expected = "小写 (a, b, c)" if panel_case == "lower" else "大写 (A, B, C)"
+                detail = (
+                    f"面板角标 {raw_txt!r} 大小写与 {rule['name']} 规范冲突（要求{expected}）"
+                )
+                issues.append({
+                    "code": "JRN004-PANEL-LABEL-CASE",
+                    "severity": "warning",
+                    "title": "面板角标大小写不符合期刊规范",
+                    "detail": detail,
+                    "message": f"[JRN004-PANEL-LABEL-CASE] {detail}",
+                    "fix": f"将面板角标统一改为{expected}。",
+                    "text": raw_txt,
+                    "expected_case": panel_case,
+                })
+
+    if palette_colors:
+        for raw_cvd in _check_cvd_palette(palette_colors):
+            cvd_item = dict(raw_cvd)
+            cvd_item["code"] = "JRN007-CVD-SAFETY"
+            cvd_item["message"] = str(cvd_item.get("message", "")).replace(
+                "FIG004-CVD-PALETTE", "JRN007-CVD-SAFETY"
+            )
+            issues.append(cvd_item)
+
+    measured = {
+        "input_type": "matplotlib_figure",
+        "width_mm": round(width_mm, 2),
+        "height_mm": round(height_mm, 2),
+        "allowed_width_mm": allowed_w_mm,
+        "max_height_mm": max_h_mm,
+        "text_count": len(records),
+        "min_font_pt": round(min_found_font, 2) if min_found_font is not None else None,
+        "min_line_pt": round(min_found_lw, 3) if min_found_lw is not None else None,
+        "panel_labels": panel_labels_found,
+        "layout_error_count": int(layout_audit.get("error_count", 0)),
+        "layout_warning_count": int(layout_audit.get("warning_count", 0)),
+    }
+    return issues, measured, layout_audit
+
+
+def _preflight_pdf_file(
+    path: Path,
+    *,
+    col_key: str,
+    rule: dict[str, Any],
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    pymupdf = _common.import_pymupdf()
+    issues: list[dict[str, Any]] = []
+    allowed_w_mm = float(rule[f"{col_key}_mm"])
+    max_h_mm = float(rule["max_height_mm"])
+    min_dpi = int(rule.get("min_dpi", 300))
+    tol_mm = 2.5
+
+    doc = pymupdf.open(str(path))
+    type3_fonts: list[str] = []
+    min_image_dpi: float | None = None
+    page_sizes_mm: list[list[float]] = []
+
+    try:
+        for p_idx, page in enumerate(doc):
+            w_mm = float(page.rect.width) * 25.4 / 72.0
+            h_mm = float(page.rect.height) * 25.4 / 72.0
+            page_sizes_mm.append([round(w_mm, 2), round(h_mm, 2)])
+            if w_mm > allowed_w_mm + tol_mm:
+                detail = (
+                    f"第 {p_idx + 1} 页宽 {w_mm:.1f}mm 超出 {rule['name']} ({col_key}) "
+                    f"上限 {allowed_w_mm:.1f}mm (+{tol_mm:.1f}mm 容差)"
+                )
+                issues.append({
+                    "code": "JRN001-WIDTH",
+                    "severity": "error",
+                    "title": "PDF 页面宽度超限",
+                    "detail": detail,
+                    "message": f"[JRN001-WIDTH] {detail}",
+                    "fix": f"将页面宽度调整至 <= {allowed_w_mm:.1f}mm。",
+                    "file": str(path),
+                    "page": p_idx + 1,
+                })
+            if h_mm > max_h_mm + tol_mm:
+                detail = (
+                    f"第 {p_idx + 1} 页高 {h_mm:.1f}mm 超出 {rule['name']} "
+                    f"上限 {max_h_mm:.1f}mm (+{tol_mm:.1f}mm 容差)"
+                )
+                issues.append({
+                    "code": "JRN001-WIDTH",
+                    "severity": "error",
+                    "title": "PDF 页面高度超限",
+                    "detail": detail,
+                    "message": f"[JRN001-WIDTH] {detail}",
+                    "fix": f"将页面高度调整至 <= {max_h_mm:.1f}mm。",
+                    "file": str(path),
+                    "page": p_idx + 1,
+                })
+
+            try:
+                fonts = page.get_fonts(full=True)
+            except Exception:
+                fonts = []
+            for font in fonts:
+                ftype = str(font[2]) if len(font) > 2 else ""
+                fname = str(font[3]) if len(font) > 3 else ""
+                if "type3" in ftype.lower().replace(" ", ""):
+                    type3_fonts.append(fname or ftype)
+                    detail = f"第 {p_idx + 1} 页检测到禁用 Type-3 位图字体: {fname or ftype}"
+                    issues.append({
+                        "code": "JRN005-TYPE3-FONT",
+                        "severity": "error",
+                        "title": "检测到禁用 Type-3 字体",
+                        "detail": detail,
+                        "message": f"[JRN005-TYPE3-FONT] {detail}",
+                        "fix": "请设置 pdf.fonttype=42 以嵌入可编辑 TrueType 矢量字体。",
+                        "file": str(path),
+                        "page": p_idx + 1,
+                    })
+
+            try:
+                img_infos = page.get_image_info(xrefs=True)
+            except Exception:
+                img_infos = []
+            for info in img_infos:
+                bbox = info.get("bbox")
+                iw = float(info.get("width") or 0)
+                ih = float(info.get("height") or 0)
+                if not bbox or iw <= 0 or ih <= 0:
+                    continue
+                bw_in = max(1e-6, (float(bbox[2]) - float(bbox[0])) / 72.0)
+                bh_in = max(1e-6, (float(bbox[3]) - float(bbox[1])) / 72.0)
+                eff_dpi = min(iw / bw_in, ih / bh_in)
+                min_image_dpi = eff_dpi if min_image_dpi is None else min(min_image_dpi, eff_dpi)
+                if eff_dpi < min_dpi:
+                    detail = (
+                        f"第 {p_idx + 1} 页内嵌位图有效 DPI 为 {eff_dpi:.1f}，"
+                        f"低于 {rule['name']} 要求 {min_dpi} DPI"
+                    )
+                    issues.append({
+                        "code": "JRN006-DPI",
+                        "severity": "warning",
+                        "title": "PDF 内嵌位图分辨率偏低",
+                        "detail": detail,
+                        "message": f"[JRN006-DPI] {detail}",
+                        "fix": f"请使用 >= {min_dpi} DPI 的高清位图或矢量图。",
+                        "file": str(path),
+                        "page": p_idx + 1,
+                        "effective_dpi": round(eff_dpi, 1),
+                    })
+    finally:
+        doc.close()
+
+    measured = {
+        "input_type": "pdf",
+        "path": str(path),
+        "pages": len(page_sizes_mm),
+        "page_sizes_mm": page_sizes_mm,
+        "width_mm": page_sizes_mm[0][0] if page_sizes_mm else None,
+        "height_mm": page_sizes_mm[0][1] if page_sizes_mm else None,
+        "type3_fonts": type3_fonts,
+        "min_image_dpi": round(min_image_dpi, 1) if min_image_dpi is not None else None,
+    }
+    return issues, measured
+
+
+def _preflight_raster_file(
+    path: Path,
+    *,
+    rule: dict[str, Any],
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    from PIL import Image
+
+    issues: list[dict[str, Any]] = []
+    min_dpi = int(rule.get("min_dpi", 300))
+
+    with Image.open(path) as im:
+        px_w, px_h = im.size
+        dpi_meta = im.info.get("dpi")
+
+    dpi_x: float | None = None
+    dpi_y: float | None = None
+    if isinstance(dpi_meta, (tuple, list)) and len(dpi_meta) >= 2:
+        dpi_x = float(dpi_meta[0])
+        dpi_y = float(dpi_meta[1])
+    elif isinstance(dpi_meta, (int, float)) and dpi_meta > 0:
+        dpi_x = dpi_y = float(dpi_meta)
+
+    if dpi_x is None or dpi_y is None or min(dpi_x, dpi_y) < min_dpi:
+        if dpi_x is None or dpi_y is None:
+            detail = f"位图 {path.name} 缺失 DPI 元数据，无法确认是否满足 {min_dpi} DPI"
+        else:
+            detail = (
+                f"位图 {path.name} DPI 为 ({dpi_x:.1f}, {dpi_y:.1f})，"
+                f"低于 {rule['name']} 要求 {min_dpi} DPI"
+            )
+        issues.append({
+            "code": "JRN006-DPI",
+            "severity": "warning",
+            "title": "位图分辨率不符合期刊要求",
+            "detail": detail,
+            "message": f"[JRN006-DPI] {detail}",
+            "fix": f"请以 >= {min_dpi} DPI 重新导出位图。",
+            "file": str(path),
+            "min_dpi": min_dpi,
+        })
+
+    measured = {
+        "input_type": "raster",
+        "path": str(path),
+        "pixel_size": [px_w, px_h],
+        "dpi": [round(dpi_x, 1), round(dpi_y, 1)] if (dpi_x is not None and dpi_y is not None) else None,
+        "width_mm": round(px_w / dpi_x * 25.4, 2) if (dpi_x and dpi_x > 0) else None,
+        "height_mm": round(px_h / dpi_y * 25.4, 2) if (dpi_y and dpi_y > 0) else None,
+    }
+    return issues, measured
+
+
+def preflight_journal_figure(
+    fig_or_path: Any,
+    *,
+    journal: str = "nature",
+    column: str = "double",
+    palette_colors: list[str] | None = None,
+    sarif_out: str | Path | None = None,
+) -> dict[str, Any]:
+    """按 7 大顶刊/顶会 2024-2026 投稿物理规范对 Matplotlib 图或 PDF/PNG/JPG 执行全自动体检。"""
+    jkey, col_key, rule = _normalize_journal_spec(journal, column)
+    artifact_uri = ""
+    layout_audit: dict[str, Any] | None = None
+
+    if hasattr(fig_or_path, "get_figwidth") and hasattr(fig_or_path, "canvas"):
+        issues, measured, layout_audit = _preflight_matplotlib_figure(
+            fig_or_path,
+            jkey=jkey,
+            col_key=col_key,
+            rule=rule,
+            palette_colors=palette_colors,
+        )
+    else:
+        path = Path(fig_or_path)
+        if not path.is_file():
+            raise FileNotFoundError(f"待体检文件不存在: {path}")
+        artifact_uri = str(path)
+        ext = path.suffix.lower()
+        if ext == ".pdf":
+            issues, measured = _preflight_pdf_file(path, col_key=col_key, rule=rule)
+        elif ext in (".png", ".jpg", ".jpeg", ".tif", ".tiff"):
+            issues, measured = _preflight_raster_file(path, rule=rule)
+        else:
+            raise ValueError(f"不支持的体检文件格式: {ext!r}（仅支持 Matplotlib Figure、.pdf、.png/.jpg/.tif）")
+        if palette_colors:
+            for raw_cvd in _check_cvd_palette(palette_colors):
+                cvd_item = dict(raw_cvd)
+                cvd_item["code"] = "JRN007-CVD-SAFETY"
+                cvd_item["message"] = str(cvd_item.get("message", "")).replace(
+                    "FIG004-CVD-PALETTE", "JRN007-CVD-SAFETY"
+                )
+                issues.append(cvd_item)
+
+    if sarif_out is not None:
+        findings: list[dict[str, Any]] = []
+        for raw in issues:
+            item = dict(raw)
+            item.setdefault("source", "journal_preflight")
+            if artifact_uri and not item.get("file"):
+                item["file"] = artifact_uri
+            findings.append(
+                _diagnostics.normalize_finding(
+                    item, source="journal_preflight", default_file=artifact_uri
+                )
+            )
+        _diagnostics.write_sarif_log(
+            sarif_out,
+            findings,
+            tool_name="yf-design-journal-preflight",
+            tool_version="5.42.0",
+        )
+
+    error_count = sum(1 for item in issues if item.get("severity") == "error")
+    warning_count = sum(1 for item in issues if item.get("severity") != "error")
+    result: dict[str, Any] = {
+        "ok": error_count == 0,
+        "journal": jkey,
+        "column": col_key,
+        "rules": rule,
+        "measured": measured,
+        "error_count": error_count,
+        "warning_count": warning_count,
+        "issues": issues,
+    }
+    if layout_audit is not None:
+        result["layout_audit"] = layout_audit
     return result
 
 

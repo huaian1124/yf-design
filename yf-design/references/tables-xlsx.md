@@ -6,7 +6,7 @@
 - **两级分组表头（`header_groups`）**：支持 `[{"label": "", "span": 1}, {"label": "精度指标", "span": 2}, ...]`（强制校验 `sum(span) == len(headers)`）；XLSX 自动在子表头上方插入合并分组行并冻结子表头下方，LaTeX 输出 `\multicolumn` + `\cmidrule(lr)`，HTML 输出 `<th colspan>`，Markdown 自动拼接 `分组 / 列名`。
 - **OKLCH 柔和配色、条件格式与数据验证**：零 Tailwind 表头填充、斑马纹、`color_scale_cols` 柔和三色阶热力条、`validations` 下拉选项，中文双宽自动列宽、冻结表头与 A4 自适应一页宽打印。
 - **LibreOffice 打印视觉与求值审计（`--visual-audit`）**：经 LibreOffice 真实求值并渲染 PDF/逐页 PNG，自动核查 `###` 列宽截断与公式运行期求值报错。
-- **同源多端与 `.xlsx` 反向抽取三线表**：同一份 JSON/CSV 或已有 `.xlsx` 工作表（双读缓存值 + 未缓存公式回退，自动剥离空行列与标题合并行）直接导出 LaTeX `booktabs`（无竖线）、Markdown 或 HTML 三线表。
+- **同源多端、`.xlsx` 反向抽取三线表与实验主表（`benchmark`）**：同一份 JSON/CSV 或已有 `.xlsx` 工作表（双读缓存值 + 未缓存公式回退，自动剥离空行列与标题合并行）直接导出 LaTeX `booktabs`（无竖线）、Markdown 或 HTML 三线表；支持 **`benchmark` 顶刊实验主表**（最优加粗、次优下划线与分组表头对齐）与 **Table 1 RCT-SMD**（基线特征连续/分类分流与标准化均数差 SMD）。
 
 ## 二、原始 CSV/Excel 智能推断成图与存量 Word 丑图无损替换（`scripts/data_to_chart.py` / `yf_design.py from-data`）
 
@@ -21,6 +21,8 @@ python -X utf8 "<技能目录>/scripts/table_builder.py" xlsx data.json --out di
 python -X utf8 "<技能目录>/scripts/table_builder.py" audit dist/metrics.xlsx --visual
 python -X utf8 "<技能目录>/scripts/table_builder.py" booktabs data.json --format latex --caption "表 1 消融实验结果" --out dist/tab1.tex
 python -X utf8 "<技能目录>/scripts/table_builder.py" xlsx-to-booktabs dist/metrics.xlsx --sheet "实验指标汇总" --format latex --out dist/tab1.tex
+python -X utf8 "<技能目录>/scripts/table_builder.py" benchmark exp_results.json --format latex --out dist/tab_benchmark.tex
+python -X utf8 "<技能目录>/scripts/stats_engine.py" table1 cohort.csv --group-col arm --out-dir dist/table1 --json
 python -X utf8 "<技能目录>/scripts/data_to_chart.py" inspect sales.xlsx --json
 python -X utf8 "<技能目录>/scripts/data_to_chart.py" render sales.xlsx --out dist/fig_sales --style ft --json
 python -X utf8 "<技能目录>/scripts/data_to_chart.py" upgrade-docx old_report.docx --out dist/new_report.docx --style economist --assets-dir dist/charts --json

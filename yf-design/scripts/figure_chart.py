@@ -1421,6 +1421,231 @@ def _draw_panel(ax, panel: dict[str, Any], colors: list[str], theme: dict[str, A
     return panel_meta
 
 
+def _sanitize_sheet_name(raw: str, used: set[str]) -> str:
+    """将工作表名称清洗为合法且唯一的 Excel 标题（<=31 字符）。"""
+    cleaned = re.sub(r"[:\\/?*\[\]]+", "_", str(raw or "Panel")).strip() or "Panel"
+    base = cleaned[:31]
+    candidate = base
+    suffix = 2
+    while candidate in used:
+        tail = f"_{suffix}"
+        candidate = f"{base[:31 - len(tail)]}{tail}"
+        suffix += 1
+    used.add(candidate)
+    return candidate
+
+
+def _extract_panel_source_rows(panel: dict[str, Any]) -> tuple[list[str], list[list[Any]], str]:
+    """从单个面板 spec 中提取 Source Data 明细表格（headers, rows, variables_note）。"""
+    kind = str(panel.get("type", "line")).lower().strip()
+    groups = panel.get("groups") or panel.get("raw_groups")
+
+    if isinstance(groups, list) and groups and isinstance(groups[0], dict):
+        has_replicates = any(isinstance(g, dict) and g.get("replicates") for g in groups)
+        has_rep_ids = any(
+            isinstance(g, dict) and g.get("values") is not None and g.get("replicate_ids") is not None
+            for g in groups
+        )
+        if kind == "superplot" or has_replicates or has_rep_ids:
+            headers = ["Group", "Replicate", "Value"]
+            rows: list[list[Any]] = []
+            for gi, grp in enumerate(groups):
+                if not isinstance(grp, dict):
+                    continue
+                g_label = str(grp.get("label") or grp.get("name") or f"Group {gi + 1}")
+                if grp.get("replicates"):
+                    for ri, rep in enumerate(grp["replicates"]):
+                        if not isinstance(rep, dict):
+                            continue
+                        r_label = str(rep.get("label") or rep.get("id") or rep.get("name") or f"Rep {ri + 1}")
+                        for val in (rep.get("values") or []):
+                            rows.append([g_label, r_label, val])
+                elif grp.get("values") is not None and grp.get("replicate_ids") is not None:
+                    for val, rid in zip(grp.get("values") or [], grp.get("replicate_ids") or []):
+                        rows.append([g_label, str(rid), val])
+            return headers, rows, "Long-format raw observations by biological replicate (Group, Replicate, Value)"
+
+        if any(isinstance(g, dict) and g.get("values") is not None for g in groups):
+            headers = ["Group", "Observation_Index", "Value"]
+            rows = []
+            for gi, grp in enumerate(groups):
+                if not isinstance(grp, dict):
+                    continue
+                g_label = str(grp.get("label") or grp.get("name") or f"Group {gi + 1}")
+                for oi, val in enumerate(grp.get("values") or [], start=1):
+                    rows.append([g_label, oi, val])
+            return headers, rows, "Long-format observations by group (Group, Observation_Index, Value)"
+
+    series = panel.get("series")
+    if isinstance(series, list) and series:
+        x_shared = panel.get("x") or panel.get("categories") or panel.get("labels")
+        has_err = any(isinstance(s, dict) and s.get("yerr") is not None for s in series)
+        headers = ["Series", "X", "Y"] + (["Error"] if has_err else [])
+        rows = []
+        for si, s in enumerate(series):
+            if not isinstance(s, dict):
+                continue
+            s_name = str(s.get("name") or s.get("label") or f"Series {si + 1}")
+            ys = list(s.get("y") or s.get("values") or [])
+            xs = list(s.get("x") if s.get("x") is not None else (x_shared or range(1, len(ys) + 1)))
+            errs = list(s.get("yerr") or []) if has_err else []
+            for idx, y_val in enumerate(ys):
+                x_val = xs[idx] if idx < len(xs) else idx + 1
+                row = [s_name, x_val, y_val]
+                if has_err:
+                    row.append(errs[idx] if idx < len(errs) else "")
+                rows.append(row)
+        return headers, rows, f"Series data ({', '.join(headers)})"
+
+    if panel.get("x") is not None and panel.get("y") is not None:
+        xs = list(panel.get("x") or [])
+        ys = list(panel.get("y") or [])
+        headers = [
+            str(panel.get("xlabel") or "X"),
+            str(panel.get("ylabel") or "Y"),
+        ]
+        rows = [[x, y] for x, y in zip(xs, ys)]
+        return headers, rows, f"Paired coordinates ({headers[0]}, {headers[1]})"
+
+    for key in ("studies", "patients", "records", "data"):
+        val = panel.get(key)
+        if isinstance(val, list) and val and isinstance(val[0], dict):
+            cols: list[str] = []
+            for item in val:
+                if isinstance(item, dict):
+                    for k in item.keys():
+                        if str(k) not in cols:
+                            cols.append(str(k))
+            rows = [
+                [
+                    json.dumps(item.get(c), ensure_ascii=False)
+                    if isinstance(item.get(c), (dict, list))
+                    else item.get(c)
+                    for c in cols
+                ]
+                for item in val
+                if isinstance(item, dict)
+            ]
+            return cols, rows, f"Structured records from '{key}'"
+
+    return (
+        ["Key", "Value"],
+        [
+            [str(k), json.dumps(v, ensure_ascii=False) if isinstance(v, (dict, list)) else v]
+            for k, v in panel.items()
+        ],
+        "Panel specification key-value export",
+    )
+
+
+def _autofit_openpyxl_sheet(ws, *, min_width: int = 10, max_width: int = 48) -> None:
+    """按单元格内容自适应 openpyxl 列宽并保证网格清晰。"""
+    from openpyxl.utils import get_column_letter
+
+    for col_idx in range(1, ws.max_column + 1):
+        max_len = min_width
+        for row_idx in range(1, ws.max_row + 1):
+            val = ws.cell(row=row_idx, column=col_idx).value
+            if val is None:
+                continue
+            s = str(val)
+            est = sum(1.8 if ord(ch) > 127 else 1.0 for ch in s)
+            if est > max_len:
+                max_len = est
+        ws.column_dimensions[get_column_letter(col_idx)].width = min(
+            max_width, max(min_width, int(round(max_len)) + 3)
+        )
+
+
+def export_source_data_xlsx(spec: dict[str, Any], out_xlsx: str | Path) -> dict[str, Any]:
+    """按 Nature Portfolio Source Data 官方规范一键同源导出 .xlsx 工作簿。
+
+    包含 README 首页（图题、面板索引、变量说明）及逐面板独立工作表（如 Panel_a / Panel_b）。
+    """
+    from datetime import datetime, timezone
+    import openpyxl
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+
+    out_path = Path(out_xlsx)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+
+    wb = openpyxl.Workbook()
+    ws_readme = wb.active
+    ws_readme.title = "README"
+
+    header_fill = PatternFill(start_color="EEF2F6", end_color="EEF2F6", fill_type="solid")
+    header_font = Font(bold=True, color="1E242B", size=10)
+    title_font = Font(bold=True, color="1E242B", size=13)
+    thin_side = Side(border_style="thin", color="CBD5E1")
+    header_border = Border(bottom=thin_side)
+
+    panels = spec.get("panels") or [spec]
+    fig_title = str(spec.get("suptitle") or spec.get("title") or "Figure Source Data")
+    generated_at = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+
+    ws_readme.append(["Nature Portfolio Source Data"])
+    ws_readme.cell(row=1, column=1).font = title_font
+    ws_readme.append(["Figure Title", fig_title])
+    ws_readme.append(["Total Panels", len(panels)])
+    ws_readme.append(["Generated At", generated_at])
+    ws_readme.append(["Notes", "Raw underlying data exported directly from figure specification for reproducibility."])
+    ws_readme.append([])
+
+    index_headers = ["Sheet", "Panel Tag", "Type", "Title", "Rows", "Variables / Description"]
+    ws_readme.append(index_headers)
+    idx_header_row = ws_readme.max_row
+    for col_i in range(1, len(index_headers) + 1):
+        cell = ws_readme.cell(row=idx_header_row, column=col_i)
+        cell.font = header_font
+        cell.fill = header_fill
+        cell.border = header_border
+        cell.alignment = Alignment(vertical="center")
+
+    used_names: set[str] = {"README"}
+    sheet_names: list[str] = ["README"]
+
+    for idx, panel in enumerate(panels):
+        raw_tag = panel.get("panel_tag")
+        tag = str(raw_tag).strip() if raw_tag else chr(ord("a") + idx)
+        sheet_name = _sanitize_sheet_name(f"Panel_{tag}", used_names)
+        sheet_names.append(sheet_name)
+
+        ws = wb.create_sheet(title=sheet_name)
+        headers, rows, var_note = _extract_panel_source_rows(panel)
+        ws.append(headers)
+        for col_i in range(1, len(headers) + 1):
+            c = ws.cell(row=1, column=col_i)
+            c.font = header_font
+            c.fill = header_fill
+            c.border = header_border
+            c.alignment = Alignment(vertical="center")
+        for r in rows:
+            ws.append(r)
+        ws.freeze_panes = "A2"
+        ws.views.sheetView[0].showGridLines = True
+        _autofit_openpyxl_sheet(ws)
+
+        ws_readme.append([
+            sheet_name,
+            tag,
+            str(panel.get("type", "line")),
+            str(panel.get("title", "")),
+            len(rows),
+            var_note,
+        ])
+
+    ws_readme.views.sheetView[0].showGridLines = True
+    _autofit_openpyxl_sheet(ws_readme, min_width=12, max_width=64)
+
+    wb.save(out_path)
+    return {
+        "ok": True,
+        "path": str(out_path),
+        "sheets": sheet_names,
+        "panels": len(panels),
+    }
+
+
 def render_figure(
     spec: dict[str, Any],
     out_base: Path,
@@ -1432,6 +1657,7 @@ def render_figure(
     auto_heal_layout: bool = True,
     strict_layout: bool = False,
     sarif_out: Path | None = None,
+    source_data_out: str | Path | None = None,
 ) -> dict[str, Any]:
     """根据结构化 JSON 规范渲染单图或多子图科研图表/矢量流程图，导出高分辨率 PNG/SVG/PDF。"""
     _prep_fn = getattr(_spec_schema, "prepare_runtime_spec", None)
@@ -1555,6 +1781,11 @@ def render_figure(
         "panel_titles": panel_titles,
         "diagram_nodes": diagram_nodes,
         "diagram_layouts": diagram_layouts,
+        **(
+            {"source_data": export_source_data_xlsx(spec, source_data_out)["path"]}
+            if source_data_out is not None
+            else {}
+        ),
         **({"spec_aliases": spec_aliases} if spec_aliases else {}),
         **({"spec_warnings": spec_warnings} if spec_warnings else {}),
         **({"layout_audit": layout_audit} if layout_audit is not None else {}),
@@ -1599,6 +1830,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-auto-heal", action="store_true", help="禁用布局碰撞与裁切自动避让自愈")
     parser.add_argument("--strict-layout", action="store_true", help="严格布局门禁：存在 error 级排版问题时返回 ok=false")
     parser.add_argument("--sarif", type=Path, default=None, help="可选：导出 OASIS SARIF 2.1.0 布局审计日志路径")
+    parser.add_argument("--source-data", type=Path, default=None, help="可选：同步导出 Nature Portfolio Source Data .xlsx 路径")
     args = parser.parse_args(argv)
 
     if args.csv:
@@ -1647,6 +1879,7 @@ def main(argv: list[str] | None = None) -> int:
         auto_heal_layout=not args.no_auto_heal,
         strict_layout=args.strict_layout,
         sarif_out=args.sarif,
+        source_data_out=args.source_data,
     )
     if args.stats_out and result.get("stats_results"):
         args.stats_out.parent.mkdir(parents=True, exist_ok=True)

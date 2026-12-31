@@ -1,12 +1,12 @@
 ---
 name: yf-design
-description: 统一视觉设计与学术文档出版技能：覆盖网页与应用 UI 设计系统及 25 条审美无障碍门禁、商业海报/印前/3D 样机与原生 ONNX 抠图转 PSD、品牌徽标/VI 规范/合规巡检/压测与视觉回归比对、以及论文 DOCX/PDF/LaTeX 排版、表格与 35 类顶刊科研商业图表。支持已有作品的检查、修复、导出与版本对比（不含通用 PPT 制作）。按任务选择对应手册并验证最终产物。
+description: 统一视觉设计与学术文档出版技能：覆盖网页与应用 UI 设计系统及 25 条审美无障碍门禁、商业海报/印前/3D 样机与原生 ONNX 抠图转 PSD、品牌徽标/VI 规范/合规巡检/压测与视觉回归比对、以及论文 DOCX/PDF/LaTeX 排版、表格与 38 类顶刊科研商业图表。支持已有作品的检查、修复、导出与版本对比（不含通用 PPT 制作）。按任务选择对应手册并验证最终产物。
 license: MIT
 metadata:
-  version: "5.42.0"
+  version: "5.43.0"
 ---
 
-# yf-design v5.42.0
+# yf-design v5.43.0
 
 > **统一总入口**：所有能力均可通过 `scripts/yf_design.py <子命令>` 统一调用（39 项：`paper`/`docx`/`pdf`/`latex`/`bib`/`paper-audit`/`paper-fix`/`conference-poster`/`graphical-abstract`/`table`/`figure`/`stats`/`compose`/`editorial-chart`/`from-data`/`storyboard`/`pgfplots`/`arch-diagram`/`poster`/`factory`/`studio`/`cards`/`cutout`/`mockup`/`brand`/`brand-guide`/`qr`/`image-gen`/`palette`/`extract-palette`/`audit-image`/`visual-diff`/`ui-audit`/`ui-kit`/`ui-fix`/`review`/`bundle`/`doctor`/`showcase`），亦支持 `--schema`/`--example`/`--validate` 自省校验及各子脚本直调。
 
@@ -27,8 +27,8 @@ metadata:
 | 品牌徽标、SVG 图标工程（`icon-pipeline`）、EC-Q/H 嵌标 QR、动态微标、VI 规范书、物料包、8 页 PPTX、6 大触点墙（`touchpoints`）、合规巡检（`compliance`）、6 维压力测试（`stress-test`）、门户（`portal`）与打包（`package`） | [品牌视觉与多端物料](references/brand-identity.md) | `scripts/brand_kit.py`、`scripts/brand_guide.py`、`scripts/qr_svg.py`、`scripts/image_gen.py` |
 | 像素比对与遮罩/指纹静默、目录/多页 PDF 回归、趋势与基线审批（`visual-diff compare/suite/pdf-diff/history/approve`）、灰度分层审计（`audit-image`）、图钉批注审阅看板 v4（`review`）与全仓 9/9 OASIS SARIF 2.1.0 统一诊断导出（`--sarif`） | [品牌视觉与多端物料](references/brand-identity.md) | `scripts/visual_diff.py`、`scripts/aesthetic_audit.py`、`scripts/review_board.py`、`scripts/project_bundle.py`、`scripts/ui_audit.py` |
 | 存量 Word/PDF/LaTeX 反向导入（含 `import-latex`、OMML→LaTeX 双向无损、2/3 列公式表及 PDF 表格/双栏/去页眉页脚出版级解析）、10 校（C9+武大）学位论文 + GB/T 7714 编排、形式审查、双盲脱敏审计（`blind-audit`/`anonymize`）与一键无损修复（含裸 LaTeX→OMML 自愈） | [论文与 DOCX 排版](references/docx-paper.md) | `scripts/paper_ingest.py`、`scripts/docx_builder.py`、`scripts/gbt7714.py`、`scripts/thesis_presets.py`、`scripts/thesis_audit.py`、`scripts/thesis_fixer.py` |
-| 专业 Excel（`.xlsx`）公式/三线表、原始 CSV/Excel 智能一键成图与存量 Word/Excel 丑图高清替换（`from-data`） | [表格与三线表](references/tables-xlsx.md) | `scripts/table_builder.py`、`scripts/data_to_chart.py` |
+| 专业 Excel（`.xlsx`）公式/三线表、`benchmark` 实验主表、临床 Table 1 RCT-SMD、原始 CSV/Excel 智能一键成图与存量 Word/Excel 丑图高清替换（`from-data`） | [表格与三线表](references/tables-xlsx.md) | `scripts/table_builder.py`、`scripts/stats_engine.py`、`scripts/data_to_chart.py` |
 | 出版级 PDF 排版（自动元数据/离线 MathML/代码块）、Distill.pub 交互式网页论文（`web-paper`）、7 维出版预检与无损自愈（`audit-pub`/`fix-pub`）、拆合转图、抽取、水印与视觉审计 | [出版级 PDF](references/pdf-publish.md) | `scripts/pdf_builder.py`、`scripts/aesthetic_audit.py` |
 | LaTeX 论文、基金、简历、回复信与答辩幻灯片（25 模板含 10 校、ACL/CVPR/ICLR/Springer/Elsevier/NeurIPS、`nsfc-proposal`、`academic-cv`、`rebuttal`、`academic-beamer`）、`_spec_schema` 兼容归一、裸货币/双栏宽表预检、`lint/build --sarif` 与 BibTeX/RIS/CSL 互转去重 | [LaTeX 论文双引擎](references/latex-paper.md) | `scripts/latex_builder.py`、`scripts/gbt7714.py`、`scripts/thesis_presets.py` |
-| 商业 18 类 SVG 商图（`editorial-chart`）、`.drawio`/2.5D 架构图、`pgfplots`、临床基线 Table 1（`stats table1`）与科研 35 类配图（全谱系避让、组图自检 FIG001–FIG004、色盲自愈与 `--strict-layout`/`--sarif`） | [生图与科研配图](references/image-and-figures.md) | `scripts/viz_editorial.py`、`scripts/viz_storyboard.py`、`scripts/arch_diagram.py`、`scripts/figure_pgfplots.py`、`scripts/data_to_chart.py`、`scripts/stats_engine.py`、`scripts/figure_chart.py`、`scripts/figure_advanced.py`、`scripts/figure_clinical_omics.py`、`scripts/diagram_layout.py`、`scripts/figure_composer.py`、`scripts/image_gen.py` |
+| 商业 18 类 SVG 商图（`editorial-chart`）、`.drawio`/2.5D 架构图、`pgfplots`、临床基线 Table 1 RCT-SMD（`stats table1`）与科研 38 类配图（SuperPlots/DABEST 估计图/CONSORT 2025/Source Data/Zoom-in Inset、全谱系避让、7 大顶刊 `journal-preflight`、FIG001–FIG004 与 `--strict-layout`/`--sarif`） | [生图与科研配图](references/image-and-figures.md) | `scripts/viz_editorial.py`、`scripts/viz_storyboard.py`、`scripts/arch_diagram.py`、`scripts/figure_pgfplots.py`、`scripts/data_to_chart.py`、`scripts/stats_engine.py`、`scripts/figure_chart.py`、`scripts/figure_advanced.py`、`scripts/figure_clinical_omics.py`、`scripts/diagram_layout.py`、`scripts/figure_composer.py`、`scripts/image_gen.py` |
 | 首次初始化、分能力依赖安装与 `--doctor` 只读环境自检 | [安装与运行环境](references/install.md) | `scripts/setup_runtime.py` |

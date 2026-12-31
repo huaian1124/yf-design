@@ -1691,6 +1691,57 @@ def _t1_escape_latex(text: str) -> str:
     return s
 
 
+def compute_smd_continuous(a: Any, b: Any) -> float | None:
+    """计算两组连续变量标准化均数差 (|mean_a - mean_b|) / sqrt((var_a + var_b) / 2)。
+
+    兼容 0 方差边界（分母为 0 时返回 0.0）；任一组无有效数值时返回 None。
+    """
+    vals_a = [v for v in (_t1_try_float(x) for x in a) if v is not None]
+    vals_b = [v for v in (_t1_try_float(x) for x in b) if v is not None]
+    if not vals_a or not vals_b:
+        return None
+    arr_a = np.asarray(vals_a, dtype=float)
+    arr_b = np.asarray(vals_b, dtype=float)
+    m1, m2 = float(np.mean(arr_a)), float(np.mean(arr_b))
+    v1 = float(np.var(arr_a, ddof=1)) if arr_a.size >= 2 else 0.0
+    v2 = float(np.var(arr_b, ddof=1)) if arr_b.size >= 2 else 0.0
+    denom = math.sqrt((v1 + v2) / 2.0)
+    if denom <= 1e-12:
+        return 0.0
+    return abs(m1 - m2) / denom
+
+
+def compute_smd_categorical(counts_a: Any, counts_b: Any) -> float | None:
+    """计算两组分类变量（二分类或多分类）标准化均数差 SMD。
+
+    - 二分类：|p1 - p2| / sqrt((p1*(1-p1) + p2*(1-p2)) / 2)；
+    - 多分类：各水平最大绝对二元 SMD，数值稳健且零方差/零分母返回 0.0。
+    """
+    if isinstance(counts_a, dict) and isinstance(counts_b, dict):
+        keys = sorted(set(counts_a.keys()) | set(counts_b.keys()))
+        vec_a = [float(counts_a.get(k, 0.0)) for k in keys]
+        vec_b = [float(counts_b.get(k, 0.0)) for k in keys]
+    else:
+        vec_a = [float(x) for x in counts_a]
+        vec_b = [float(x) for x in counts_b]
+    if len(vec_a) != len(vec_b) or len(vec_a) < 2:
+        return None
+    tot_a = sum(vec_a)
+    tot_b = sum(vec_b)
+    if tot_a <= 0.0 or tot_b <= 0.0:
+        return None
+    level_indices = [0] if len(vec_a) == 2 else list(range(len(vec_a)))
+    max_smd = 0.0
+    for k in level_indices:
+        p1 = vec_a[k] / tot_a
+        p2 = vec_b[k] / tot_b
+        denom = math.sqrt(max(0.0, (p1 * (1.0 - p1) + p2 * (1.0 - p2)) / 2.0))
+        d = (abs(p1 - p2) / denom) if denom > 1e-12 else 0.0
+        if d > max_smd:
+            max_smd = d
+    return max_smd
+
+
 def _t1_continuous_smd(group_arrays: list[np.ndarray]) -> float | None:
     valid = [arr for arr in group_arrays if arr.size >= 1]
     if len(valid) < 2:
@@ -2038,6 +2089,9 @@ def build_table1(
     categorical_cols: list[str] | None = None,
     nonnormal_cols: str | list[str] | set[str] = "auto",
     smd: bool = True,
+    rct_mode: bool = False,
+    include_smd: bool = False,
+    smd_threshold: float = 0.10,
     show_missing: bool = True,
     decimals: int = 1,
     p_decimals: int = 3,
@@ -2147,15 +2201,19 @@ def build_table1(
     else:
         explicit_nonnormal = {str(c).strip() for c in nonnormal_cols}
 
+    effective_smd = bool(rct_mode or include_smd or smd)
+    show_p_and_test = not bool(rct_mode)
     headers: list[str] = ["Characteristic"]
     if show_missing:
         headers.append("Missing")
     headers.append("Overall")
     headers.extend(group_names)
-    headers.append("p-value")
-    if smd:
+    if show_p_and_test:
+        headers.append("p-value")
+    if effective_smd:
         headers.append("SMD")
-    headers.append("Test")
+    if show_p_and_test:
+        headers.append("Test")
 
     def _make_cells(
         label: str,
@@ -2171,15 +2229,18 @@ def build_table1(
             cells.append(missing_str)
         cells.append(overall_str)
         cells.extend(group_strs)
-        cells.append(p_str)
-        if smd:
+        if show_p_and_test:
+            cells.append(p_str)
+        if effective_smd:
             cells.append(smd_str)
-        cells.append(test_str)
+        if show_p_and_test:
+            cells.append(test_str)
         return cells
 
     display_rows: list[dict[str, Any]] = []
     variables_meta: dict[str, dict[str, Any]] = {}
     imbalanced_vars: list[str] = []
+    smd_imbalanced_vars: list[str] = []
 
     # 首行：样本量 n
     n_group_strs = [str(len(grouped_rows[g])) for g in group_names]
@@ -2272,8 +2333,11 @@ def build_table1(
                             _, pv = stats.f_oneway(*valid_grp_arrs)
                         p_val = float(pv) if math.isfinite(float(pv)) else None
 
-            smd_val = _t1_continuous_smd(grp_arrs) if smd else None
-            smd_str = f"{smd_val:.3f}" if (smd_val is not None and math.isfinite(smd_val)) else ("N/A" if smd else "")
+            smd_val = _t1_continuous_smd(grp_arrs) if effective_smd else None
+            _c_imb = smd_val is not None and math.isfinite(smd_val) and abs(smd_val) >= float(smd_threshold)
+            if _c_imb:
+                smd_imbalanced_vars.append(col)
+            smd_str = (f"{smd_val:.3f} *" if (rct_mode and abs(smd_val) >= float(smd_threshold)) else f"{smd_val:.3f}") if (smd_val is not None and math.isfinite(smd_val)) else ("N/A" if effective_smd else "")
             if smd_val is not None and math.isfinite(smd_val) and smd_val > 0.10:
                 imbalanced_vars.append(col)
 
@@ -2329,8 +2393,11 @@ def build_table1(
                     test_name = "Chi-square"
                     p_val = float(chi2_p) if math.isfinite(float(chi2_p)) else None
 
-            smd_val = _t1_categorical_smd(counts) if smd else None
-            smd_str = f"{smd_val:.3f}" if (smd_val is not None and math.isfinite(smd_val)) else ("N/A" if smd else "")
+            smd_val = _t1_categorical_smd(counts) if effective_smd else None
+            _k_imb = smd_val is not None and math.isfinite(smd_val) and abs(smd_val) >= float(smd_threshold)
+            if _k_imb:
+                smd_imbalanced_vars.append(col)
+            smd_str = (f"{smd_val:.3f} *" if (rct_mode and abs(smd_val) >= float(smd_threshold)) else f"{smd_val:.3f}") if (smd_val is not None and math.isfinite(smd_val)) else ("N/A" if effective_smd else "")
             if smd_val is not None and math.isfinite(smd_val) and smd_val > 0.10:
                 imbalanced_vars.append(col)
 
@@ -2395,14 +2462,14 @@ def build_table1(
         "Continuous variables are presented as Mean ± SD (Welch t-test / One-way ANOVA) or Median [Q1, Q3] (Mann-Whitney U / Kruskal-Wallis H, selected via Shapiro-Wilk normality check).",
         "Categorical variables are presented as n (%) and compared using Pearson Chi-square or Fisher's exact test (when 2×2 expected count < 5).",
     ]
-    if smd:
+    if effective_smd:
         if imbalanced_vars:
             note_parts.append(
                 f"SMD > 0.10 indicates potential baseline imbalance (observed in: {', '.join(imbalanced_vars)})."
             )
         else:
             note_parts.append("All baseline variables showed SMD <= 0.10 (balanced across groups).")
-    footnote = " ".join(note_parts)
+    footnote = " ".join(note_parts) if not rct_mode else f"Continuous variables are presented as Mean ± SD or Median [Q1, Q3] (selected via Shapiro-Wilk normality check). Categorical variables are presented as n (%). * |SMD| >= {float(smd_threshold):.2f} indicates potential baseline imbalance; baseline P values omitted per NEJM/JAMA CONSORT RCT guidelines."
 
     # 1. Markdown 三线表
     col_widths = [len(h) for h in headers]
@@ -2478,21 +2545,61 @@ def build_table1(
     ])
     latex_str = "\n".join(tex_lines)
 
+    # 3. HTML booktabs 三线表
+    import html as _html
+
+    html_lines = [
+        "<table class=\"table1-booktabs\" style=\"border-collapse:collapse;width:100%;font-family:Arial,sans-serif;font-size:12px;\">",
+        f"  <caption style=\"caption-side:top;text-align:left;font-weight:bold;padding:4px 0;\">{_html.escape(str(title))}</caption>",
+        "  <thead>",
+        "    <tr style=\"border-top:2px solid #111827;border-bottom:1px solid #374151;\">",
+    ]
+    for idx, h_text in enumerate(headers):
+        align = "left" if (idx == 0 or str(h_text).strip().lower() == "test") else "center"
+        html_lines.append(f"      <th style=\"text-align:{align};padding:5px 8px;\">{_html.escape(str(h_text))}</th>")
+    html_lines.extend(["    </tr>", "  </thead>", "  <tbody>"])
+    for r_idx, r_item in enumerate(display_rows):
+        is_last = r_idx == (len(display_rows) - 1)
+        is_sub = bool(r_item.get("is_subrow"))
+        row_style = " style=\"border-bottom:2px solid #111827;\"" if is_last else ""
+        html_lines.append(f"    <tr{row_style}>")
+        for c_idx, c_val in enumerate(r_item["cells"]):
+            h_low = str(headers[c_idx]).strip().lower() if c_idx < len(headers) else ""
+            align = "left" if (c_idx == 0 or h_low == "test") else "center"
+            pad_l = "20px" if (c_idx == 0 and is_sub) else "8px"
+            txt = str(c_val).lstrip() if (c_idx == 0 and is_sub) else str(c_val)
+            html_lines.append(
+                f"      <td style=\"text-align:{align};padding:3px 8px 3px {pad_l};\">{_html.escape(txt)}</td>"
+            )
+        html_lines.append("    </tr>")
+    html_lines.extend([
+        "  </tbody>",
+        "  <tfoot>",
+        f"    <tr><td colspan=\"{len(headers)}\" style=\"padding:6px 0;font-size:11px;font-style:italic;color:#4B5563;\">{_html.escape(footnote)}</td></tr>",
+        "  </tfoot>",
+        "</table>",
+        "",
+    ])
+    html_str = "\n".join(html_lines)
+
     files_out: dict[str, str] = {}
     if out_dir is not None:
         out_path = Path(out_dir)
         out_path.mkdir(parents=True, exist_ok=True)
         md_file = out_path / "table1.md"
         tex_file = out_path / "table1.tex"
+        html_file = out_path / "table1.html"
         docx_file = out_path / "table1.docx"
         xlsx_file = out_path / "table1.xlsx"
         md_file.write_text(markdown_str, encoding="utf-8")
         tex_file.write_text(latex_str, encoding="utf-8")
+        html_file.write_text(html_str, encoding="utf-8")
         _write_table1_docx(docx_file, title=title, headers=headers, display_rows=display_rows, footnote=footnote)
         _write_table1_xlsx(xlsx_file, title=title, headers=headers, display_rows=display_rows, footnote=footnote)
         files_out = {
             "markdown": str(md_file),
             "latex": str(tex_file),
+            "html": str(html_file),
             "docx": str(docx_file),
             "xlsx": str(xlsx_file),
         }
@@ -2507,9 +2614,13 @@ def build_table1(
         "rows": display_rows,
         "variables": variables_meta,
         "imbalanced_vars": imbalanced_vars,
+        "rct_mode": bool(rct_mode),
+        "include_smd": bool(effective_smd),
+        "smd_imbalanced_vars": smd_imbalanced_vars,
         "footnote": footnote,
         "markdown": markdown_str,
         "latex": latex_str,
+        "html": html_str,
         "files": files_out,
     }
 
@@ -2522,6 +2633,9 @@ def _main_table1(argv: list[str]) -> int:
     parser.add_argument("--categorical", default=None, type=str, help="逗号分隔分类变量列名")
     parser.add_argument("--nonnormal", default="auto", type=str, help="偏态变量：auto | none | 逗号分隔列名")
     parser.add_argument("--no-smd", action="store_true", help="不输出 SMD 列")
+    parser.add_argument("--smd", action="store_true", help="强制输出 SMD 列")
+    parser.add_argument("--rct-mode", action="store_true", help="NEJM/JAMA RCT 模式：隐藏基线 P 值与检验列，仅显示 SMD")
+    parser.add_argument("--smd-threshold", default=0.10, type=float, help="SMD 不均衡阈值（默认 0.10）")
     parser.add_argument("--no-missing", action="store_true", help="不输出缺失计数列")
     parser.add_argument("--decimals", default=1, type=int, help="数值小数位数（默认 1）")
     parser.add_argument("--p-decimals", default=3, type=int, help="p 值小数位数（默认 3）")
@@ -2545,6 +2659,9 @@ def _main_table1(argv: list[str]) -> int:
         categorical_cols=cat_cols,
         nonnormal_cols=nonnormal,
         smd=not args.no_smd,
+        rct_mode=args.rct_mode,
+        include_smd=args.smd,
+        smd_threshold=args.smd_threshold,
         show_missing=not args.no_missing,
         decimals=args.decimals,
         p_decimals=args.p_decimals,

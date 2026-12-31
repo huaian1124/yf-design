@@ -33,6 +33,9 @@ CLINICAL_OMICS_PANEL_TYPES: frozenset[str] = frozenset({
     "raincloud",
     "waterfall",
     "swimmer",
+    "superplot",
+    "estimation_plot",
+    "consort_flow",
 })
 
 
@@ -104,6 +107,12 @@ from _clinical_omics.oncology_response import (
 )
 
 
+from _clinical_omics.modern_stats import (
+    draw_superplot_panel,
+    draw_estimation_plot_panel,
+)
+
+
 def draw_clinical_omics_panel(
     ax,
     panel: dict[str, Any],
@@ -150,4 +159,11 @@ def draw_clinical_omics_panel(
         return draw_waterfall(ax, panel, colors, theme)
     if kind == "swimmer":
         return draw_swimmer(ax, panel, colors, theme)
+    if kind == "superplot":
+        return draw_superplot_panel(ax, panel, colors, theme)
+    if kind == "estimation_plot":
+        return draw_estimation_plot_panel(ax, panel, colors, theme)
+    if kind == "consort_flow":
+        from _clinical_omics.consort_flow import draw_consort_flow_panel
+        return draw_consort_flow_panel(ax, panel, colors, theme)
     raise ValueError(f"不支持的临床/生信科研图类型：{kind}")

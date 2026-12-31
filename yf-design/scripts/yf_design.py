@@ -32,10 +32,10 @@ COMMAND_GROUPS: tuple[tuple[str, tuple[tuple[str, str, str], ...]], ...] = (
     (
         "表格与图表",
         (
-            ("table", "table_builder.py", "动态公式 XLSX 工作簿与学术三线表双向转换"),
-            ("figure", "figure_chart.py", "300/600 DPI 顶刊 35 类全科与临床组学配图（含肿瘤瀑布/泳道/OncoPrint/GSEA/云雨图/单细胞/RCS/列线图/Circos/UpSet 等）与矢量架构图"),
-            ("stats", "stats_engine.py", "科研统计自动假设检验、多重校正与效应量摘要"),
-            ("compose", "figure_composer.py", "期刊复合图组图器（Nature/Science/IEEE 物理栏宽、角标/比例尺、布局审计与 --sarif）"),
+            ("table", "table_builder.py", "动态公式 XLSX 工作簿、学术三线表双向转换与顶会实验主表四端引擎（benchmark）"),
+            ("figure", "figure_chart.py", "300/600 DPI 顶刊 38 类全科与临床组学配图（含 SuperPlots/DABEST/CONSORT 2025/OncoPrint/GSEA/云雨图/列线图/Circos 与 --source-data）"),
+            ("stats", "stats_engine.py", "科研统计自动假设检验、多重校正、效应量摘要与临床 Table 1（含 NEJM/JAMA --rct-mode SMD）"),
+            ("compose", "figure_composer.py", "期刊复合图组图器（Nature/Science/IEEE 栏宽、--zoom-grid 局部放大网格、7 大顶刊 --journal-preflight 与 --sarif）"),
             ("editorial-chart", "viz_editorial.py", "FT/Economist/McKinsey/Editorial 级零 CDN 商业 SVG 图表引擎（18 类数据故事图四件套导出）"),
             ("from-data", "data_to_chart.py", "原始 CSV/Excel 智能推断一键出图（商业/科研双引擎）与存量 Word/Excel 丑图无损高清替换"),
             ("storyboard", "viz_storyboard.py", "一页纸高管多图数据简报编排器（A4 打印 / 16:9 汇报，多图网格 + KPI 条 + 结论卡）"),

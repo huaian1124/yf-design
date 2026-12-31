@@ -659,6 +659,566 @@ def _load_table_input(path: Path, *, sheet_name: str | None = None) -> dict[str,
     return json.loads(path.read_text(encoding="utf-8-sig"))
 
 
+_METRIC_NUM_RE = re.compile(
+    r"^\s*([-+]?\d{1,3}(?:,\d{3})*(?:\.\d+)?|[-+]?\d+(?:\.\d+)?)\s*"
+    r"(?:(?:±|\+/-|\\pm|\$\\pm\$)\s*[-+]?\d+(?:\.\d+)?)?\s*(%?)\s*$"
+)
+
+
+def _parse_metric_value(val: Any) -> tuple[float | None, bool, int]:
+    """解析指标值（支持纯数值、百分比、mean ± std / +/- std），返回 (主数值, 是否百分比, 小数位数)。"""
+    if isinstance(val, bool) or val is None:
+        return (None, False, 1)
+    if isinstance(val, (int, float)):
+        s = str(val)
+        dec = len(s.split(".")[1]) if "." in s else 0
+        return (float(val), False, max(1, min(dec, 4)) if isinstance(val, float) else 0)
+    text = str(val).strip()
+    if not text or text in ("-", "—", "N/A", "n/a", "NA"):
+        return (None, False, 1)
+    m = _METRIC_NUM_RE.match(text)
+    if not m:
+        return (None, False, 1)
+    num_str = m.group(1).replace(",", "")
+    is_pct = m.group(2) == "%"
+    dec = len(num_str.split(".")[1]) if "." in num_str else 0
+    return (float(num_str), is_pct, dec)
+
+
+def _build_benchmark_group_runs(columns: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
+    """将 columns 中的可选 group 字段合并为连续分组 span 列表。"""
+    if not any(str(c.get("group") or "").strip() for c in columns):
+        return None
+    groups: list[dict[str, Any]] = []
+    for col in columns:
+        g_label = str(col.get("group") or "").strip()
+        if groups and groups[-1]["label"] == g_label:
+            groups[-1]["span"] += 1
+        else:
+            groups.append({"label": g_label, "span": 1})
+    return groups
+
+
+def _format_benchmark_header(col: dict[str, Any]) -> str:
+    label = str(col.get("label") or col.get("key") or "")
+    unit = str(col.get("unit") or "").strip()
+    if unit and f"({unit})" not in label:
+        label = f"{label} ({unit})"
+    direction = str(col.get("direction") or "none").lower()
+    if direction == "higher" and "↑" not in label:
+        label = f"{label} ↑"
+    elif direction == "lower" and "↓" not in label:
+        label = f"{label} ↓"
+    return label
+
+
+def _esc_tex_benchmark(s: Any) -> str:
+    return _TEX_ESC_RE.sub(lambda m: _TEX_ESC_MAP[m.group(0)], str(s))
+
+
+def build_benchmark_table(
+    spec: dict[str, Any],
+    out_dir: str | Path,
+    *,
+    formats: tuple[str, ...] = ("latex", "md", "html", "xlsx", "docx"),
+) -> dict[str, Any]:
+    """生成符合 NeurIPS / CVPR / ICLR / ACL 顶会规范的五端实验主表（LaTeX / MD / HTML / XLSX / DOCX）。"""
+    out_path = Path(out_dir)
+    out_path.mkdir(parents=True, exist_ok=True)
+
+    caption = str(spec.get("caption") or spec.get("title") or "Main Experimental Results").strip()
+    label = str(spec.get("label") or "tab:main_results").strip()
+    note = str(spec.get("note") or "").strip()
+    columns: list[dict[str, Any]] = list(spec.get("columns") or [])
+    rows: list[dict[str, Any]] = list(spec.get("rows") or [])
+    if not columns:
+        raise ValueError("benchmark spec 缺少非空 'columns'")
+    if not rows:
+        raise ValueError("benchmark spec 缺少非空 'rows'")
+
+    first_key = str(columns[0].get("key") or "method")
+    baseline_name = str(spec.get("baseline_row") or "").strip()
+    ours_name = str(spec.get("ours_row") or "").strip()
+
+    def _row_method(r: dict[str, Any]) -> str:
+        return str(r.get("method") if "method" in r else r.get(first_key, ""))
+
+    baseline_idx: int | None = None
+    ours_idx: int | None = None
+    for idx, r in enumerate(rows):
+        m_name = _row_method(r).strip()
+        if bool(r.get("is_baseline")) or (baseline_name and m_name == baseline_name):
+            baseline_idx = idx
+        if bool(r.get("is_ours")) or (ours_name and m_name == ours_name):
+            ours_idx = idx
+
+    rankings: dict[str, dict[str, Any]] = {}
+    rank_matrix: dict[str, dict[int, int]] = {}
+    deltas: dict[str, dict[str, Any]] = {}
+
+    for col in columns:
+        key = str(col["key"])
+        direction = str(col.get("direction") or "none").lower()
+        parsed_col = [_parse_metric_value(r.get(key)) for r in rows]
+        if direction not in ("higher", "lower"):
+            continue
+
+        valid_vals = [v for v, _, _ in parsed_col if v is not None]
+        if not valid_vals:
+            continue
+        unique_sorted = sorted(set(valid_vals), reverse=(direction == "higher"))
+        best_val = unique_sorted[0]
+        second_val = unique_sorted[1] if len(unique_sorted) >= 2 else None
+
+        col_ranks: dict[int, int] = {}
+        best_methods: list[str] = []
+        second_methods: list[str] = []
+        for r_idx, (num_v, _, _) in enumerate(parsed_col):
+            if num_v is None:
+                continue
+            if num_v == best_val:
+                col_ranks[r_idx] = 1
+                best_methods.append(_row_method(rows[r_idx]))
+            elif second_val is not None and num_v == second_val:
+                col_ranks[r_idx] = 2
+                second_methods.append(_row_method(rows[r_idx]))
+        rank_matrix[key] = col_ranks
+        rankings[key] = {
+            "direction": direction,
+            "best": best_methods,
+            "second": second_methods,
+            "best_value": best_val,
+            "second_value": second_val,
+        }
+
+        if baseline_idx is not None and ours_idx is not None:
+            b_val, _, b_dec = parsed_col[baseline_idx]
+            o_val, _, o_dec = parsed_col[ours_idx]
+            if b_val is not None and o_val is not None:
+                diff = o_val - b_val
+                dec = int(col["decimals"]) if "decimals" in col else max(1, min(max(b_dec, o_dec), 3))
+                if abs(diff) < 1e-12:
+                    improved = None
+                    badge = f"(0.{'0' * dec})"
+                else:
+                    improved = (diff > 0) if direction == "higher" else (diff < 0)
+                    badge = f"({diff:+.{dec}f})"
+                deltas[key] = {
+                    "baseline": b_val,
+                    "ours": o_val,
+                    "diff": round(diff, 6),
+                    "formatted": badge,
+                    "improved": improved,
+                    "direction": direction,
+                }
+
+    groups = _build_benchmark_group_runs(columns)
+    display_headers = [_format_benchmark_header(c) for c in columns]
+    norm_formats = [str(f).strip().lower() for f in formats]
+    outputs: dict[str, str] = {}
+
+    def _raw_cell(r_idx: int, col: dict[str, Any]) -> str:
+        key = str(col["key"])
+        val = rows[r_idx].get(key, "")
+        if val is None or val == "":
+            return "-"
+        return str(val)
+
+    # 1. LaTeX booktabs 三线表
+    if "latex" in norm_formats or "tex" in norm_formats:
+        tex_path = out_path / "benchmark_table.tex"
+        col_align = ["l"] + [
+            "c" if str(c.get("direction") or "none").lower() in ("higher", "lower") else "r"
+            for c in columns[1:]
+        ]
+        tex_lines = [
+            r"% Requires \usepackage{booktabs,colortbl,xcolor}",
+            r"\begin{table}[htbp]",
+            r"  \centering",
+            f"  \\caption{{{_esc_tex_benchmark(caption)}}}",
+            f"  \\label{{{label}}}",
+            f"  \\begin{{tabular}}{{{''.join(col_align)}}}",
+            r"    \toprule",
+        ]
+        if groups:
+            g_cells: list[str] = []
+            cmidrules: list[str] = []
+            c_start = 1
+            for grp in groups:
+                span = grp["span"]
+                c_end = c_start + span - 1
+                g_label = grp["label"]
+                if g_label:
+                    g_cells.append(f"\\multicolumn{{{span}}}{{c}}{{\\textbf{{{_esc_tex_benchmark(g_label)}}}}}")
+                    cmidrules.append(f"\\cmidrule(lr){{{c_start}-{c_end}}}")
+                else:
+                    g_cells.append(f"\\multicolumn{{{span}}}{{c}}{{}}")
+                c_start = c_end + 1
+            tex_lines.append("    " + " & ".join(g_cells) + r" \\")
+            if cmidrules:
+                tex_lines.append("    " + " ".join(cmidrules))
+        hdr_tex = [
+            f"\\textbf{{{_esc_tex_benchmark(h).replace('↑', r'$\uparrow$').replace('↓', r'$\downarrow$')}}}"
+            for h in display_headers
+        ]
+        tex_lines.append("    " + " & ".join(hdr_tex) + r" \\")
+        tex_lines.append(r"    \midrule")
+
+        for r_idx in range(len(rows)):
+            is_ours_row = (ours_idx is not None and r_idx == ours_idx)
+            row_cells: list[str] = []
+            for col in columns:
+                key = str(col["key"])
+                raw = _esc_tex_benchmark(_raw_cell(r_idx, col))
+                rank = rank_matrix.get(key, {}).get(r_idx)
+                if rank == 1:
+                    cell_tex = f"\\textbf{{{raw}}}"
+                elif rank == 2:
+                    cell_tex = f"\\underline{{{raw}}}"
+                else:
+                    cell_tex = raw
+                if is_ours_row and key in deltas:
+                    d_info = deltas[key]
+                    if d_info["improved"] is True:
+                        color_hex = "15803D"
+                    elif d_info["improved"] is False:
+                        color_hex = "B91C1C"
+                    else:
+                        color_hex = "64748B"
+                    cell_tex += f" \\textcolor[HTML]{{{color_hex}}}{{\\scriptsize {d_info['formatted']}}}"
+                row_cells.append(cell_tex)
+            prefix = r"\rowcolor{gray!10} " if is_ours_row else ""
+            tex_lines.append("    " + prefix + " & ".join(row_cells) + r" \\")
+
+        tex_lines.extend([
+            r"    \bottomrule",
+            r"  \end{tabular}",
+        ])
+        if note:
+            tex_lines.append(f"  \\par\\smallskip\\footnotesize\\textit{{{_esc_tex_benchmark(note)}}}")
+        tex_lines.append(r"\end{table}")
+        tex_path.write_text("\n".join(tex_lines) + "\n", encoding="utf-8")
+        outputs["latex"] = str(tex_path)
+
+    # 2. Markdown
+    if "md" in norm_formats or "markdown" in norm_formats:
+        md_path = out_path / "benchmark_table.md"
+        md_headers = list(display_headers)
+        if groups:
+            expanded: list[str] = []
+            c_idx = 0
+            for grp in groups:
+                g_label = grp["label"]
+                for _ in range(grp["span"]):
+                    expanded.append(f"{g_label} / {md_headers[c_idx]}" if g_label else md_headers[c_idx])
+                    c_idx += 1
+            md_headers = expanded
+        md_lines: list[str] = []
+        if caption:
+            md_lines.append(f"**{caption}**\n")
+        md_lines.append("| " + " | ".join(md_headers) + " |")
+        md_lines.append("| " + " | ".join([":---"] + ["---:" for _ in columns[1:]]) + " |")
+        for r_idx in range(len(rows)):
+            is_ours_row = (ours_idx is not None and r_idx == ours_idx)
+            cells: list[str] = []
+            for col in columns:
+                key = str(col["key"])
+                raw = _raw_cell(r_idx, col)
+                rank = rank_matrix.get(key, {}).get(r_idx)
+                if rank == 1:
+                    cell_md = f"**{raw}**"
+                elif rank == 2:
+                    cell_md = f"<u>{raw}</u>"
+                else:
+                    cell_md = raw
+                if is_ours_row and key in deltas:
+                    cell_md += f" {deltas[key]['formatted']}"
+                cells.append(cell_md)
+            md_lines.append("| " + " | ".join(cells) + " |")
+        if note:
+            md_lines.append(f"\n*{note}*")
+        md_path.write_text("\n".join(md_lines) + "\n", encoding="utf-8")
+        outputs["md"] = str(md_path)
+
+    # 3. HTML booktabs 三线表
+    if "html" in norm_formats:
+        html_path = out_path / "benchmark_table.html"
+        group_tr = ""
+        if groups:
+            g_ths: list[str] = []
+            for grp in groups:
+                cls = ' class="grp"' if grp["label"] else ""
+                g_ths.append(f'<th colspan="{grp["span"]}"{cls}>{html.escape(grp["label"])}</th>')
+            group_tr = f"<tr>{''.join(g_ths)}</tr>"
+        hdr_tr = "".join(f"<th>{html.escape(h)}</th>" for h in display_headers)
+        body_trs: list[str] = []
+        for r_idx in range(len(rows)):
+            is_ours_row = (ours_idx is not None and r_idx == ours_idx)
+            tds: list[str] = []
+            for c_idx, col in enumerate(columns):
+                key = str(col["key"])
+                raw_esc = html.escape(_raw_cell(r_idx, col))
+                rank = rank_matrix.get(key, {}).get(r_idx)
+                if rank == 1:
+                    inner = f"<strong>{raw_esc}</strong>"
+                elif rank == 2:
+                    inner = f"<u>{raw_esc}</u>"
+                else:
+                    inner = raw_esc
+                if is_ours_row and key in deltas:
+                    d_info = deltas[key]
+                    if d_info["improved"] is True:
+                        d_color = "#15803D"
+                    elif d_info["improved"] is False:
+                        d_color = "#B91C1C"
+                    else:
+                        d_color = "#64748B"
+                    inner += f' <span class="delta" style="color:{d_color};font-size:0.8em;font-weight:600;">{html.escape(d_info["formatted"])}</span>'
+                align_cls = ' class="method"' if c_idx == 0 else ' class="num"'
+                tds.append(f"<td{align_cls}>{inner}</td>")
+            tr_cls = ' class="ours" style="background-color:#F8F4EC;"' if is_ours_row else ""
+            body_trs.append(f"<tr{tr_cls}>{''.join(tds)}</tr>")
+
+        note_html = f'<p class="table-note">{html.escape(note)}</p>' if note else ""
+        doc_html = (
+            "<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'>"
+            f"<title>{html.escape(caption)}</title>"
+            "<style>"
+            "body{font-family:Inter,system-ui,sans-serif;margin:24px;color:#111827;}"
+            "figure.yf-booktabs{margin:0;display:inline-block;}"
+            "table{border-collapse:collapse;border-top:2px solid #111827;border-bottom:2px solid #111827;font-size:14px;}"
+            "caption{caption-side:top;text-align:left;font-weight:600;margin-bottom:8px;}"
+            "th,td{padding:6px 12px;border:none;}"
+            "thead tr:last-child th{border-bottom:1px solid #111827;}"
+            "th.grp{border-bottom:1px solid #6B7280;}"
+            "td.method{text-align:left;}td.num{text-align:right;font-variant-numeric:tabular-nums;}"
+            ".table-note{font-size:12px;color:#4B5563;margin-top:8px;}"
+            "</style></head><body>"
+            f'<figure class="yf-booktabs"><table><caption>{html.escape(caption)}</caption>'
+            f"<thead>{group_tr}<tr>{hdr_tr}</tr></thead>"
+            f"<tbody>{''.join(body_trs)}</tbody></table>{note_html}</figure>"
+            "</body></html>\n"
+        )
+        html_path.write_text(doc_html, encoding="utf-8")
+        outputs["html"] = str(html_path)
+
+    # 4. XLSX 原生 Bold / Underline / 浅底高亮
+    if "xlsx" in norm_formats:
+        from openpyxl import Workbook
+        from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+        from openpyxl.utils import get_column_letter
+
+        xlsx_path = out_path / "benchmark_table.xlsx"
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "Benchmark"
+        ws.views.sheetView[0].showGridLines = False
+
+        thick_side = Side(style="medium", color="111827")
+        thin_side = Side(style="thin", color="111827")
+        grp_side = Side(style="thin", color="6B7280")
+        ours_fill = PatternFill("solid", fgColor="F8F4EC")
+
+        cur_r = 1
+        if caption:
+            ws.cell(row=cur_r, column=1, value=caption).font = Font(name="Calibri", size=12, bold=True, color="111827")
+            if len(columns) > 1:
+                ws.merge_cells(start_row=cur_r, start_column=1, end_row=cur_r, end_column=len(columns))
+            ws.row_dimensions[cur_r].height = 24
+            cur_r += 1
+
+        if groups:
+            c_cursor = 1
+            for grp in groups:
+                span = grp["span"]
+                c_end = c_cursor + span - 1
+                ws.cell(row=cur_r, column=c_cursor, value=grp["label"])
+                for ci in range(c_cursor, c_end + 1):
+                    gc = ws.cell(row=cur_r, column=ci)
+                    gc.font = Font(name="Calibri", size=10.5, bold=True, color="111827")
+                    gc.alignment = Alignment(horizontal="center", vertical="center")
+                    gc.border = Border(top=thick_side, bottom=grp_side if grp["label"] else None)
+                if span > 1:
+                    ws.merge_cells(start_row=cur_r, start_column=c_cursor, end_row=cur_r, end_column=c_end)
+                c_cursor = c_end + 1
+            ws.row_dimensions[cur_r].height = 20
+            cur_r += 1
+
+        for c_idx, h_text in enumerate(display_headers, start=1):
+            hc = ws.cell(row=cur_r, column=c_idx, value=h_text)
+            hc.font = Font(name="Calibri", size=10.5, bold=True, color="111827")
+            hc.alignment = Alignment(horizontal="left" if c_idx == 1 else "center", vertical="center")
+            hc.border = Border(top=thick_side if not groups else None, bottom=thin_side)
+        ws.row_dimensions[cur_r].height = 22
+        cur_r += 1
+
+        for r_idx in range(len(rows)):
+            is_ours_row = (ours_idx is not None and r_idx == ours_idx)
+            is_last_row = (r_idx == len(rows) - 1)
+            for c_idx, col in enumerate(columns, start=1):
+                key = str(col["key"])
+                raw = _raw_cell(r_idx, col)
+                rank = rank_matrix.get(key, {}).get(r_idx)
+                text_val = raw
+                if is_ours_row and key in deltas:
+                    text_val = f"{raw} {deltas[key]['formatted']}"
+                cell = ws.cell(row=cur_r, column=c_idx, value=text_val)
+                cell.font = Font(
+                    name="Calibri",
+                    size=10,
+                    bold=(rank == 1),
+                    underline=("single" if rank == 2 else None),
+                    color="111827",
+                )
+                cell.alignment = Alignment(horizontal="left" if c_idx == 1 else "right", vertical="center")
+                if is_ours_row:
+                    cell.fill = ours_fill
+                if is_last_row:
+                    cell.border = Border(bottom=thick_side)
+            ws.row_dimensions[cur_r].height = 20
+            cur_r += 1
+
+        if note:
+            nc = ws.cell(row=cur_r, column=1, value=note)
+            nc.font = Font(name="Calibri", size=9, italic=True, color="4B5563")
+            if len(columns) > 1:
+                ws.merge_cells(start_row=cur_r, start_column=1, end_row=cur_r, end_column=len(columns))
+
+        for c_idx in range(1, len(columns) + 1):
+            col_letter = get_column_letter(c_idx)
+            max_w = max(
+                (_display_width(ws.cell(row=rr, column=c_idx).value) for rr in range(1, cur_r)),
+                default=10.0,
+            )
+            ws.column_dimensions[col_letter].width = min(44.0, max(10.0, max_w + 4.0))
+
+        wb.save(xlsx_path)
+        outputs["xlsx"] = str(xlsx_path)
+
+    # 5. DOCX booktabs 三线表（原生 Bold / Underline + w:shd 浅暖底）
+    if "docx" in norm_formats:
+        from docx import Document
+        from docx.enum.table import WD_TABLE_ALIGNMENT
+        from docx.enum.text import WD_ALIGN_PARAGRAPH
+        from docx.oxml import OxmlElement
+        from docx.oxml.ns import qn
+        from docx.shared import Pt, RGBColor
+
+        def _tc_borders(cell, *, top=None, bottom=None) -> None:
+            tcPr = cell._tc.get_or_add_tcPr()
+            tcBorders = tcPr.find(qn("w:tcBorders"))
+            if tcBorders is None:
+                tcBorders = OxmlElement("w:tcBorders")
+                tcPr.append(tcBorders)
+            for edge, spec_b in (("top", top), ("bottom", bottom), ("left", None), ("right", None)):
+                el = tcBorders.find(qn(f"w:{edge}"))
+                if el is None:
+                    el = OxmlElement(f"w:{edge}")
+                    tcBorders.append(el)
+                if spec_b is None:
+                    el.set(qn("w:val"), "nil")
+                else:
+                    el.set(qn("w:val"), "single")
+                    el.set(qn("w:sz"), str(spec_b))
+                    el.set(qn("w:space"), "0")
+                    el.set(qn("w:color"), "111827")
+
+        def _tc_shading(cell, fill_hex: str) -> None:
+            tcPr = cell._tc.get_or_add_tcPr()
+            shd = OxmlElement("w:shd")
+            shd.set(qn("w:val"), "clear")
+            shd.set(qn("w:color"), "auto")
+            shd.set(qn("w:fill"), fill_hex)
+            tcPr.append(shd)
+
+        docx_path = out_path / "benchmark_table.docx"
+        doc = Document()
+        if caption:
+            p_cap = doc.add_paragraph()
+            r_cap = p_cap.add_run(caption)
+            r_cap.bold = True
+            r_cap.font.size = Pt(11)
+
+        n_hdr_rows = 2 if groups else 1
+        tbl = doc.add_table(rows=n_hdr_rows + len(rows), cols=len(columns))
+        tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
+
+        hdr_row_idx = 0
+        if groups:
+            c_cursor = 0
+            for grp in groups:
+                span = grp["span"]
+                c_end = c_cursor + span - 1
+                base_cell = tbl.cell(0, c_cursor)
+                if span > 1:
+                    base_cell = base_cell.merge(tbl.cell(0, c_end))
+                p = base_cell.paragraphs[0]
+                p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+                run = p.add_run(grp["label"])
+                run.bold = True
+                run.font.size = Pt(9.5)
+                _tc_borders(base_cell, top=12, bottom=4 if grp["label"] else None)
+                c_cursor = c_end + 1
+            hdr_row_idx = 1
+
+        for c_idx, h_text in enumerate(display_headers):
+            cell = tbl.cell(hdr_row_idx, c_idx)
+            p = cell.paragraphs[0]
+            p.alignment = WD_ALIGN_PARAGRAPH.LEFT if c_idx == 0 else WD_ALIGN_PARAGRAPH.CENTER
+            run = p.add_run(h_text)
+            run.bold = True
+            run.font.size = Pt(9.5)
+            _tc_borders(cell, top=None if groups else 12, bottom=6)
+
+        for r_idx in range(len(rows)):
+            is_ours_row = (ours_idx is not None and r_idx == ours_idx)
+            is_last_row = (r_idx == len(rows) - 1)
+            for c_idx, col in enumerate(columns):
+                key = str(col["key"])
+                raw = _raw_cell(r_idx, col)
+                rank = rank_matrix.get(key, {}).get(r_idx)
+                cell = tbl.cell(n_hdr_rows + r_idx, c_idx)
+                p = cell.paragraphs[0]
+                p.alignment = WD_ALIGN_PARAGRAPH.LEFT if c_idx == 0 else WD_ALIGN_PARAGRAPH.RIGHT
+                run = p.add_run(raw)
+                run.font.size = Pt(9.5)
+                if rank == 1:
+                    run.bold = True
+                elif rank == 2:
+                    run.underline = True
+                if is_ours_row and key in deltas:
+                    d_info = deltas[key]
+                    r_d = p.add_run(f" {d_info['formatted']}")
+                    r_d.font.size = Pt(8)
+                    r_d.bold = True
+                    if d_info["improved"] is True:
+                        r_d.font.color.rgb = RGBColor(0x15, 0x80, 0x3D)
+                    elif d_info["improved"] is False:
+                        r_d.font.color.rgb = RGBColor(0xB9, 0x1C, 0x1C)
+                    else:
+                        r_d.font.color.rgb = RGBColor(0x64, 0x74, 0x8B)
+                if is_ours_row:
+                    _tc_shading(cell, "F8F4EC")
+                _tc_borders(cell, top=None, bottom=12 if is_last_row else None)
+
+        if note:
+            p_n = doc.add_paragraph()
+            r_n = p_n.add_run(note)
+            r_n.italic = True
+            r_n.font.size = Pt(8.5)
+            r_n.font.color.rgb = RGBColor(0x4B, 0x55, 0x63)
+
+        doc.save(docx_path)
+        outputs["docx"] = str(docx_path)
+
+    return {
+        "ok": True,
+        "outputs": outputs,
+        "rankings": rankings,
+        "deltas": deltas,
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="yf-design 专业 XLSX 动态公式表格与学术三线表工具")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -686,7 +1246,19 @@ def main(argv: list[str] | None = None) -> int:
         p_tab.add_argument("--note", default="")
         p_tab.add_argument("--out", type=Path, help="可选输出文件路径")
 
+    p_bench = sub.add_parser("benchmark", help="生成 NeurIPS/CVPR/ICLR 顶会实验主表（LaTeX/MD/HTML/XLSX/DOCX）")
+    p_bench.add_argument("source", type=Path, help="输入 benchmark JSON 规范文件")
+    p_bench.add_argument("--out-dir", type=Path, required=True, help="输出目录")
+    p_bench.add_argument("--formats", default="latex,md,html,xlsx,docx", help="逗号分隔输出格式")
+    p_bench.add_argument("--json", action="store_true", help="输出结构化 JSON 结果")
+
     args = parser.parse_args(argv)
+    if args.cmd == "benchmark":
+        spec = json.loads(args.source.read_text(encoding="utf-8-sig"))
+        fmts = tuple(f.strip() for f in str(args.formats).split(",") if f.strip())
+        res = build_benchmark_table(spec, args.out_dir, formats=fmts)
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0 if res["ok"] else 1
     if args.cmd == "xlsx":
         spec = _load_table_input(args.source)
         res = build_xlsx(spec, args.out, palette_name=args.palette, visual_audit=args.visual_audit)

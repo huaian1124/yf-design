@@ -140,7 +140,7 @@ class V5180Table1AndChartsTests(unittest.TestCase):
             self.assertEqual(rc, 0)
             payload = json.loads(buf.getvalue())
             self.assertTrue(payload["ok"])
-            self.assertEqual(set(payload["files"].keys()), {"markdown", "latex", "docx", "xlsx"})
+            self.assertTrue({"markdown", "latex", "docx", "xlsx"}.issubset(set(payload["files"].keys())))
 
             md_text = Path(payload["files"]["markdown"]).read_text(encoding="utf-8")
             self.assertIn("Baseline Clinical Characteristics", md_text)

@@ -934,6 +934,7 @@ def compose_figure(
     audit_layout: bool = True,
     strict_layout: bool = False,
     sarif_out: str | Path | None = None,
+    journal_preflight: str | None = None,
 ) -> dict[str, Any]:
     """按顶级期刊物理栏宽规范合成异源多面板科研复合图，导出高分辨率位图与矢量文件并执行印刷 DPI 预检。"""
     if not isinstance(spec, dict):
@@ -1240,23 +1241,35 @@ def compose_figure(
         out_base = Path(out_base)
         out_base.parent.mkdir(parents=True, exist_ok=True)
         layout_audit: dict[str, Any] | None = None
+        preflight_result: dict[str, Any] | None = None
+        resolved_preflight = journal_preflight if journal_preflight is not None else spec.get("journal_preflight")
         if audit_layout or strict_layout or sarif_out is not None:
             layout_audit = _figure_audit.audit_figure_layout(fig)
-            if sarif_out is not None:
-                _figure_audit.export_figure_audit_sarif(
-                    layout_audit,
-                    Path(sarif_out),
-                    artifact_uri=str(out_base),
-                )
-            if strict_layout and int(layout_audit.get("error_count", 0)) > 0:
-                err_msgs = [
-                    str(item.get("message") or item.get("detail") or item.get("code"))
-                    for item in layout_audit.get("issues", [])
-                    if item.get("severity") == "error"
-                ]
-                raise ValueError(
-                    f"复合图布局审计未通过（{len(err_msgs)} 项错误）：" + "; ".join(err_msgs[:5])
-                )
+        if resolved_preflight:
+            preflight_result = _figure_audit.preflight_journal_figure(
+                fig,
+                journal=str(resolved_preflight),
+            )
+        if sarif_out is not None:
+            merged_issues: list[dict[str, Any]] = []
+            if layout_audit is not None:
+                merged_issues.extend(layout_audit.get("issues", []))
+            if preflight_result is not None:
+                merged_issues.extend(preflight_result.get("issues", []))
+            _figure_audit.export_figure_audit_sarif(
+                {"issues": merged_issues},
+                Path(sarif_out),
+                artifact_uri=str(out_base),
+            )
+        if strict_layout and layout_audit is not None and int(layout_audit.get("error_count", 0)) > 0:
+            err_msgs = [
+                str(item.get("message") or item.get("detail") or item.get("code"))
+                for item in layout_audit.get("issues", [])
+                if item.get("severity") == "error"
+            ]
+            raise ValueError(
+                f"复合图布局审计未通过（{len(err_msgs)} 项错误）：" + "; ".join(err_msgs[:5])
+            )
         outputs: dict[str, str] = {}
         for fmt in formats:
             fmt_clean = fmt.strip().lower().lstrip(".")
@@ -1298,6 +1311,7 @@ def compose_figure(
         "panels": panel_reports,
         "warnings": warnings,
         "layout_audit": layout_audit,
+        "journal_preflight": preflight_result,
         "stats_summary": stats_export["rows"],
         "stats_tables": stats_export["outputs"],
     }
@@ -1357,6 +1371,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-audit-layout", action="store_true", help="跳过出图前的多子图布局像素级审计")
     parser.add_argument("--strict-layout", action="store_true", help="严格布局模式：存在 error 级布局问题时返回非零退出码")
     parser.add_argument("--sarif", type=Path, help="可选：将布局审计结果导出为 OASIS SARIF 2.1.0 文件")
+    parser.add_argument("--journal-preflight", type=str, help="可选：按 7 大顶刊规范体检（nature/science/cell/nejm/lancet/cvpr/neurips）")
+    parser.add_argument("--zoom-grid", type=Path, help="快捷入口：按 JSON 配置生成定性对比 Zoom-in 局部放大网格图")
     parser.add_argument("--list-journals", action="store_true", help="列出全部内置期刊物理栏宽预设")
     parser.add_argument("--json", action="store_true", help="以 JSON 格式输出结果")
     args = parser.parse_args(argv)
@@ -1368,8 +1384,17 @@ def main(argv: list[str] | None = None) -> int:
             print(_format_journals_table())
         return 0
 
-    if not args.out:
-        parser.error("必须指定 --out 输出路径（或使用 --list-journals 查看预设）。")
+    if not args.out: parser.error("必须指定 --out 输出路径（或使用 --list-journals 查看预设）。")
+
+    if args.zoom_grid is not None:
+        from _zoom_inset import build_qualitative_zoom_grid
+
+        zoom_spec_path = args.zoom_grid.resolve()
+        zoom_spec = json.loads(zoom_spec_path.read_text(encoding="utf-8-sig"))
+        zoom_result = build_qualitative_zoom_grid(zoom_spec, args.out, base_dir=zoom_spec_path.parent)
+        print(json.dumps(zoom_result, ensure_ascii=False, indent=2))
+        return 0
+
 
     if args.spec and args.images:
         parser.error("配置文件 spec 与 --images 快捷模式不可同时使用。")
@@ -1420,6 +1445,7 @@ def main(argv: list[str] | None = None) -> int:
         audit_layout=not args.no_audit_layout,
         strict_layout=args.strict_layout,
         sarif_out=args.sarif,
+        journal_preflight=args.journal_preflight,
     )
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0
