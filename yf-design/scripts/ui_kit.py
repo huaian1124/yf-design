@@ -88,6 +88,7 @@ from _ui_kit.dtcg_compiler import (
 )
 from _ui_kit.dtcg_contrast import SARIF_SCHEMA_URL, audit_dtcg_contrast
 from _ui_kit.registry import DEFAULT_REGISTRY_COMPONENTS, build_shadcn_registry
+from _ui_kit.multi_brand import build_multi_brand_matrix, parse_brands_arg
 from _ui_kit.brief_site import (
     _BRIEF_CLICHE_PATTERNS,
     _BRIEF_SAMPLE_LEAK_TOKENS,
@@ -1856,6 +1857,11 @@ def main(argv: list[str] | None = None) -> int:
     p_reg.add_argument("--brand", default="yf-design", help="品牌或系统名称")
     p_reg.add_argument("--components", default=None, help="逗号分隔的组件子集（默认导出全部 6 个组件）")
     p_reg.add_argument("--json", action="store_true", help="以 JSON 格式输出结果")
+    p_mb = sub.add_parser("multi-brand", help="生成 3 层多品牌 OKLCH 主题矩阵（core -> semantic -> brand-override）与离线预览")
+    p_mb.add_argument("--brands", default=None, help="逗号分隔品牌定义，如 celadon:#1F5E51,amber:#B45309,indigo:#1E3A8A")
+    p_mb.add_argument("--spec", type=Path, default=None, help="可选：品牌矩阵 JSON 配置文件路径")
+    p_mb.add_argument("--out-dir", type=Path, required=True, help="多品牌主题产物输出目录")
+    p_mb.add_argument("--json", action="store_true", help="以 JSON 格式输出结果")
     p_bs.add_argument("brief", type=Path, help="品牌简报路径（.json 或 .md）")
     p_bs.add_argument("--out-dir", type=Path, required=True, help="三页站点输出目录")
     p_bs.add_argument("--palette", default=None, help="预设色板名（覆盖简报）")
@@ -2046,6 +2052,15 @@ def main(argv: list[str] | None = None) -> int:
             brand=args.brand,
             components=comp_list,
         )
+    elif args.cmd == "multi-brand":
+        if args.spec:
+            raw_spec = read_json(args.spec)
+            brand_entries = raw_spec.get("brands", raw_spec) if isinstance(raw_spec, dict) else raw_spec
+        elif args.brands:
+            brand_entries = parse_brands_arg(args.brands)
+        else:
+            raise ValueError("multi-brand requires either --brands or --spec.")
+        res = build_multi_brand_matrix(brand_entries, args.out_dir)
     elif args.cmd == "playground":
         res = build_component_playground(
             args.out_dir,

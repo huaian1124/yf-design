@@ -103,6 +103,10 @@ from _brand_guide.delivery import (
     _render_touchpoints_html,
     build_brand_touchpoints,
 )
+from _brand_guide.lottie_motion import (
+    LOTTIE_PRESETS,
+    build_brand_lottie,
+)
 from _brand_guide.governance import (
     _COMPLIANCE_SKIP_DIRS,
     _COMPLIANCE_SKIP_FILES,
@@ -3540,6 +3544,17 @@ def _build_parser() -> argparse.ArgumentParser:
     p_motion.add_argument("--no-apng", action="store_true", help="跳过 APNG 导出")
     p_motion.add_argument("--json", dest="as_json", action="store_true", help="以 JSON 格式输出结果")
 
+    p_lottie = sub.add_parser("lottie", help="生成纯 Python Lottie v5.7.4 品牌动效 JSON 与离线预览页")
+    p_lottie.add_argument("--brand", required=True, help="品牌名称（支持中英文）")
+    p_lottie.add_argument("--out-dir", type=Path, required=True, help="输出目录")
+    p_lottie.add_argument("--style", choices=brand_kit.SVG_STYLES, default="golden-spiral", help="几何原语风格")
+    p_lottie.add_argument("--palette", default="celadon-craft", choices=sorted(ALL_PALETTES.keys()), help="OKLCH 策展色板")
+    p_lottie.add_argument("--preset", choices=LOTTIE_PRESETS, default="reveal", help="动效预设（reveal / pulse / orbit）")
+    p_lottie.add_argument("--fps", type=int, default=30, help="帧率（10..60，默认 30）")
+    p_lottie.add_argument("--duration-sec", type=float, default=2.4, help="循环时长秒数（0.5..10.0，默认 2.4）")
+    p_lottie.add_argument("--size-px", type=int, default=512, help="画布尺寸（128..1024，默认 512）")
+    p_lottie.add_argument("--json", dest="as_json", action="store_true", help="以 JSON 格式输出结果")
+
     p_pkg = sub.add_parser("package", help="一键打包企业级品牌视觉发行包（8 大交付目录 + BRAND_README.md + SHA256SUMS.txt + ZIP）")
     p_pkg.add_argument("--brand", required=True, help="品牌名称（支持中英文）")
     p_pkg.add_argument("--out-dir", type=Path, required=True, help="输出目录")
@@ -3605,7 +3620,7 @@ def main(argv: list[str] | None = None) -> int:
     # 省略子命令时默认路由至 guidelines（保留 -h/--help 顶层帮助）
     if raw_args and raw_args[0] not in (
         "suite", "guidelines", "collateral", "deck", "portal",
-        "motion", "touchpoints", "package", "compliance", "stress-test", "-h", "--help",
+        "motion", "lottie", "touchpoints", "package", "compliance", "stress-test", "-h", "--help",
     ):
         raw_args = ["guidelines", *raw_args]
 
@@ -3693,6 +3708,17 @@ def main(argv: list[str] | None = None) -> int:
             export_gif=not args.no_gif,
             export_apng=not args.no_apng,
         )
+    elif args.cmd == "lottie":
+        res = build_brand_lottie(
+            args.brand,
+            args.out_dir,
+            style=args.style,
+            palette_name=args.palette,
+            preset=args.preset,
+            fps=args.fps,
+            duration_sec=args.duration_sec,
+            size_px=args.size_px,
+        )
     elif args.cmd == "touchpoints":
         res = build_brand_touchpoints(
             args.brand,
@@ -3778,6 +3804,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"已生成离线企业品牌门户站：{res['index_html']}（manifest：{res['manifest']}）")
         elif args.cmd == "motion":
             print(f"已生成动态品牌微标（{res['preset']} / {res['frame_count']} 帧）：{res['svg']}")
+        elif args.cmd == "lottie":
+            print(f"已生成 Lottie v{res['lottie_version']} 品牌动效（{res['preset']} / {res['frame_count']} 帧）：{res['lottie_json']}")
         elif args.cmd == "touchpoints":
             print(f"已生成品牌六大商业触点展示墙：{res['wall_png']}（交互页：{res['html']}）")
         elif args.cmd == "compliance":

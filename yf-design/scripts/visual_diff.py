@@ -18,6 +18,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from _common import configure_utf8_stdio
+from _visual_diff.dom_diff import compare_dom_pages  # noqa: F401
 from _visual_diff.sarif_export import (
     compare_result_to_findings as _compare_result_to_findings,
     export_compare_sarif,
@@ -182,6 +183,10 @@ def main(argv: list[str] | None = None) -> int:
     p_appr.add_argument("--note", default="", help="审批备注说明")
     p_appr.add_argument("--json", dest="as_json", action="store_true", help="输出 JSON 格式结果")
 
+    from _visual_diff.dom_diff import register_dom_diff_subparser, run_dom_diff_cli
+
+    register_dom_diff_subparser(sub)
+
     args = parser.parse_args(argv)
 
     if args.command == "compare":
@@ -293,6 +298,9 @@ def main(argv: list[str] | None = None) -> int:
                 f"看板：{res['dashboard_html']}"
             )
         return 0
+
+    if args.command == "dom-diff":
+        return run_dom_diff_cli(args)
 
     if args.command == "approve":
         item_list = (

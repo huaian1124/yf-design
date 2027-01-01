@@ -2137,6 +2137,9 @@ def _build_parser() -> argparse.ArgumentParser:
     p_pre.add_argument("--strict", action="store_true", help="严格模式：存在阻断项（ok=False）时返回退出码 1")
     p_pre.add_argument("--json", dest="as_json", action="store_true", help="以 JSON 格式输出结构化结果")
 
+    from _project_bundle.ds_scorecard import register_ds_scorecard_subparser
+
+    register_ds_scorecard_subparser(sub)
     return parser
 
 
@@ -2230,6 +2233,11 @@ def main(argv: list[str] | None = None) -> int:
             for err in result["blocking_errors"]:
                 print(f"  - BLOCK: {err}", file=sys.stderr)
         return 1 if (args.strict and not result["ok"]) else 0
+
+    if args.command == "ds-scorecard":
+        from _project_bundle.ds_scorecard import run_ds_scorecard_cli
+
+        return run_ds_scorecard_cli(args)
 
     return 2
 

@@ -57,3 +57,17 @@ python -X utf8 "<技能目录>/scripts/visual_diff.py" approve ./current-shots .
 python -X utf8 "<技能目录>/scripts/brand_kit.py" generate-qr "https://github.com/huaian1124/yf-design" --palette celadon-craft --ec H --logo-style golden-spiral --logo-brand "青瓷工坊" --out qr_branded.svg
 python -X utf8 "<技能目录>/scripts/review_board.py" ./project-dist --out ./project-dist/review.html --annotations ./review_annotations.json --compare "改版前后对比|./before.png|./after.png|改版前|改版后" --palette warm-editorial --json
 ```
+
+## v5.50.0 新增：多品牌引擎、Lottie 微动效、DOM 语义回归与设计系统治理评分卡
+
+- `ui_kit.py multi-brand`：多品牌令牌矩阵与深浅色对等主题编译，统一输出 CSS 变量与交换令牌包。
+- `brand_guide.py lottie`：导出零外网、减动效友好的 Lottie JSON 品牌微动效资产。
+- `visual_diff.py dom-diff`：面向 HTML/CSS 改版的 DOM 结构与语义样式回归对比。
+- `project_bundle.py ds-scorecard`：调用 `_project_bundle/ds_scorecard.py` 按 5 大权重支柱（令牌治理 25%、WCAG 2.2 无障碍 25%、多品牌/深色对等 15%、组件注册表就绪度 20%、SVG 卫生 15%）产出 `ds_scorecard.json`、可选 SARIF 2.1.0 报告与含纯 SVG 5 轴雷达图的零 CDN 双模式 `ds_scorecard.html`。
+
+```powershell
+python -X utf8 "<技能目录>/scripts/ui_kit.py" multi-brand --out-dir dist/multi-brand --json
+python -X utf8 "<技能目录>/scripts/brand_guide.py" lottie --brand "青瓷工坊" --out-dir dist/brand-lottie --json
+python -X utf8 "<技能目录>/scripts/visual_diff.py" dom-diff ./before.html ./after.html --out-dir dist/dom-diff --json
+python -X utf8 "<技能目录>/scripts/project_bundle.py" ds-scorecard ./my-ds --out-dir dist/ds-scorecard --brand "青瓷工坊" --sarif dist/ds-scorecard/ds_scorecard.sarif.json --min-score 80 --json
+```
