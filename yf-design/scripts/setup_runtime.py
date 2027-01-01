@@ -401,10 +401,19 @@ def main(argv: list[str] | None = None) -> int:
         help="配合 --doctor 按任务检查就绪状态并按 task_ready 返回退出码（0 就绪 / 1 缺失）",
     )
     parser.add_argument("--json", action="store_true", help="配合 --doctor 以 JSON 格式输出环境自检报告")
+    parser.add_argument(
+        "--audit-arch",
+        action="store_true",
+        help="配合 --doctor 执行 AST 架构守卫与冷启动性能审计（未开启时不改变既有输出）",
+    )
     args = parser.parse_args(argv)
 
     if args.doctor:
         report = run_doctor(args.project, task=args.task)
+        if args.audit_arch:
+            import _perf_audit
+
+            report["architecture_audit"] = _perf_audit.audit_architecture(include_cold_start=True)
         if args.json:
             print(json.dumps(report, ensure_ascii=False, indent=2))
         else:
@@ -421,6 +430,13 @@ def main(argv: list[str] | None = None) -> int:
             elif onnx_info.get("download_hint"):
                 print(f"原生 ONNX 抠图指引：{onnx_info['download_hint']}")
                 print(f"离线降级说明：{onnx_info.get('offline_fallback', '')}")
+            if "architecture_audit" in report:
+                arch = report["architecture_audit"]
+                arch_status = "OK" if arch["ok"] else "FAIL"
+                print(
+                    f"架构审计：{arch_status} "
+                    f"(scripts={arch['script_count']}, errors={arch['error_count']})"
+                )
             print(f"GEMINI_API_KEY_configured：{report['env']['GEMINI_API_KEY_configured']}")
             if args.task is not None:
                 status = "READY" if report["task_ready"] else "MISSING"

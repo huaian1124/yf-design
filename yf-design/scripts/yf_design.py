@@ -504,8 +504,23 @@ def _run_showcase_cli(rest: list[str]) -> int:
     parser.add_argument("out_dir", type=Path, help="演练交付输出目录")
     parser.add_argument("--palette", default="academic-paper", help="共享 OKLCH 色板名（默认 academic-paper）")
     parser.add_argument("--skip-latex-compile", action="store_true", help="跳过 LaTeX 外部编译器调用（仅生成 .tex 工程）")
+    parser.add_argument("--full", action="store_true", help="生成覆盖四大模块与 16 项旗舰能力的离线交互式全景门户 flagship_showcase.html")
     parser.add_argument("--json", dest="as_json", action="store_true", help="以 JSON 格式输出结构化汇总")
     args = parser.parse_args(rest)
+
+    if args.full:
+        from _ui_kit.full_showcase import build_full_showcase_portal
+
+        result = build_full_showcase_portal(
+            args.out_dir,
+            palette_name=args.palette,
+        )
+        if args.as_json:
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+        else:
+            status = "PASS" if result["ok"] else "FAIL"
+            print(f"[yf-design showcase --full] {status} | 全景门户：{result['portal_html']}")
+        return 0 if result["ok"] else 1
 
     result = run_showcase(
         args.out_dir,

@@ -23,6 +23,11 @@ SUPPORTED_TARGETS: tuple[str, ...] = (
     "storyboard",
     "poster",
     "pathway",
+    "supplementary",
+    "cover-letter",
+    "star-methods",
+    "multi-brand",
+    "spot-prepress",
 )
 
 _PAPER_TARGETS: tuple[str, ...] = ("latex", "pdf", "docx")
@@ -453,6 +458,185 @@ _SCHEMAS: dict[str, dict[str, Any]] = {
             "可内嵌至 academic_poster.py 的 graphical-abstract 阶段或 figure_composer.py 复合图面板中。",
         ],
     },
+    "supplementary": {
+        "summary": "Supplementary Information (SI) 自动打包与正文交叉引用审计 Spec（由 _supplementary_builder.build_supplementary_pack 执行）。",
+        "required_fields": {
+            "title": "string（非空）：主稿件或补充材料标题。",
+        },
+        "optional_fields": {
+            "authors": "list[string | object] | string：作者列表。",
+            "venue": "string：投稿期刊或会议名称。",
+            "notes": "list[object]：Supplementary Notes 数组（每项含 id/title/body）。",
+            "figures": "list[object]：Supplementary Figures 数组（每项含 id/caption/path）。",
+            "tables": "list[object]：Supplementary Tables 数组（每项含 id/caption/headers/rows/note）。",
+            "equations": "list[object]：Supplementary Equations 数组（每项含 id/expr/where）。",
+        },
+        "aliases": {
+            "si_figures": "figures",
+            "si_tables": "tables",
+            "si_notes": "notes",
+            "si_equations": "equations",
+            "author": "authors",
+            "tables[].columns": "tables[].headers",
+            "equations[].tex": "equations[].expr",
+            "equations[].latex": "equations[].expr",
+        },
+        "nested_schemas": {
+            "notes[]": {
+                "id": "string（可选）：编号（如 S1）。",
+                "title": "string（可选）：补充说明标题。",
+                "body": "string：正文内容。",
+            },
+            "figures[]": {
+                "id": "string（可选）：编号（如 S1）。",
+                "caption": "string：图注。",
+                "path": "string（可选）：图片文件路径。",
+            },
+            "tables[]": {
+                "id": "string（可选）：编号（如 S1）。",
+                "caption": "string：表题。",
+                "headers": "list[string]：表头列名数组。",
+                "rows": "list[list]：数据行二维数组。",
+                "note": "string（可选）：表注。",
+            },
+            "equations[]": {
+                "id": "string（可选）：编号（如 S1）。",
+                "expr": "string：LaTeX 数学表达式。",
+                "where": "string（可选）：符号释义说明。",
+            },
+        },
+        "notes": [
+            "顶层别名 si_figures→figures、si_tables→tables、si_notes→notes、si_equations→equations 仅在规范键缺失时生效。",
+            "会自动输出 S 前缀编号的 supplementary.tex、supplementary.docx 与 si_manifest.json。",
+        ],
+    },
+    "cover-letter": {
+        "summary": "顶刊投稿 Cover Letter 生成 Spec（由 _submission_extras.build_cover_letter 执行）。",
+        "required_fields": {
+            "title": "string（非空）：投稿论文标题。",
+        },
+        "optional_fields": {
+            "venue": "string：目标期刊/会议（nature / science / cell / nejm / lancet / neurips / cvpr）。",
+            "article_type": "string：稿件类型（如 Article / Research Article / Original Article）。",
+            "date": "string：信件日期（YYYY-MM-DD）。",
+            "editor_name": "string：编辑姓名（可选）。",
+            "novelty_pitch": "string：核心创新点与学术意义阐述。",
+            "why_venue": "string：契合目标期刊的理由。",
+            "key_findings": "list[string] | string：核心发现要点列表。",
+            "suggested_reviewers": "list[object | string]：推荐审稿人列表。",
+            "excluded_reviewers": "list[object | string]：回避审稿人列表。",
+            "declarations": "object：投稿声明映射（originality / competing_interests / data_availability / code_availability / ethics）。",
+            "corresponding_author": "object | string：通讯作者信息（name / affiliation / email / orcid / address）。",
+            "authors": "list[object | string] | string：全部作者列表。",
+        },
+        "aliases": {
+            "manuscript_title": "title",
+            "manuscript_type": "article_type",
+            "significance": "novelty_pitch",
+            "pitch": "novelty_pitch",
+            "author": "authors",
+        },
+        "nested_schemas": {},
+        "notes": [
+            "输出 cover_letter.md、cover_letter.tex 与 cover_letter.docx。",
+            "manuscript_title→title、manuscript_type→article_type、significance/pitch→novelty_pitch 仅在规范键缺失时生效。",
+        ],
+    },
+    "star-methods": {
+        "summary": "Cell Press STAR Methods Key Resources Table (KRT) 生成 Spec（由 _submission_extras.build_star_methods_krt 执行）。",
+        "required_fields": {
+            "resources": "list[object]（非空，或提供非空 categories 对象）：关键实验资源条目数组。",
+        },
+        "optional_fields": {
+            "title": "string：表格标题（默认 Key Resources Table）。",
+            "categories": "object：按 STAR Methods 类别分组的资源字典（与 resources 可二选一或并用）。",
+        },
+        "aliases": {
+            "items": "resources",
+            "resources[].resource": "resources[].reagent",
+            "resources[].name": "resources[].reagent",
+            "resources[].vendor": "resources[].source",
+            "resources[].id": "resources[].identifier",
+        },
+        "nested_schemas": {
+            "resources[]": {
+                "category": "string：资源类别（Antibodies / Experimental models: Cell lines / Deposited data / Software and algorithms 等）。",
+                "reagent": "string：试剂或资源名称。",
+                "source": "string：来源或供应商。",
+                "identifier": "string：唯一标识（RRID / Cat# / CAS / DOI / Accession）。",
+            },
+        },
+        "notes": [
+            "输出 key_resources_table.md、.tex、.docx 与 .xlsx 四格式产物。",
+            "顶层别名 items→resources 与条目级 resource/name→reagent、vendor→source、id→identifier 自动归一。",
+        ],
+    },
+    "multi-brand": {
+        "summary": "3 层多品牌 OKLCH 主题矩阵生成 Spec（由 _ui_kit.multi_brand.build_multi_brand_matrix 执行）。",
+        "required_fields": {
+            "brands": "list[object]（至少 2 项）：品牌主题条目数组，每项需指定 seed 或 palette。",
+        },
+        "optional_fields": {
+            "title": "string：多品牌矩阵标题。",
+            "description": "string：矩阵用途或设计体系说明。",
+        },
+        "aliases": {
+            "themes": "brands",
+        },
+        "nested_schemas": {
+            "brands[]": {
+                "id": "string：品牌唯一标识（slug）。",
+                "name": "string（可选）：品牌展示名称。",
+                "seed": "string（与 palette 至少二选一）：品牌主色十六进制（#RRGGBB）。",
+                "palette": "string（与 seed 至少二选一）：内置色板名称。",
+                "seed_scheme": "string（可选）：派生方案（默认 tonal）。",
+                "font_style": "string（可选）：字体风格预设。",
+            },
+        },
+        "notes": [
+            "build_multi_brand_matrix 要求至少 2 个品牌条目，且 brand id 不得重复。",
+            "输出 multi-brand-tokens.css、brands/<id>.dtcg.json、contrast_matrix.json 与 multi-brand-preview.html。",
+        ],
+    },
+    "spot-prepress": {
+        "summary": "PDF/X-4 专色烫金/局部 UV 叠印印前通道 Spec（由 _poster_factory.spot_prepress.build_spot_overprint_pdf 执行）。",
+        "required_fields": {
+            "regions": "list[object]（非空）：专色叠印区域数组（rect / circle / frame）。",
+        },
+        "optional_fields": {
+            "src": "string：输入底稿路径（PDF / PNG / JPG）。",
+            "bleed_mm": "number：出血宽度（毫米，默认 3.0）。",
+            "pdfx_intent": "string：PDF/X-4 OutputIntent（默认 FOGRA39）。",
+            "proof_png": "string：双栏印前打样对照图输出路径。",
+            "title": "string：印前作业标题。",
+        },
+        "aliases": {
+            "spot_regions": "regions",
+            "source": "src",
+            "intent": "pdfx_intent",
+            "regions[].spot": "regions[].channel",
+            "regions[].type": "regions[].shape",
+        },
+        "nested_schemas": {
+            "regions[]": {
+                "channel": "string：专色通道名（如 Spot-Foil-Gold / Spot-Foil-Silver / Spot-UV / Spot-Emboss）。",
+                "shape": "string（可选）：几何形状（rect / circle / frame，默认 rect）。",
+                "units": "string（可选）：坐标单位（norm / pt / mm / px，缺省自动推断）。",
+                "x": "number（可选）：左上角 X 坐标。",
+                "y": "number（可选）：左上角 Y 坐标。",
+                "w": "number（可选）：矩形宽度。",
+                "h": "number（可选）：矩形高度。",
+                "cx": "number（可选）：圆心 X 坐标（circle 模式）。",
+                "cy": "number（可选）：圆心 Y 坐标（circle 模式）。",
+                "r": "number（可选）：半径（circle 模式）。",
+                "tint": "number（可选）：油墨网点浓度 [0.0, 1.0]，默认 1.0。",
+            },
+        },
+        "notes": [
+            "顶层别名 spot_regions→regions、source→src、intent→pdfx_intent 仅在规范键缺失时生效。",
+            "regions[] 内所有数值位于 [0, 1] 时自动按归一化坐标（norm）解析。",
+        ],
+    },
 }
 
 _PAPER_EXAMPLE: dict[str, Any] = {
@@ -740,6 +924,133 @@ def get_spec_example(target: str) -> dict[str, Any]:
             "source": "KEGG MAPK Signaling Pathway 示例",
         }
 
+    if key == "supplementary":
+        return {
+            "title": "Single-Cell Chromatin Remodeling During Cardiac Regeneration",
+            "authors": ["Wei Chen", "Mei Lin"],
+            "venue": "Nature Communications",
+            "notes": [
+                {
+                    "id": "S1",
+                    "title": "Quality Control and Batch Integration",
+                    "body": "Nuclei with fewer than 500 detected fragments or TSS enrichment below 4.0 were excluded prior to Harmony batch integration.",
+                },
+            ],
+            "tables": [
+                {
+                    "id": "S1",
+                    "caption": "Summary statistics of snATAC-seq libraries across post-injury timepoints.",
+                    "headers": ["Sample", "Timepoint", "Nuclei", "Median Fragments"],
+                    "rows": [
+                        ["CR-01", "Day 0 (Sham)", "6420", "14850"],
+                        ["CR-02", "Day 7 Post-MI", "7115", "13920"],
+                    ],
+                    "note": "Values reflect post-filtering high-quality nuclei.",
+                },
+            ],
+            "equations": [
+                {
+                    "id": "S1",
+                    "expr": r"S_i = \frac{c_i - \mu_i}{\sigma_i}",
+                    "where": r"$c_i$ denotes normalized accessibility and $\mu_i, \sigma_i$ are GC-matched background statistics.",
+                },
+            ],
+        }
+
+    if key == "cover-letter":
+        return {
+            "venue": "nature",
+            "title": "Single-Cell Chromatin Remodeling Unlocks Adult Mammalian Cardiac Regeneration",
+            "article_type": "Article",
+            "date": "2026-06-15",
+            "editor_name": "Chief Editor",
+            "novelty_pitch": "We identify a transient chromatin state that reactivates cardiomyocyte proliferation after myocardial infarction without inducing fibrotic arrhythmias.",
+            "why_venue": "This mechanistic advance bridges developmental epigenetics and translational cardiology, aligning directly with Nature's broad interdisciplinary readership.",
+            "key_findings": [
+                "Paired snRNA-seq and snATAC-seq across 42,000 cardiac nuclei resolves a regenerative enhancer switch.",
+                "Targeted activation improves left-ventricular ejection fraction by 18.4% at week 8.",
+            ],
+            "suggested_reviewers": [
+                {"name": "Dr. Elena Morales", "affiliation": "Harvard Medical School", "email": "em@example.edu"},
+            ],
+            "corresponding_author": {
+                "name": "Prof. Wei Chen",
+                "affiliation": "Institute of Molecular Cardiology",
+                "email": "wchen@example.edu",
+                "orcid": "0000-0002-1825-0097",
+            },
+            "authors": ["Wei Chen", "Mei Lin", "David Patel"],
+        }
+
+    if key == "star-methods":
+        return {
+            "title": "Key Resources Table",
+            "resources": [
+                {
+                    "category": "Antibodies",
+                    "reagent": "Rabbit monoclonal anti-cTnT",
+                    "source": "Abcam",
+                    "identifier": "Cat# ab209813; RRID:AB_2893142",
+                },
+                {
+                    "category": "Experimental models: Cell lines",
+                    "reagent": "HEK293T",
+                    "source": "ATCC",
+                    "identifier": "Cat# CRL-3216; RRID:CVCL_0063",
+                },
+                {
+                    "category": "Deposited data",
+                    "reagent": "Cardiac snATAC-seq raw and processed data",
+                    "source": "NCBI GEO",
+                    "identifier": "GSE248912",
+                },
+                {
+                    "category": "Software and algorithms",
+                    "reagent": "ArchR v1.0.2",
+                    "source": "Greenleaf Lab",
+                    "identifier": "RRID:SCR_020982",
+                },
+            ],
+        }
+
+    if key == "multi-brand":
+        return {
+            "title": "Multi-Brand OKLCH Token Matrix",
+            "brands": [
+                {"id": "celadon", "name": "Celadon Craft", "seed": "#1F5E51"},
+                {"id": "amber", "name": "Amber Editorial", "seed": "#B45309"},
+                {"id": "academic", "name": "Academic Paper", "palette": "academic-paper"},
+            ],
+        }
+
+    if key == "spot-prepress":
+        return {
+            "title": "Annual Conference Poster Spot Finish",
+            "bleed_mm": 3.0,
+            "pdfx_intent": "FOGRA39",
+            "regions": [
+                {
+                    "channel": "Spot-Foil-Gold",
+                    "shape": "rect",
+                    "units": "norm",
+                    "x": 0.1,
+                    "y": 0.08,
+                    "w": 0.8,
+                    "h": 0.12,
+                    "tint": 1.0,
+                },
+                {
+                    "channel": "Spot-UV",
+                    "shape": "circle",
+                    "units": "norm",
+                    "cx": 0.5,
+                    "cy": 0.55,
+                    "r": 0.18,
+                    "tint": 1.0,
+                },
+            ],
+        }
+
     if key == "figure":
         return {
             "palette": "academic-paper",
@@ -879,6 +1190,16 @@ def _known_top_aliases(target: str) -> set[str]:
         return {"heading", "brand_name", "bg_image", "author", "venue"}
     if target == "pathway":
         return {"layers", "elements", "links", "interactions"}
+    if target == "supplementary":
+        return {"si_figures", "si_tables", "si_notes", "si_equations", "author"}
+    if target == "cover-letter":
+        return {"manuscript_title", "manuscript_type", "significance", "pitch", "author"}
+    if target == "star-methods":
+        return {"items"}
+    if target == "multi-brand":
+        return {"themes"}
+    if target == "spot-prepress":
+        return {"spot_regions", "source", "intent"}
     return set()
 
 
@@ -1096,6 +1417,111 @@ def normalize_and_validate_spec(
                     edge["target"] = edge.pop("to")
                     _record_alias(aliases_applied, warnings, edge_path, "to", "target")
 
+    elif key == "supplementary":
+        for src_k, dst_k in (
+            ("si_figures", "figures"),
+            ("si_tables", "tables"),
+            ("si_notes", "notes"),
+            ("si_equations", "equations"),
+        ):
+            if dst_k not in normalized and src_k in normalized:
+                normalized[dst_k] = normalized.pop(src_k)
+                _record_alias(aliases_applied, warnings, "$", src_k, dst_k)
+        if "authors" not in normalized and "author" in normalized:
+            raw_author = normalized.pop("author")
+            if isinstance(raw_author, str):
+                normalized["authors"] = [raw_author.strip()] if raw_author.strip() else []
+            else:
+                normalized["authors"] = raw_author
+            _record_alias(aliases_applied, warnings, "$", "author", "authors")
+        tables = normalized.get("tables")
+        if isinstance(tables, list):
+            for idx, tbl in enumerate(tables):
+                if isinstance(tbl, dict) and "headers" not in tbl and "columns" in tbl:
+                    tbl["headers"] = tbl.pop("columns")
+                    _record_alias(aliases_applied, warnings, f"tables[{idx}]", "columns", "headers")
+        equations = normalized.get("equations")
+        if isinstance(equations, list):
+            for idx, eq in enumerate(equations):
+                if not isinstance(eq, dict):
+                    continue
+                if eq.get("expr") in (None, ""):
+                    if "tex" in eq:
+                        eq["expr"] = eq.pop("tex")
+                        _record_alias(aliases_applied, warnings, f"equations[{idx}]", "tex", "expr")
+                    elif "latex" in eq:
+                        eq["expr"] = eq.pop("latex")
+                        _record_alias(aliases_applied, warnings, f"equations[{idx}]", "latex", "expr")
+
+    elif key == "cover-letter":
+        for src_k, dst_k in (
+            ("manuscript_title", "title"),
+            ("manuscript_type", "article_type"),
+            ("significance", "novelty_pitch"),
+            ("pitch", "novelty_pitch"),
+        ):
+            if dst_k not in normalized and src_k in normalized:
+                normalized[dst_k] = normalized.pop(src_k)
+                _record_alias(aliases_applied, warnings, "$", src_k, dst_k)
+        if "authors" not in normalized and "author" in normalized:
+            raw_author = normalized.pop("author")
+            if isinstance(raw_author, str):
+                normalized["authors"] = [raw_author.strip()] if raw_author.strip() else []
+            else:
+                normalized["authors"] = raw_author
+            _record_alias(aliases_applied, warnings, "$", "author", "authors")
+
+    elif key == "star-methods":
+        if "resources" not in normalized and "items" in normalized:
+            normalized["resources"] = normalized.pop("items")
+            _record_alias(aliases_applied, warnings, "$", "items", "resources")
+        resources = normalized.get("resources")
+        if isinstance(resources, list):
+            for idx, entry in enumerate(resources):
+                if not isinstance(entry, dict):
+                    continue
+                r_path = f"resources[{idx}]"
+                if "reagent" not in entry:
+                    if "resource" in entry:
+                        entry["reagent"] = entry.pop("resource")
+                        _record_alias(aliases_applied, warnings, r_path, "resource", "reagent")
+                    elif "name" in entry:
+                        entry["reagent"] = entry.pop("name")
+                        _record_alias(aliases_applied, warnings, r_path, "name", "reagent")
+                if "source" not in entry and "vendor" in entry:
+                    entry["source"] = entry.pop("vendor")
+                    _record_alias(aliases_applied, warnings, r_path, "vendor", "source")
+                if "identifier" not in entry and "id" in entry:
+                    entry["identifier"] = entry.pop("id")
+                    _record_alias(aliases_applied, warnings, r_path, "id", "identifier")
+
+    elif key == "multi-brand":
+        if "brands" not in normalized and "themes" in normalized:
+            normalized["brands"] = normalized.pop("themes")
+            _record_alias(aliases_applied, warnings, "$", "themes", "brands")
+
+    elif key == "spot-prepress":
+        for src_k, dst_k in (
+            ("spot_regions", "regions"),
+            ("source", "src"),
+            ("intent", "pdfx_intent"),
+        ):
+            if dst_k not in normalized and src_k in normalized:
+                normalized[dst_k] = normalized.pop(src_k)
+                _record_alias(aliases_applied, warnings, "$", src_k, dst_k)
+        regions = normalized.get("regions")
+        if isinstance(regions, list):
+            for idx, region in enumerate(regions):
+                if not isinstance(region, dict):
+                    continue
+                r_path = f"regions[{idx}]"
+                if "channel" not in region and "spot" in region:
+                    region["channel"] = region.pop("spot")
+                    _record_alias(aliases_applied, warnings, r_path, "spot", "channel")
+                if "shape" not in region and "type" in region:
+                    region["shape"] = region.pop("type")
+                    _record_alias(aliases_applied, warnings, r_path, "type", "shape")
+
     # 2. 必填字段检查
     if key in _PAPER_TARGETS:
         if not isinstance(normalized.get("title"), str) or not normalized["title"].strip():
@@ -1153,6 +1579,32 @@ def normalize_and_validate_spec(
         nodes = normalized.get("nodes")
         if not isinstance(nodes, list) or not nodes:
             errors.append("缺少必填字段：nodes（需为非空数组）。")
+
+    elif key == "supplementary":
+        if not isinstance(normalized.get("title"), str) or not normalized["title"].strip():
+            errors.append("缺少必填字段：title（需为非空字符串）。")
+
+    elif key == "cover-letter":
+        if not isinstance(normalized.get("title"), str) or not normalized["title"].strip():
+            errors.append("缺少必填字段：title（需为非空字符串）。")
+
+    elif key == "star-methods":
+        resources = normalized.get("resources")
+        categories = normalized.get("categories")
+        has_resources = isinstance(resources, list) and len(resources) > 0
+        has_categories = isinstance(categories, dict) and len(categories) > 0
+        if not has_resources and not has_categories:
+            errors.append("缺少必填字段：resources（非空数组）或 categories（非空对象）。")
+
+    elif key == "multi-brand":
+        brands = normalized.get("brands")
+        if not isinstance(brands, list) or len(brands) < 2:
+            errors.append("缺少必填字段：brands（需为至少包含 2 个品牌条目的数组）。")
+
+    elif key == "spot-prepress":
+        regions = normalized.get("regions")
+        if not isinstance(regions, list) or not regions:
+            errors.append("缺少必填字段：regions（需为非空数组）。")
 
     # 3. 未知顶层字段检查与拼写纠错建议
     allowed_set = set(allowed_top)
