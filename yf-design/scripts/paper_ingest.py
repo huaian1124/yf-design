@@ -2064,6 +2064,20 @@ def main(argv: list[str] | None = None) -> int:
     p_credit.add_argument("--lang", choices=("en", "zh"), default="en", help="输出语言")
     p_credit.add_argument("--dpi", type=int, default=300, help="矩阵图导出 DPI（默认 300）")
 
+    p_cl = sub.add_parser("cover-letter", help="生成顶刊/顶会投稿附信 Cover Letter（MD/LaTeX/DOCX）")
+    p_cl.add_argument("spec", type=Path, help="Cover Letter JSON 规范文件")
+    p_cl.add_argument("--out-dir", type=Path, required=True, help="输出目录（含 cover_letter.{md,tex,docx}）")
+    p_cl.add_argument(
+        "--venue",
+        choices=("nature", "science", "cell", "nejm", "lancet", "neurips", "cvpr"),
+        default=None,
+        help="可选：覆盖规范中的目标期刊/会议",
+    )
+
+    p_krt = sub.add_parser("star-methods", help="生成 Cell Press STAR Methods Key Resources Table（MD/LaTeX/DOCX/XLSX）")
+    p_krt.add_argument("spec", type=Path, help="STAR Methods KRT JSON 规范文件")
+    p_krt.add_argument("--out-dir", type=Path, required=True, help="输出目录（含 key_resources_table.{md,tex,docx,xlsx}）")
+
     args = parser.parse_args(argv)
     if args.cmd == "init":
         res = init_paper_project(args.out_dir, template=args.template)
@@ -2128,6 +2142,22 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(res, ensure_ascii=False, indent=2))
         ok = res["strict_ok"] if args.strict else res["ok"]
         return 0 if ok else 1
+    if args.cmd == "cover-letter":
+        import _submission_extras
+
+        spec_obj = json.loads(args.spec.read_text(encoding="utf-8-sig"))
+        if args.venue:
+            spec_obj["venue"] = args.venue
+        res = _submission_extras.build_cover_letter(spec_obj, args.out_dir)
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0 if res.get("ok") else 1
+    if args.cmd == "star-methods":
+        import _submission_extras
+
+        spec_obj = json.loads(args.spec.read_text(encoding="utf-8-sig"))
+        res = _submission_extras.build_star_methods_krt(spec_obj, args.out_dir)
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0 if res.get("ok") else 1
     if args.cmd == "credit":
         import _credit_roles
 

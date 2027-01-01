@@ -4135,7 +4135,12 @@ def main(argv: list[str] | None = None) -> int:
     p_arxiv.add_argument("--no-targz", action="store_true", help="仅输出洁净 source/ 目录，不生成 .tar.gz")
     p_arxiv.add_argument("--max-size-mb", type=float, default=50.0, help="源码体积上限 MB（默认 50.0）")
 
+    from _supplementary_builder import register_supplementary_subparser, run_supplementary_cli
+
+    register_supplementary_subparser(sub)
     args = parser.parse_args(argv)
+    if args.cmd == "supplementary":
+        return run_supplementary_cli(args)
     if args.cmd == "generate":
         spec = json.loads(args.spec.read_text(encoding="utf-8-sig"))
         res = generate_latex_project(spec, args.out_dir, template=args.template, palette_name=args.palette)

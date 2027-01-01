@@ -42,6 +42,8 @@ python -X utf8 "<技能目录>/scripts/paper_ingest.py" submit-pack dist/paper.d
 python -X utf8 "<技能目录>/scripts/thesis_audit.py" statcheck dist/paper.pdf --html dist/statcheck.html --sarif dist/statcheck.sarif.json --strict
 python -X utf8 "<技能目录>/scripts/thesis_audit.py" checklist dist/paper.pdf --guideline tripod-ai --md dist/tripod.md --docx dist/tripod.docx
 python -X utf8 "<技能目录>/scripts/paper_ingest.py" credit authors_credit.json --out-dir dist/credit --style nature --lang en
+python -X utf8 "<技能目录>/scripts/paper_ingest.py" cover-letter cover_spec.json --venue nature --out-dir dist/cover
+python -X utf8 "<技能目录>/scripts/paper_ingest.py" star-methods krt_spec.json --out-dir dist/krt
 ```
 
-> 修订比对、投稿门禁与科研诚信（v5.44.0–v5.45.0）：`docx_builder.py diff` 自动比对新旧 `.docx` 并写入原生 OOXML `<w:ins>`/`<w:del>` 追踪修订（无损保护 OMML 公式）；`submit-pack` 支持 `.docx`/`.pdf` 主稿输出 `READY`/`NEEDS_REVISION`/`BLOCKED` 判定、洁净 `package/` + SHA-256 清单 + ZIP、离线双模式 HTML 证书与 SARIF 2.1.0；`thesis_audit.py statcheck`/`checklist` 与 `paper_ingest.py credit` 覆盖统计 $p$ 值重算校验、4 大报告清单（TRIPOD+AI/STROBE/ARRIVE 2.0/CONSORT 2025）与 CRediT 14 角色贡献矩阵。
+> 修订比对、投稿门禁与科研诚信（v5.44.0–v5.51.0）：`docx_builder.py diff` 自动比对新旧 `.docx` 并写入原生 OOXML `<w:ins>`/`<w:del>` 追踪修订（无损保护 OMML 公式）；`submit-pack` 支持 `.docx`/`.pdf` 主稿输出 `READY`/`NEEDS_REVISION`/`BLOCKED` 判定、洁净 `package/` + SHA-256 清单 + ZIP、离线双模式 HTML 证书与 SARIF 2.1.0；`thesis_audit.py statcheck`/`checklist` 与 `paper_ingest.py credit` 覆盖统计 $p$ 值重算校验、4 大报告清单与 CRediT 14 角色贡献矩阵；**v5.51.0** 新增 `math-check`（公式一致性检查）、`pre-review`（投稿前模拟审稿）、`supplementary`（补充材料打包）、`cover-letter`（7 大顶刊/顶会附信 `.md`/`.tex`/`.docx`）与 `star-methods`（Cell Press STAR Methods KRT `.md`/`.tex`/`.docx`/`.xlsx`，含 RRID/Cat#/DOI 校验警告）。

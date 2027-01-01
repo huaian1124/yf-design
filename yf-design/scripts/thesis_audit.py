@@ -2649,6 +2649,16 @@ def main(argv: list[str] | None = None) -> int:
 
         return _reporting_checklists.main(raw_argv[1:])
 
+    if raw_argv and raw_argv[0] == "math-check":
+        import _math_consistency
+
+        return _math_consistency.main(raw_argv[1:])
+
+    if raw_argv and raw_argv[0] == "pre-review":
+        import _prereview_radar
+
+        return _prereview_radar.main(raw_argv[1:])
+
     if raw_argv and raw_argv[0] == "blind-audit":
         p_ba = argparse.ArgumentParser(
             prog="thesis_audit.py blind-audit",
