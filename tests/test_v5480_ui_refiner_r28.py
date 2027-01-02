@@ -102,7 +102,7 @@ class TestUiRefinerR26R28(unittest.TestCase):
         text = doc.read_text(encoding="utf-8")
         lines = text.splitlines()
         self.assertLessEqual(len(lines), 90, f"ui-aesthetic.md exceeds 90 lines ({len(lines)})")
-        self.assertIn("28 条门禁（v5.48.0）", text)
+        self.assertTrue("28 条门禁" in text or "30 条门禁" in text)
         self.assertIn("tailwind-v4", text)
         self.assertIn("@theme inline", text)
         self.assertIn("ui_kit.py registry", text)

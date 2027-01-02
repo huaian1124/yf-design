@@ -536,6 +536,15 @@ def _transform_declarations(
             val = _PSEUDO_MONO_RE.sub(MONO_REPLACEMENT, val)
             stats["pseudo_mono_fixed"] += 1
 
+        # 2.5 Replace transition: all / transition-property: all (R30)
+        if prop_l == "transition" and re.match(r"^all\b", val, re.IGNORECASE):
+            rest = re.sub(r"^all\b", "", val, count=1, flags=re.IGNORECASE).strip()
+            val = ", ".join(f"{p} {rest}".strip() for p in ("transform", "opacity", "background-color", "border-color", "color"))
+            stats["r30_transition_all_fixed"] = stats.get("r30_transition_all_fixed", 0) + 1
+        elif prop_l == "transition-property" and re.fullmatch(r"all(?:\s*!important)?", val, re.IGNORECASE):
+            val = "transform, opacity, background-color, border-color, color"
+            stats["r30_transition_all_fixed"] = stats.get("r30_transition_all_fixed", 0) + 1
+
         # 3. Replace outline: none / 0 / outline-style: none + R22 fixed topbar downgrade
         if downgrade_fixed_topbar and prop_l == "position" and re.fullmatch(r"fixed(?:\s*!important)?", val, re.IGNORECASE):
             prop = "position"

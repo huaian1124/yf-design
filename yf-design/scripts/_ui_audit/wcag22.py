@@ -532,6 +532,231 @@ def audit_wcag22(text: str, file_label: str, *, is_html: bool | None = None) -> 
     return findings
 
 
+# R29 (document a11y basics) & R30 (modern CSS transition / micro-text hygiene)
+_TRANSITION_ALL_CSS_RE = re.compile(r"\btransition(?:-property)?\s*:\s*all\b", re.IGNORECASE)
+_VIEWPORT_SCALABLE_LOCK_RE = re.compile(r"(?:^|[,;\s])user-scalable\s*=\s*(?:no|0)(?=$|[,;\s])", re.IGNORECASE)
+_VIEWPORT_MAX_SCALE_RE = re.compile(r"(?:^|[,;\s])maximum-scale\s*=\s*(\d+(?:\.\d+)?)(?=$|[,;\s])", re.IGNORECASE)
+_MEDIA_PRINT_START_RE = re.compile(r"@media\b[^{]*\bprint\b[^{]*\{", re.IGNORECASE)
+_BODY_MICRO_SEL_RE = re.compile(
+    r"^(?:body|p|li|td|th|main|article|\.body|\.lead)(?::(?!:)[A-Za-z-]+(?:\([^)]*\))?)?$",
+    re.IGNORECASE,
+)
+_MICRO_EXCLUDE_RE = re.compile(
+    r"(?:sub|sup|badge|tag|pill|chip|eyebrow|kicker|caption|footnote|kbd|code|small|meta|tooltip|micro|mini|axis|tick|legend|watermark)",
+    re.IGNORECASE,
+)
+
+
+def _strip_print_media_blocks(css: str) -> str:
+    """Replace @media print { ... } contents with spaces while keeping newlines for line numbers."""
+    chars = list(css)
+    for m in _MEDIA_PRINT_START_RE.finditer(css):
+        depth = 1
+        i = m.end()
+        n = len(css)
+        while i < n and depth > 0:
+            if css[i] == "{":
+                depth += 1
+            elif css[i] == "}":
+                depth -= 1
+            if chars[i] != "\n":
+                chars[i] = " "
+            i += 1
+    return "".join(chars)
+
+
+class _DocAndTransitionHtmlParser(HTMLParser):
+    """Single-pass HTML parser for R29 document-level a11y and R30 transition-all class token."""
+
+    def __init__(self, file_label: str) -> None:
+        super().__init__(convert_charrefs=True)
+        self.file_label = file_label
+        self.findings: list[dict[str, Any]] = []
+        self._skip_stack: list[str] = []
+        self.has_html = False
+        self.html_line = 1
+        self.html_has_lang = False
+        self.has_head = False
+        self.head_line = 1
+        self._in_head = False
+        self._in_title = False
+        self._title_parts: list[str] = []
+        self.has_nonempty_title = False
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        t = tag.lower()
+        line, _ = self.getpos()
+        if t in _SKIP_TAGS:
+            self._skip_stack.append(t)
+            return
+        if self._skip_stack:
+            return
+
+        attr_map: dict[str, str] = {}
+        for k, v in attrs:
+            key = k.lower()
+            if key not in attr_map:
+                attr_map[key] = "" if v is None else v
+
+        if t == "html" and not self.has_html:
+            self.has_html = True
+            self.html_line = line
+            self.html_has_lang = bool(attr_map.get("lang", "").strip())
+        elif t == "head" and not self.has_head:
+            self.has_head = True
+            self.head_line = line
+            self._in_head = True
+        elif t == "title" and self._in_head:
+            self._in_title = True
+            self._title_parts = []
+        elif t == "meta" and self.has_html:
+            if attr_map.get("name", "").strip().lower() == "viewport":
+                content = attr_map.get("content", "")
+                if _VIEWPORT_SCALABLE_LOCK_RE.search(content):
+                    self.findings.append(_make_finding(
+                        rule="29",
+                        code="R29-VIEWPORT-ZOOM-LOCKED",
+                        severity="error",
+                        location=f"{self.file_label}:{line}",
+                        evidence="<meta name=\"viewport\"> 含 user-scalable=no/0，阻断低视力双指缩放（违反 WCAG 1.4.4）",
+                        fix="移除 user-scalable=no/0，保留用户缩放能力（推荐：width=device-width, initial-scale=1）。",
+                        retest="重新运行 ui_audit.py，确认 R29-VIEWPORT-ZOOM-LOCKED 错误归零。",
+                    ))
+                else:
+                    m_ms = _VIEWPORT_MAX_SCALE_RE.search(content)
+                    if m_ms and float(m_ms.group(1)) < 2.0:
+                        self.findings.append(_make_finding(
+                            rule="29",
+                            code="R29-VIEWPORT-ZOOM-LOCKED",
+                            severity="error",
+                            location=f"{self.file_label}:{line}",
+                            evidence=f"<meta name=\"viewport\"> 设置 maximum-scale={m_ms.group(1)} < 2.0，阻断低视力缩放（违反 WCAG 1.4.4）",
+                            fix="移除 maximum-scale 限制或确保其值 ≥ 2.0。",
+                            retest="重新运行 ui_audit.py，确认 R29-VIEWPORT-ZOOM-LOCKED 错误归零。",
+                        ))
+
+        cls_tokens = (attr_map.get("class") or "").split()
+        if "transition-all" in cls_tokens:
+            self.findings.append(_make_finding(
+                rule="30",
+                code="R30-TRANSITION-ALL",
+                severity="warn",
+                location=f"{self.file_label}:{line}",
+                evidence=f"<{t}> 使用了 transition-all 类名，可能触发全属性重绘与布局抖动",
+                fix="改用显式过渡属性（如 transition-transform / transition-opacity / transition-colors）。",
+                retest="重新运行 ui_audit.py，确认 R30-TRANSITION-ALL 警告归零。",
+            ))
+
+    def handle_data(self, data: str) -> None:
+        if self._in_title and not self._skip_stack:
+            self._title_parts.append(data)
+
+    def handle_endtag(self, tag: str) -> None:
+        t = tag.lower()
+        if t in _SKIP_TAGS:
+            if t in self._skip_stack:
+                while self._skip_stack:
+                    if self._skip_stack.pop() == t:
+                        break
+            return
+        if self._skip_stack:
+            return
+        if t == "title" and self._in_title:
+            self._in_title = False
+            if "".join(self._title_parts).strip():
+                self.has_nonempty_title = True
+        elif t == "head":
+            self._in_head = False
+
+
+def audit_doc_and_modern_css(text: str, file_label: str, *, is_html: bool | None = None) -> list[dict[str, Any]]:
+    """Run static R29 (document a11y basics) and R30 (modern CSS transition & micro-text hygiene) checks."""
+    if is_html is None:
+        low_label = file_label.lower()
+        is_html = low_label.endswith((".html", ".htm")) or bool(re.search(r"<html\b|<!doctype\b", text, re.IGNORECASE))
+
+    findings: list[dict[str, Any]] = []
+    css_chunks: list[tuple[str, int]] = []
+
+    if is_html:
+        parser = _DocAndTransitionHtmlParser(file_label)
+        parser.feed(text)
+        parser.close()
+
+        # R29 applies ONLY to full HTML documents containing an <html> tag
+        if parser.has_html:
+            if not parser.html_has_lang:
+                findings.append(_make_finding(
+                    rule="29",
+                    code="R29-MISSING-LANG",
+                    severity="warn",
+                    location=f"{file_label}:{parser.html_line}",
+                    evidence="完整 HTML 文档的 <html> 标签缺少非空 lang 属性",
+                    fix="为 <html> 添加准确的语言属性（如 <html lang=\"zh-CN\"> 或 <html lang=\"en\">）。",
+                    retest="重新运行 ui_audit.py，确认 R29-MISSING-LANG 警告归零。",
+                ))
+            if parser.has_head and not parser.has_nonempty_title:
+                findings.append(_make_finding(
+                    rule="29",
+                    code="R29-MISSING-TITLE",
+                    severity="warn",
+                    location=f"{file_label}:{parser.head_line}",
+                    evidence="完整 HTML 文档包含 <head> 但缺少非空 <title>…</title>",
+                    fix="在 <head> 中添加描述页面主题的非空 <title> 标签。",
+                    retest="重新运行 ui_audit.py，确认 R29-MISSING-TITLE 警告归零。",
+                ))
+            findings.extend(f for f in parser.findings if f["rule"] == "29")
+
+        # Always collect transition-all class warnings in HTML
+        findings.extend(f for f in parser.findings if f["rule"] == "30")
+
+        for sm in _STYLE_BLOCK_RE.finditer(text):
+            css_chunks.append((sm.group(1), _line_of_offset(text, sm.start(1))))
+    else:
+        css_chunks.append((text, 1))
+
+    # R30 CSS checks
+    for css, base_line in css_chunks:
+        cleaned = _strip_css_comments(css)
+        for m in _TRANSITION_ALL_CSS_RE.finditer(cleaned):
+            line = base_line + _line_of_offset(cleaned, m.start()) - 1
+            findings.append(_make_finding(
+                rule="30",
+                code="R30-TRANSITION-ALL",
+                severity="warn",
+                location=f"{file_label}:{line}",
+                evidence=f"检测到 `{m.group(0).strip()}` 全属性过渡，可能引起不必要的重绘与布局抖动",
+                fix="显式指定需要过渡的属性（如 transition: transform 0.2s, opacity 0.2s;）。",
+                retest="重新运行 ui_audit.py，确认 R30-TRANSITION-ALL 警告归零。",
+            ))
+
+        no_print = _strip_print_media_blocks(cleaned)
+        for selector_raw, body, sel_off in _iter_css_blocks(no_print):
+            decls = _parse_declarations(body)
+            fs_px = _parse_px(decls.get("font-size", ""))
+            if fs_px is None or not (0.0 < fs_px < 13.0):
+                continue
+            for raw_sel in selector_raw.split(","):
+                sel = raw_sel.strip()
+                if not sel or _MICRO_EXCLUDE_RE.search(sel):
+                    continue
+                last_part = re.split(r"[\s>+~]+", sel)[-1].strip()
+                if _BODY_MICRO_SEL_RE.match(last_part):
+                    line = base_line + _line_of_offset(no_print, sel_off) - 1
+                    findings.append(_make_finding(
+                        rule="30",
+                        code="R30-MICRO-TEXT",
+                        severity="warn",
+                        location=f"{file_label}:{line}",
+                        evidence=f"正文/常规文本选择器 `{sel}` 声明了过小字号 {fs_px:g}px（< 13px）",
+                        fix="将正文字号提升至至少 13px（常规正文推荐 ≥14px–16px）。",
+                        retest="重新运行 ui_audit.py，确认 R30-MICRO-TEXT 警告归零。",
+                    ))
+                    break
+
+    return findings
+
+
 # Playwright DOM probe helper JS for rendered R26/R27/R28 checks
 WCAG22_DOM_PROBE_JS = r"""(defaultBg) => {
   const smallTargets = [];

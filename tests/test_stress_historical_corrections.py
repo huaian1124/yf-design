@@ -807,6 +807,50 @@ class TestHistoricalCorrectionsStress(unittest.TestCase):
                 self.assertIsNotNone(fc)
                 self.assertIsNotNone(fch)
 
+    def test_cor_027_pixel_contrast_split_bg_and_fullpage(self) -> None:
+        from PIL import Image
+        import numpy as np
+        from _pixel_contrast import audit_pixel_contrast
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+            # 1) 白字叠在黑白分裂地平线（含 50% 同色极亮背景），绝不能被前景距离过滤器误剔
+            split_img = tdir / "split.png"
+            arr = np.zeros((240, 480, 3), dtype=np.uint8)
+            arr[:110, :, :] = (246, 248, 250)
+            arr[110:, :, :] = (16, 20, 26)
+            Image.fromarray(arr).save(split_img)
+            box = [{
+                "label": "horizon-title",
+                "text": "Split Horizon",
+                "color": "#f8fafc",
+                "font_size_px": 18.0,
+                "font_weight": 400,
+                "x0": 40, "y0": 80, "x1": 400, "y1": 140,
+                "selector": "h1",
+            }]
+            res_split = audit_pixel_contrast(split_img, box, allow_busy_bg=False)
+            codes = {i["code"] for i in res_split["issues"]}
+            self.assertIn("R14-BUSY-BG", codes)
+            self.assertIn("R14-PIXEL-CONTRAST", codes)
+            self.assertGreater(res_split["items"][0]["bg_std"], 0.20)
+
+            # 2) 长页整页截图（高度 2400 > 视口 900），Y 轴必须用各向同性 DPR=1.0 而不按 img_h/vh 拉伸
+            tall_img = tdir / "tall.png"
+            tall = np.full((2400, 1440, 3), (20, 32, 46), dtype=np.uint8)
+            tall[1950:2200, :, :] = (232, 236, 240)
+            Image.fromarray(tall).save(tall_img)
+            tall_boxes = [
+                {"label": "top-ok", "text": "Top", "color": "#f8fafc", "font_size_px": 16.0, "font_weight": 400,
+                 "x0": 60, "y0": 60, "x1": 360, "y1": 110, "selector": "h1"},
+                {"label": "bottom-low", "text": "Bottom", "color": "#f8fafc", "font_size_px": 16.0, "font_weight": 400,
+                 "x0": 60, "y0": 2020, "x1": 360, "y1": 2080, "selector": "p"},
+            ]
+            res_tall = audit_pixel_contrast(tall_img, tall_boxes, viewport_size=(1440, 900))
+            by_lbl = {i["label"]: i for i in res_tall["items"]}
+            self.assertTrue(by_lbl["top-ok"]["passed"], by_lbl["top-ok"])
+            self.assertFalse(by_lbl["bottom-low"]["passed"], by_lbl["bottom-low"])
+
 
 if __name__ == "__main__":
     unittest.main()

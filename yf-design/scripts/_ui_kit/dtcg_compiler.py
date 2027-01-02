@@ -426,7 +426,7 @@ def build_responsive_email(
 
 
 COMPILE_TOKEN_FORMATS: tuple[str, ...] = ("css", "tailwind", "scss", "figma", "swift", "android")
-COMPILE_TOKEN_ALIASES: dict[str, str] = {"tailwind-v4": "tailwind-v4"}
+COMPILE_TOKEN_ALIASES: dict[str, str] = {"tailwind-v4": "tailwind-v4", "designmd": "design-md"}
 ALL_SUPPORTED_COMPILE_FORMATS: tuple[str, ...] = (
     "css",
     "tailwind",
@@ -435,6 +435,7 @@ ALL_SUPPORTED_COMPILE_FORMATS: tuple[str, ...] = (
     "figma",
     "swift",
     "android",
+    "design-md",
 )
 _DTCG_ALIAS_RE = re.compile(r"\{([a-zA-Z0-9_.\-/]+)\}")
 _HEX_COLOR_RE = re.compile(r"^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$")
@@ -445,7 +446,7 @@ def _normalize_compile_formats(formats: tuple[str, ...] | list[str] | str | None
     if formats is None:
         return COMPILE_TOKEN_FORMATS
     raw_items = formats.split(",") if isinstance(formats, str) else list(formats)
-    cleaned = [str(item).strip().lower() for item in raw_items if str(item).strip()]
+    cleaned = [COMPILE_TOKEN_ALIASES.get(str(item).strip().lower(), str(item).strip().lower()) for item in raw_items if str(item).strip()]
     if not cleaned or "all" in cleaned:
         return COMPILE_TOKEN_FORMATS
     invalid = [item for item in cleaned if item not in ALL_SUPPORTED_COMPILE_FORMATS]
@@ -1350,6 +1351,13 @@ def compile_dtcg_tokens(
         xml_path = out_root / "colors.xml"
         xml_path.write_text("\n".join(xml_lines) + "\n", encoding="utf-8")
         files_map["android"] = str(xml_path)
+
+    if "design-md" in selected_formats:
+        from .design_md import export_design_md as _export_design_md
+
+        md_path = out_root / "DESIGN.md"
+        md_path.write_text(_export_design_md(raw_doc, name=brand_name), encoding="utf-8")
+        files_map["design-md"] = str(md_path)
 
     manifest_path = out_root / "compile_manifest.json"
     files_map["manifest"] = str(manifest_path)

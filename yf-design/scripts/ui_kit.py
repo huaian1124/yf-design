@@ -1870,6 +1870,20 @@ def main(argv: list[str] | None = None) -> int:
     p_bs.add_argument("--allow-sample", action="store_true", help="允许使用示例数据（关闭 production_mode）")
     p_bs.add_argument("--json", action="store_true", help="以 JSON 格式输出结果")
 
+    p_dmd = sub.add_parser("design-md", help="Google DESIGN.md 双向互通、11 规则校验、双版本 diff 与源码/渲染页反推")
+    p_dmd.add_argument("action", choices=("export", "import", "lint", "diff", "extract"), help="操作类型")
+    p_dmd.add_argument("--input", type=Path, default=None, help="输入文件路径或目录")
+    p_dmd.add_argument("--after", type=Path, default=None, help="diff 模式下新版 DESIGN.md 文件路径")
+    p_dmd.add_argument("--out", type=Path, default=None, help="输出文件路径")
+    p_dmd.add_argument("--palette", default="warm-editorial", help="导出预设色板名")
+    p_dmd.add_argument("--seed", default=None, help="导出单种子色 #RRGGBB")
+    p_dmd.add_argument("--name", default=None, help="设计系统名称")
+    p_dmd.add_argument("--render", action="store_true", help="extract 模式启用本地 HTML 渲染页计算样式探测")
+    p_dmd.add_argument("--sarif", type=Path, default=None, help="lint 模式 SARIF 2.1.0 报告输出路径")
+    p_dmd.add_argument("--strict", action="store_true", help="严格门禁：lint 有警告或 diff 有回归时返回退出码 1")
+    p_dmd.add_argument("--json", action="store_true", help="以 JSON 格式输出结果")
+    p_dmd.add_argument("--compact", action="store_true", help="精简输出模式")
+
     args = parser.parse_args(argv)
     if args.cmd == "tokens":
         parsed_formats = _normalize_token_formats(args.formats) if args.formats else None
@@ -2068,6 +2082,96 @@ def main(argv: list[str] | None = None) -> int:
             brand_name=args.brand,
             seed=args.seed,
         )
+    elif args.cmd == "design-md":
+        from _ui_kit.design_md import (
+            design_md_to_dtcg,
+            diff_design_md,
+            export_design_md,
+            extract_design_md,
+            lint_design_md,
+        )
+
+        exit_code = 0
+        if args.action == "export":
+            md_text = export_design_md(
+                args.input if args.input is not None else None,
+                name=args.name,
+                palette_name=args.palette,
+                seed=args.seed,
+            )
+            out_str: str | None = None
+            if args.out is not None:
+                args.out.parent.mkdir(parents=True, exist_ok=True)
+                args.out.write_text(md_text, encoding="utf-8")
+                out_str = str(args.out.resolve())
+            res = {"ok": True, "action": "export", "out": out_str, "bytes": len(md_text.encode("utf-8"))}
+            if not args.compact and out_str is None:
+                res["markdown"] = md_text
+        elif args.action == "import":
+            if args.input is None:
+                raise ValueError("design-md import 需要通过 --input 指定 DESIGN.md 文件路径。")
+            dtcg_doc = design_md_to_dtcg(args.input.read_text(encoding="utf-8"))
+            out_str = None
+            if args.out is not None:
+                args.out.parent.mkdir(parents=True, exist_ok=True)
+                write_json(args.out, dtcg_doc)
+                out_str = str(args.out.resolve())
+            res = {"ok": True, "action": "import", "out": out_str, "domains": sorted(k for k in dtcg_doc if not k.startswith("$"))}
+            if not args.compact and out_str is None:
+                res["dtcg"] = dtcg_doc
+        elif args.action == "lint":
+            if args.input is None:
+                raise ValueError("design-md lint 需要通过 --input 指定 DESIGN.md 文件路径。")
+            lint_res = lint_design_md(
+                args.input.read_text(encoding="utf-8"),
+                base_dir=args.input.resolve().parent,
+                sarif_out=args.sarif,
+                source_file=str(args.input),
+            )
+            res = lint_res
+            if args.compact:
+                res = {
+                    "ok": lint_res["ok"],
+                    "summary": lint_res["summary"],
+                    "finding_codes": [f["code"] for f in lint_res["findings"]],
+                    "sarif_out": lint_res["sarif_out"],
+                }
+            if lint_res["summary"]["errors"] > 0 or (args.strict and lint_res["summary"]["warnings"] > 0):
+                exit_code = 1
+        elif args.action == "diff":
+            if args.input is None or args.after is None:
+                raise ValueError("design-md diff 需要通过 --input 和 --after 指定两版 DESIGN.md 文件路径。")
+            res = diff_design_md(
+                args.input.read_text(encoding="utf-8"),
+                args.after.read_text(encoding="utf-8"),
+            )
+            if args.strict and res["regression"]:
+                exit_code = 1
+        else:  # extract
+            if args.input is None:
+                raise ValueError("design-md extract 需要通过 --input 指定目标文件或目录。")
+            ext_res = extract_design_md(
+                args.input,
+                render=bool(args.render),
+                name=args.name,
+                out_path=args.out,
+            )
+            res = ext_res
+            if args.compact:
+                res = {
+                    "ok": ext_res["ok"],
+                    "extracted_from": ext_res["extracted_from"],
+                    "out_path": ext_res["out_path"],
+                    "summary": ext_res["summary"],
+                }
+
+        if args.json:
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+        elif args.action == "export" and args.out is None and not args.compact:
+            print(res.get("markdown", ""))
+        else:
+            print(f"[OK] ui-kit design-md {args.action} 完成")
+        return exit_code
     else:
         res = build_redesign_compare(
             args.before,

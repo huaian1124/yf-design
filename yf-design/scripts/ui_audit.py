@@ -575,8 +575,10 @@ def audit_file(path: Path) -> list[dict[str, Any]]:
     ext_l = path.suffix.lower()
     if ext_l in {".html", ".htm"}:
         findings.extend(audit_wcag22(text, rel, is_html=True))
+        findings.extend(audit_doc_and_modern_css(text, rel, is_html=True))
     elif ext_l in {".css", ".scss", ".less"}:
         findings.extend(audit_wcag22(text, rel, is_html=False))
+        findings.extend(audit_doc_and_modern_css(text, rel, is_html=False))
 
     cvd_findings, _, _ = _audit_cvd_separation(_extract_pass_fail_pairs(text), rel)
     findings.extend(cvd_findings)
@@ -590,6 +592,7 @@ def audit_rendered_html(
     out_dir: Path | None = None,
     check_dark: bool = True,
     check_focus: bool = False,
+    check_pixel_contrast: bool = False,
 ) -> dict[str, Any]:
     """Playwright 真渲染态审计：实测 1440px/320px 重排溢出、200% 字体放大、合成背景 WCAG 对比度、24×24 触控区、Tab 焦点（含可选 R21–R23 焦点环/遮挡/强制高对比度）、深色模式与灰度分层。"""
     from _common import open_browser
@@ -735,9 +738,18 @@ def audit_rendered_html(
     reduced_motion_guarded = (not bool(KEYFRAMES_RE.search(raw_html_text))) or bool(REDUCED_MOTION_RE.search(raw_html_text))
 
     metrics: dict[str, Any] = {"reduced_motion_guarded": reduced_motion_guarded}
+    pixel_contrast_results: dict[str, Any] = {}
     viewports = (("desktop-1440", {"width": 1440, "height": 900}), ("narrow-320", {"width": 320, "height": 640}))
     with open_browser() as browser:
         # 1. 浅色模式主审计（保持现有行为与截图命名不变）
+        def _run_pixel_contrast_audit(cur_page: Any, shot_path: Path, loc_label: str, mode_key: str) -> None:
+            import _pixel_contrast
+            pc, pc_findings = _pixel_contrast.audit_page_pixel_contrast_as_ui_findings(
+                cur_page, shot_path, location_label=loc_label, code_prefix="R14",
+            )
+            pixel_contrast_results[mode_key] = pc
+            findings.extend(pc_findings)
+
         for vp_name, vp in viewports:
             page = browser.new_page(viewport=vp, offline=True, color_scheme="light")
             try:
@@ -748,6 +760,8 @@ def audit_rendered_html(
                 shot = capture_dir / f"{vp_name}.png"
                 page.screenshot(path=str(shot), full_page=True)
                 screenshots.append(shot)
+                if check_pixel_contrast and vp_name == "desktop-1440":
+                    _run_pixel_contrast_audit(page, shot, f"{html_path.name}@{vp_name}", "light")
 
                 if res["overflowX"] > 2:
                     findings.append({
@@ -830,6 +844,8 @@ def audit_rendered_html(
                     shot = capture_dir / f"{dark_key}.png"
                     page.screenshot(path=str(shot), full_page=True)
                     screenshots.append(shot)
+                    if check_pixel_contrast and vp_name == "desktop-1440":
+                        _run_pixel_contrast_audit(page, shot, f"{html_path.name}@{dark_key}", "dark")
                 finally:
                     page.close()
 
@@ -1317,6 +1333,7 @@ def audit_rendered_html(
         "findings": findings,
         "metrics": metrics,
         "visual_audit": visual,
+        **({"pixel_contrast": pixel_contrast_results} if check_pixel_contrast else {}),
     }
 
 
@@ -1430,7 +1447,7 @@ from _ui_audit.css_health import (
 
 
 from _ui_audit.aria_semantics import audit_aria_and_headings
-from _ui_audit.wcag22 import WCAG22_DOM_PROBE_JS, audit_wcag22, evaluate_wcag22_dom_probe
+from _ui_audit.wcag22 import WCAG22_DOM_PROBE_JS, audit_doc_and_modern_css, audit_wcag22, evaluate_wcag22_dom_probe
 from _ui_audit.token_drift import (
     _DRIFT_SCAN_EXTS,
     _DRIFT_SKIP_DIRS,
@@ -1516,6 +1533,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("targets", nargs="+", type=Path, help="要审计的 HTML/CSS/JS/TS/Vue 文件或目录")
     parser.add_argument("--render", action="store_true", help="对 HTML 目标启动 Playwright 执行 1440px/320px/200%%缩放/WCAG/Tab 焦点/深浅模式真渲染实测")
     parser.add_argument("--focus-audit", action="store_true", help="启用真浏览器 WCAG 2.2 焦点环（R21）、焦点遮挡（R22）与强制高对比度（R23）审计（自动启用渲染态核验）")
+    parser.add_argument("--pixel-contrast", action="store_true", help="启用截图实测背景像素对比度与花底检测（R14-PIXEL-CONTRAST / R14-BUSY-BG，自动启用渲染态核验）")
     parser.add_argument("--no-dark", action="store_true", help="配合 --render 跳过深色模式（prefers-color-scheme: dark）核验")
     parser.add_argument("--out-dir", type=Path, help="配合 --render 指定截图与灰度对照图输出目录")
     parser.add_argument("--css-health", action="store_true", help="执行 CSS 设计系统健康度与令牌熵审计")
@@ -1549,7 +1567,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     report = audit_paths(args.targets)
-    if args.render or args.focus_audit:
+    if args.render or args.focus_audit or args.pixel_contrast:
         html_targets: list[Path] = []
         seen_html: set[Path] = set()
         for candidate in collect_targets(args.targets):
@@ -1583,6 +1601,7 @@ def main(argv: list[str] | None = None) -> int:
                 out_dir=target_out_dir,
                 check_dark=not args.no_dark,
                 check_focus=args.focus_audit,
+                check_pixel_contrast=args.pixel_contrast,
             )
             rendered.append(r)
             report["error_count"] += r["error_count"]
@@ -1597,8 +1616,8 @@ def main(argv: list[str] | None = None) -> int:
                 "code": "no-html-rendered",
                 "severity": "warn",
                 "location": ", ".join(str(p) for p in args.targets),
-                "evidence": "已请求真浏览器渲染审计（--render / --focus-audit），但在目标中未找到可渲染的 .html/.htm 文件。",
-                "fix": "传入包含 .html/.htm 页面的文件或目录，或移除 --render / --focus-audit 参数。",
+                "evidence": "已请求真浏览器渲染审计（--render / --focus-audit / --pixel-contrast），但在目标中未找到可渲染的 .html/.htm 文件。",
+                "fix": "传入包含 .html/.htm 页面的文件或目录，或移除 --render / --focus-audit / --pixel-contrast 参数。",
                 "retest": "确认报告中 rendered_count >= 1 且包含对应页面渲染指标。",
             })
             report["warning_count"] += 1

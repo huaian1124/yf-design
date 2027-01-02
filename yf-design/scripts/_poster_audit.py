@@ -397,3 +397,39 @@ def export_poster_sarif(
         tool_name=tool_name,
         tool_version="5.42.0",
     )
+
+
+def audit_poster_pixel_contrast(
+    page: Any,
+    screenshot_path: Path | str,
+    *,
+    root_selector: str = "[data-yf-poster]",
+    max_luma_std: float = 0.22,
+    worst_factor: float = 0.85,
+    allow_busy_bg: bool = False,
+) -> dict[str, Any]:
+    """执行海报像素级复杂背景文字对比度审计，并映射为 PST003/PST004 诊断码。"""
+    import _pixel_contrast
+
+    result = _pixel_contrast.audit_page_pixel_contrast(
+        page,
+        screenshot_path,
+        root_selector=root_selector,
+        max_luma_std=max_luma_std,
+        worst_factor=worst_factor,
+        allow_busy_bg=allow_busy_bg,
+        code_prefix="PST",
+    )
+    mapped_issues: list[dict[str, Any]] = []
+    for raw_issue in result.get("issues") or []:
+        if not isinstance(raw_issue, dict):
+            continue
+        item = dict(raw_issue)
+        code = str(item.get("code", ""))
+        if code.endswith("-PIXEL-CONTRAST"):
+            item["code"] = "PST003-PIXEL-CONTRAST"
+        elif code.endswith("-BUSY-BG"):
+            item["code"] = "PST004-BUSY-BG"
+        mapped_issues.append(item)
+    result["issues"] = mapped_issues
+    return result

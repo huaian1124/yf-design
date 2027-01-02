@@ -1,12 +1,12 @@
 ---
 name: yf-design
-description: 统一视觉设计与学术文档出版技能：网页/应用 UI 与 28 条审美无障碍门禁、海报/印前/3D 样机与 ONNX 抠图转 PSD、品牌 VI/合规/视觉回归、论文 DOCX/PDF/LaTeX/大修/投稿/arXiv 打包、表格、BioRender 级机理图与 44 类科研商图（不含通用 PPT）。按任务读取对应手册并验证产物。
+description: 统一视觉设计与学术文档出版技能：网页/应用 UI 与 30 条审美无障碍门禁（含 DESIGN.md 互通与像素对比度）、海报/印前/3D 样机与 ONNX 抠图转 PSD、品牌 VI/合规/视觉回归、论文 DOCX/PDF/LaTeX/大修/投稿/arXiv 打包、表格、BioRender 级机理图与 44 类科研商图（不含通用 PPT）。按任务读取对应手册并验证产物。
 license: MIT
 metadata:
-  version: "5.55.0"
+  version: "5.56.0"
 ---
 
-# yf-design v5.55.0
+# yf-design v5.56.0
 
 统一入口：`scripts/yf_design.py <子命令>`（39 项）。高频省流：`--help --brief`（精简帮助）、`--schema <target> --compact`（紧凑契约，16 类）、`--batch <jobs.json>`（单进程批处理）。
 
@@ -21,7 +21,7 @@ metadata:
 
 | 任务类型 | 手册 | 核心脚本 |
 | --- | --- | --- |
-| UI 设计系统、令牌编译（TW4/Figma/Shadcn）、R01–R28 闭环自愈 | [UI 审美与 28 条门禁](references/ui-aesthetic.md) | `ui_kit.py`、`ui_refiner.py`、`ui_audit.py`、`palette.py` |
+| UI 设计系统、令牌编译（TW4/Figma/DESIGN.md/Shadcn）、R01–R30 门禁与像素对比度 | [UI 审美与 30 条门禁](references/ui-aesthetic.md) | `ui_kit.py`、`ui_refiner.py`、`ui_audit.py`、`palette.py` |
 | 商业海报、印前出血/专色/VDP/拼版、7 套 3D 样机、社媒卡片、学术展板 | [视觉与文案](references/poster-design.md)、[构建与导出](references/poster-build.md) | `poster_factory.py`、`poster.py`、`mockup_engine.py`、`social_cards.py`、`academic_poster.py` |
 | 位图 ONNX 深度抠图、去色溢融合、矢量化、调色与 16 位蒙版转 PSD | [位图转 PSD](references/image-to-psd.md) | `image_to_psd.py` |
 | 品牌徽标、图标工程、QR、Lottie、多品牌、VI 物料/门户/合规/压测 | [品牌视觉与多端物料](references/brand-identity.md) | `brand_kit.py`、`brand_guide.py`、`qr_svg.py` |

@@ -260,6 +260,16 @@
       "fix_summary": "Stabilized lazy-loader caching so single-key sys.modules patching avoids C-extension reload crashes.",
       "test_id": "test_cor_026_lazy_module_single_key_patch_no_cext_crash",
       "severity": "P1"
+    },
+    {
+      "id": "COR-027",
+      "version": "5.56.0",
+      "category": "ui_a11y",
+      "symptom": "白字叠在黑白分裂或同色背景上时像素对比度审计将亮背景误当笔画剔除导致漏报 BUSY-BG 与低对比度；长页 full_page 截图用 img_h/vh 导致 Y 轴偏移",
+      "root_cause": "_pixel_contrast 无条件以 RGB 距离 >45 剔除近前景像素，且未对 full_page=True 整页截图采用各向同性 DPR 缩放",
+      "fix_summary": "结合文字框外扩环带纯背景占比与 >45% 近前景阈值保护同色/分裂背景，并在整页截图时采用各向同性 DPR 与 scrollY 坐标对齐",
+      "test_id": "test_cor_027_pixel_contrast_split_bg_and_fullpage",
+      "severity": "P0"
     }
   ]
 }
