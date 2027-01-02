@@ -426,7 +426,7 @@ def build_responsive_email(
 
 
 COMPILE_TOKEN_FORMATS: tuple[str, ...] = ("css", "tailwind", "scss", "figma", "swift", "android")
-COMPILE_TOKEN_ALIASES: dict[str, str] = {"tailwind-v4": "tailwind-v4", "designmd": "design-md"}
+COMPILE_TOKEN_ALIASES: dict[str, str] = {"tailwind-v4": "tailwind-v4", "designmd": "design-md", "dtcg2025": "dtcg-2025"}
 ALL_SUPPORTED_COMPILE_FORMATS: tuple[str, ...] = (
     "css",
     "tailwind",
@@ -436,10 +436,14 @@ ALL_SUPPORTED_COMPILE_FORMATS: tuple[str, ...] = (
     "swift",
     "android",
     "design-md",
+    "dtcg-2025",
 )
 _DTCG_ALIAS_RE = re.compile(r"\{([a-zA-Z0-9_.\-/]+)\}")
 _HEX_COLOR_RE = re.compile(r"^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$")
-_DIM_UNIT_RE = re.compile(r"^(-?\d+(?:\.\d+)?)(px|rem|em|%|vw|vh)$", re.IGNORECASE)
+_DIM_UNIT_RE = re.compile(r"^(-?\d+(?:\.\d+)?)(px|rem|em|%|vw|vh|pt|ch|ex)$", re.IGNORECASE)
+_DURATION_UNIT_RE = re.compile(r"^(-?\d+(?:\.\d+)?)(ms|s)$", re.IGNORECASE)
+_DTCG_DIM_UNITS: frozenset[str] = frozenset({"px", "rem", "em", "%", "vw", "vh", "pt", "ch", "ex"})
+_DTCG_DURATION_UNITS: frozenset[str] = frozenset({"ms", "s"})
 
 
 def _normalize_compile_formats(formats: tuple[str, ...] | list[str] | str | None) -> tuple[str, ...]:
@@ -459,6 +463,253 @@ def _normalize_compile_formats(formats: tuple[str, ...] | list[str] | str | None
 
 def _srgb_to_linear(c: float) -> float:
     return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+
+
+def _linear_to_srgb(c: float) -> float:
+    if c <= 0.0:
+        return 0.0
+    if c >= 1.0:
+        return 1.0
+    return 12.92 * c if c <= 0.0031308 else 1.055 * (c ** (1.0 / 2.4)) - 0.055
+
+
+def _rgb_floats_to_hex(r: float, g: float, b: float, a: float = 1.0) -> str:
+    ri = max(0, min(255, round(r * 255.0)))
+    gi = max(0, min(255, round(g * 255.0)))
+    bi = max(0, min(255, round(b * 255.0)))
+    ai = max(0, min(255, round(a * 255.0)))
+    if ai < 255:
+        return f"#{ri:02X}{gi:02X}{bi:02X}{ai:02X}"
+    return f"#{ri:02X}{gi:02X}{bi:02X}"
+
+
+def _oklab_to_linear_srgb(L: float, ok_a: float, ok_b: float) -> tuple[float, float, float]:
+    l_c = L + 0.3963377774 * ok_a + 0.2158037573 * ok_b
+    m_c = L - 0.1055613458 * ok_a - 0.0638541728 * ok_b
+    s_c = L - 0.0894841775 * ok_a - 1.2914855480 * ok_b
+    l_lin = l_c * l_c * l_c
+    m_lin = m_c * m_c * m_c
+    s_lin = s_c * s_c * s_c
+    rl = 4.0767416621 * l_lin - 3.3077115913 * m_lin + 0.2309699292 * s_lin
+    gl = -1.2684380046 * l_lin + 2.6097574011 * m_lin - 0.3413193965 * s_lin
+    bl = -0.0041960863 * l_lin - 0.7034186147 * m_lin + 1.7076147010 * s_lin
+    return rl, gl, bl
+
+
+def _linear_srgb_to_oklab(rl: float, gl: float, bl: float) -> tuple[float, float, float]:
+    l_lin = 0.4122214708 * rl + 0.5363325363 * gl + 0.0514459929 * bl
+    m_lin = 0.2119034982 * rl + 0.6806995451 * gl + 0.1073969566 * bl
+    s_lin = 0.0883024619 * rl + 0.2817188376 * gl + 0.6299787005 * bl
+    l_c = math.copysign(abs(l_lin) ** (1.0 / 3.0), l_lin)
+    m_c = math.copysign(abs(m_lin) ** (1.0 / 3.0), m_lin)
+    s_c = math.copysign(abs(s_lin) ** (1.0 / 3.0), s_lin)
+    L = 0.2104542553 * l_c + 0.7936177850 * m_c - 0.0040720468 * s_c
+    ok_a = 1.9779984951 * l_c - 2.4285922050 * m_c + 0.4505937099 * s_c
+    ok_b = 0.0259040371 * l_c + 0.7827717662 * m_c - 0.8086757660 * s_c
+    return L, ok_a, ok_b
+
+
+def _lab_d50_to_linear_srgb(L: float, a: float, b: float) -> tuple[float, float, float]:
+    fy = (L + 16.0) / 116.0
+    fx = fy + (a / 500.0)
+    fz = fy - (b / 200.0)
+    e = 216.0 / 24389.0
+    k = 24389.0 / 27.0
+    xr = fx ** 3 if fx ** 3 > e else (116.0 * fx - 16.0) / k
+    yr = ((L + 16.0) / 116.0) ** 3 if L > k * e else L / k
+    zr = fz ** 3 if fz ** 3 > e else (116.0 * fz - 16.0) / k
+    x50, y50, z50 = xr * 0.96422, yr * 1.0, zr * 0.82521
+    x65 = 0.9555766 * x50 - 0.0230393 * y50 + 0.0631636 * z50
+    y65 = -0.0282895 * x50 + 1.0099416 * y50 + 0.0210077 * z50
+    z65 = 0.0122982 * x50 - 0.0204830 * y50 + 1.3299098 * z50
+    rl = 3.2404542 * x65 - 1.5371385 * y65 - 0.4985314 * z65
+    gl = -0.9692660 * x65 + 1.8760108 * y65 + 0.0415560 * z65
+    bl = 0.0556434 * x65 - 0.2040259 * y65 + 1.0572252 * z65
+    return rl, gl, bl
+
+
+def _linear_srgb_to_lab_d50(rl: float, gl: float, bl: float) -> tuple[float, float, float]:
+    x65 = 0.4124564 * rl + 0.3575761 * gl + 0.1804375 * bl
+    y65 = 0.2126729 * rl + 0.7151522 * gl + 0.0721750 * bl
+    z65 = 0.0193339 * rl + 0.1191920 * gl + 0.9503041 * bl
+    x50 = 1.0478112 * x65 + 0.0228866 * y65 - 0.0501270 * z65
+    y50 = 0.0295424 * x65 + 0.9904844 * y65 - 0.0170491 * z65
+    z50 = -0.0092345 * x65 + 0.0150436 * y65 + 0.7521316 * z65
+    xr, yr, zr = x50 / 0.96422, y50 / 1.0, z50 / 0.82521
+    e = 216.0 / 24389.0
+    k = 24389.0 / 27.0
+    fx = xr ** (1.0 / 3.0) if xr > e else (k * xr + 16.0) / 116.0
+    fy = yr ** (1.0 / 3.0) if yr > e else (k * yr + 16.0) / 116.0
+    fz = zr ** (1.0 / 3.0) if zr > e else (k * zr + 16.0) / 116.0
+    return 116.0 * fy - 16.0, 500.0 * (fx - fy), 200.0 * (fy - fz)
+
+
+def _hsl_to_srgb(h: float, s_pct: float, l_pct: float) -> tuple[float, float, float]:
+    h = h % 360.0
+    s = max(0.0, min(1.0, s_pct / 100.0))
+    l = max(0.0, min(1.0, l_pct / 100.0))
+    def _f(n: int) -> float:
+        k = (n + h / 30.0) % 12.0
+        a = s * min(l, 1.0 - l)
+        return l - a * max(-1.0, min(k - 3.0, 9.0 - k, 1.0))
+    return _f(0), _f(8), _f(4)
+
+
+def _srgb_to_hsl(r: float, g: float, b: float) -> tuple[float, float, float]:
+    mx, mn = max(r, g, b), min(r, g, b)
+    d = mx - mn
+    l = (mx + mn) * 0.5
+    if d < 1e-8:
+        return 0.0, 0.0, l * 100.0
+    s = d / (2.0 - mx - mn) if l > 0.5 else d / (mx + mn)
+    if mx == r:
+        h = ((g - b) / d + (6.0 if g < b else 0.0)) * 60.0
+    elif mx == g:
+        h = ((b - r) / d + 2.0) * 60.0
+    else:
+        h = ((r - g) / d + 4.0) * 60.0
+    return h % 360.0, s * 100.0, l * 100.0
+
+
+def _hwb_to_srgb(h: float, w_pct: float, b_pct: float) -> tuple[float, float, float]:
+    w = max(0.0, w_pct / 100.0)
+    b = max(0.0, b_pct / 100.0)
+    if w + b >= 1.0:
+        gray = w / (w + b)
+        return gray, gray, gray
+    r, g, bl = _hsl_to_srgb(h, 100.0, 50.0)
+    scale = 1.0 - w - b
+    return r * scale + w, g * scale + w, bl * scale + w
+
+
+def _parse_dtcg_component(val: Any) -> float | None:
+    if isinstance(val, str) and val.strip().lower() == "none":
+        return 0.0
+    if isinstance(val, (int, float)) and not isinstance(val, bool):
+        return float(val)
+    return None
+
+
+def dtcg_color_object_to_hex(obj: dict[str, Any]) -> str | None:
+    """将 W3C DTCG 2025.10 Color Module 结构化对象转换为规范 sRGB #RRGGBB 或 #RRGGBBAA 字符串。"""
+    if not isinstance(obj, dict):
+        return None
+    raw_hex = obj.get("hex")
+    fallback_hex = _normalize_hex_str(raw_hex) if isinstance(raw_hex, str) else None
+    cs_raw = obj.get("colorSpace")
+    comps_raw = obj.get("components")
+    if not isinstance(cs_raw, str) or not isinstance(comps_raw, (list, tuple)) or len(comps_raw) < 3:
+        return fallback_hex
+
+    c0 = _parse_dtcg_component(comps_raw[0])
+    c1 = _parse_dtcg_component(comps_raw[1])
+    c2 = _parse_dtcg_component(comps_raw[2])
+    if c0 is None or c1 is None or c2 is None:
+        return fallback_hex
+
+    alpha_raw = obj.get("alpha", 1.0)
+    try:
+        alpha = float(alpha_raw) if not isinstance(alpha_raw, bool) else 1.0
+    except (TypeError, ValueError):
+        alpha = 1.0
+    alpha = max(0.0, min(1.0, alpha))
+
+    cs = cs_raw.strip().lower()
+    if cs == "srgb":
+        return _rgb_floats_to_hex(c0, c1, c2, alpha)
+    if cs == "oklab":
+        rl, gl, bl = _oklab_to_linear_srgb(c0, c1, c2)
+        return _rgb_floats_to_hex(_linear_to_srgb(rl), _linear_to_srgb(gl), _linear_to_srgb(bl), alpha)
+    if cs == "oklch":
+        rad = math.radians(c2)
+        rl, gl, bl = _oklab_to_linear_srgb(c0, c1 * math.cos(rad), c1 * math.sin(rad))
+        return _rgb_floats_to_hex(_linear_to_srgb(rl), _linear_to_srgb(gl), _linear_to_srgb(bl), alpha)
+    if cs == "display-p3":
+        pr, pg, pb = _srgb_to_linear(c0), _srgb_to_linear(c1), _srgb_to_linear(c2)
+        rl = 1.2249401763 * pr - 0.2249401763 * pg
+        gl = -0.0420569547 * pr + 1.0420569547 * pg
+        bl = -0.0196375546 * pr - 0.0786360456 * pg + 1.0982736002 * pb
+        return _rgb_floats_to_hex(_linear_to_srgb(rl), _linear_to_srgb(gl), _linear_to_srgb(bl), alpha)
+    if cs == "lab":
+        rl, gl, bl = _lab_d50_to_linear_srgb(c0, c1, c2)
+        return _rgb_floats_to_hex(_linear_to_srgb(rl), _linear_to_srgb(gl), _linear_to_srgb(bl), alpha)
+    if cs == "lch":
+        rad = math.radians(c2)
+        rl, gl, bl = _lab_d50_to_linear_srgb(c0, c1 * math.cos(rad), c1 * math.sin(rad))
+        return _rgb_floats_to_hex(_linear_to_srgb(rl), _linear_to_srgb(gl), _linear_to_srgb(bl), alpha)
+    if cs == "hsl":
+        r, g, b = _hsl_to_srgb(c0, c1, c2)
+        return _rgb_floats_to_hex(r, g, b, alpha)
+    if cs == "hwb":
+        r, g, b = _hwb_to_srgb(c0, c1, c2)
+        return _rgb_floats_to_hex(r, g, b, alpha)
+    return fallback_hex
+
+
+def hex_to_dtcg_color_object(hex_str: str, *, color_space: str = "oklch") -> dict[str, Any]:
+    """将 #RGB/#RRGGBB/#RRGGBBAA 转换为 W3C DTCG 2025.10 Color Module 结构化对象。"""
+    hx = _normalize_hex_str(hex_str)
+    if not hx:
+        raise ValueError(f"非法 HEX 颜色值：{hex_str!r}")
+    r = int(hx[1:3], 16) / 255.0
+    g = int(hx[3:5], 16) / 255.0
+    b = int(hx[5:7], 16) / 255.0
+    a = int(hx[7:9], 16) / 255.0 if len(hx) == 9 else 1.0
+    alpha_out: int | float = 1 if a >= 0.9999 else round(a, 4)
+    hex6 = hx[:7]
+    cs = str(color_space or "oklch").strip().lower()
+
+    if cs == "srgb":
+        comps = [round(r, 4), round(g, 4), round(b, 4)]
+    elif cs == "oklab":
+        rl, gl, bl = _srgb_to_linear(r), _srgb_to_linear(g), _srgb_to_linear(b)
+        L, ok_a, ok_b = _linear_srgb_to_oklab(rl, gl, bl)
+        comps = [round(max(0.0, min(1.0, L)), 4), round(ok_a, 4), round(ok_b, 4)]
+    elif cs == "oklch":
+        rl, gl, bl = _srgb_to_linear(r), _srgb_to_linear(g), _srgb_to_linear(b)
+        L, ok_a, ok_b = _linear_srgb_to_oklab(rl, gl, bl)
+        C = math.hypot(ok_a, ok_b)
+        H = (math.degrees(math.atan2(ok_b, ok_a)) + 360.0) % 360.0 if C > 1e-6 else 0.0
+        if C < 1e-4:
+            C = 0.0
+            H = 0.0
+        comps = [round(max(0.0, min(1.0, L)), 4), round(C, 4), round(H, 2)]
+    elif cs == "display-p3":
+        rl, gl, bl = _srgb_to_linear(r), _srgb_to_linear(g), _srgb_to_linear(b)
+        pl_r = 0.8224619687 * rl + 0.1775380313 * gl
+        pl_g = 0.0331941989 * rl + 0.9668058011 * gl
+        pl_b = 0.0170826307 * rl + 0.0723974407 * gl + 0.9105199286 * bl
+        comps = [round(_linear_to_srgb(pl_r), 4), round(_linear_to_srgb(pl_g), 4), round(_linear_to_srgb(pl_b), 4)]
+    elif cs == "lab":
+        rl, gl, bl = _srgb_to_linear(r), _srgb_to_linear(g), _srgb_to_linear(b)
+        L, la, lb = _linear_srgb_to_lab_d50(rl, gl, bl)
+        comps = [round(L, 4), round(la, 4), round(lb, 4)]
+    elif cs == "lch":
+        rl, gl, bl = _srgb_to_linear(r), _srgb_to_linear(g), _srgb_to_linear(b)
+        L, la, lb = _linear_srgb_to_lab_d50(rl, gl, bl)
+        C = math.hypot(la, lb)
+        H = (math.degrees(math.atan2(lb, la)) + 360.0) % 360.0 if C > 1e-6 else 0.0
+        if C < 1e-4:
+            C = 0.0
+            H = 0.0
+        comps = [round(L, 4), round(C, 4), round(H, 2)]
+    elif cs == "hsl":
+        H, S, L = _srgb_to_hsl(r, g, b)
+        comps = [round(H, 2), round(S, 2), round(L, 2)]
+    elif cs == "hwb":
+        H, _, _ = _srgb_to_hsl(r, g, b)
+        W = min(r, g, b) * 100.0
+        B = (1.0 - max(r, g, b)) * 100.0
+        comps = [round(H, 2), round(W, 2), round(B, 2)]
+    else:
+        raise ValueError(f"不支持的 DTCG colorSpace：{color_space!r}")
+
+    return {
+        "colorSpace": cs,
+        "components": comps,
+        "alpha": alpha_out,
+        "hex": hex6,
+    }
 
 
 def hex_to_oklch_css(hex_str: str) -> str:
@@ -788,8 +1039,21 @@ def _flatten_dtcg_tree(
             if not inferred:
                 if isinstance(raw_val, str) and _HEX_COLOR_RE.match(raw_val.strip()):
                     inferred = "color"
-                elif isinstance(raw_val, str) and re.match(r"^-?\d+(?:\.\d+)?(?:px|rem|em|%|vw|vh)$", raw_val.strip()):
+                elif isinstance(raw_val, dict) and ("colorSpace" in raw_val or ("components" in raw_val and "hex" in raw_val)):
+                    inferred = "color"
+                elif isinstance(raw_val, dict) and "value" in raw_val and isinstance(raw_val.get("unit"), str):
+                    u_low = raw_val["unit"].strip().lower()
+                    if u_low in _DTCG_DURATION_UNITS:
+                        inferred = "duration"
+                    elif u_low in _DTCG_DIM_UNITS:
+                        inferred = "dimension"
+                    else:
+                        inferred = "other"
+                elif isinstance(raw_val, str) and _DIM_UNIT_RE.match(raw_val.strip()):
                     inferred = "dimension"
+                elif isinstance(raw_val, str) and _DURATION_UNIT_RE.match(raw_val.strip()):
+                    inferred = "duration"
+
                 else:
                     inferred = "other"
             out[path] = {
@@ -832,7 +1096,16 @@ def _to_snake_android(path: str) -> str:
     return s
 
 
+def _format_num_compact(val: int | float) -> str:
+    fv = float(val)
+    if fv.is_integer():
+        return str(int(fv))
+    return f"{fv:g}"
+
+
 def _normalize_hex_str(val: Any) -> str | None:
+    if isinstance(val, dict):
+        return dtcg_color_object_to_hex(val)
     if not isinstance(val, str):
         return None
     s = val.strip()
@@ -855,9 +1128,28 @@ def _stringify_token_value(val: Any) -> str:
     if isinstance(val, list):
         return ", ".join(str(x) for x in val)
     if isinstance(val, dict):
+        if (
+            "value" in val
+            and "unit" in val
+            and isinstance(val["value"], (int, float))
+            and not isinstance(val["value"], bool)
+            and isinstance(val["unit"], str)
+        ):
+            return f"{_format_num_compact(val['value'])}{val['unit']}"
+        if "colorSpace" in val or ("components" in val and isinstance(val.get("hex"), str)):
+            hx = dtcg_color_object_to_hex(val)
+            if hx:
+                if len(hx) == 9:
+                    r = int(hx[1:3], 16)
+                    g = int(hx[3:5], 16)
+                    b = int(hx[5:7], 16)
+                    a = int(hx[7:9], 16) / 255.0
+                    a_str = f"{a:.3f}".rstrip("0").rstrip(".")
+                    return f"rgba({r}, {g}, {b}, {a_str})"
+                return hx
         if all(k in val for k in ("offsetX", "offsetY", "blur", "color")):
-            spread = val.get("spread", "0px")
-            return f"{val['offsetX']} {val['offsetY']} {val['blur']} {spread} {val['color']}"
+            spread = _stringify_token_value(val.get("spread", "0px"))
+            return f"{_stringify_token_value(val['offsetX'])} {_stringify_token_value(val['offsetY'])} {_stringify_token_value(val['blur'])} {spread} {_stringify_token_value(val['color'])}"
         return json.dumps(val, ensure_ascii=False)
     return str(val)
 
@@ -1358,6 +1650,75 @@ def compile_dtcg_tokens(
         md_path = out_root / "DESIGN.md"
         md_path.write_text(_export_design_md(raw_doc, name=brand_name), encoding="utf-8")
         files_map["design-md"] = str(md_path)
+
+    # 8. tokens.2025.json (W3C DTCG 2025.10 First Stable Standard)
+    if "dtcg-2025" in selected_formats:
+        def _to_2025_tree(node: Any, prefix: tuple[str, ...] = (), inherited_type: str = "") -> Any:
+            if not isinstance(node, dict):
+                return node
+            cur_type = str(node.get("$type") or inherited_type or "").strip()
+            if "$value" in node:
+                tpath = ".".join(prefix)
+                entry = flat.get(tpath)
+                val = entry["resolved_value"] if entry is not None else node["$value"]
+                eff_type = (entry["type"] if entry is not None else cur_type).lower()
+                out_node = dict(node)
+                if eff_type == "color" or _normalize_hex_str(val) is not None:
+                    hx = _normalize_hex_str(val)
+                    if hx:
+                        out_node["$type"] = "color"
+                        out_node["$value"] = hex_to_dtcg_color_object(hx, color_space="oklch")
+                        return out_node
+                if eff_type == "dimension" or (isinstance(val, str) and _DIM_UNIT_RE.match(val.strip())):
+                    if (
+                        isinstance(val, dict)
+                        and isinstance(val.get("value"), (int, float))
+                        and not isinstance(val.get("value"), bool)
+                        and isinstance(val.get("unit"), str)
+                    ):
+                        num = float(val["value"])
+                        out_node["$type"] = "dimension"
+                        out_node["$value"] = {"value": int(num) if num.is_integer() else num, "unit": val["unit"]}
+                        return out_node
+                    if isinstance(val, str):
+                        mdim = _DIM_UNIT_RE.match(val.strip())
+                        if mdim:
+                            num = float(mdim.group(1))
+                            out_node["$type"] = "dimension"
+                            out_node["$value"] = {"value": int(num) if num.is_integer() else num, "unit": mdim.group(2).lower()}
+                            return out_node
+                if eff_type == "duration" or (isinstance(val, str) and _DURATION_UNIT_RE.match(val.strip())):
+                    if (
+                        isinstance(val, dict)
+                        and isinstance(val.get("value"), (int, float))
+                        and not isinstance(val.get("value"), bool)
+                        and isinstance(val.get("unit"), str)
+                    ):
+                        num = float(val["value"])
+                        out_node["$type"] = "duration"
+                        out_node["$value"] = {"value": int(num) if num.is_integer() else num, "unit": val["unit"]}
+                        return out_node
+                    if isinstance(val, str):
+                        mdur = _DURATION_UNIT_RE.match(val.strip())
+                        if mdur:
+                            num = float(mdur.group(1))
+                            out_node["$type"] = "duration"
+                            out_node["$value"] = {"value": int(num) if num.is_integer() else num, "unit": mdur.group(2).lower()}
+                            return out_node
+                out_node["$value"] = val
+                return out_node
+            out_dict: dict[str, Any] = {}
+            for k, v in node.items():
+                if str(k).startswith("$"):
+                    out_dict[k] = v
+                else:
+                    out_dict[k] = _to_2025_tree(v, prefix + (str(k),), cur_type)
+            return out_dict
+
+        d25_doc = _to_2025_tree(raw_doc)
+        d25_path = out_root / "tokens.2025.json"
+        write_json(d25_path, d25_doc)
+        files_map["dtcg-2025"] = str(d25_path)
 
     manifest_path = out_root / "compile_manifest.json"
     files_map["manifest"] = str(manifest_path)

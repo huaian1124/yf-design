@@ -110,7 +110,7 @@ class TestUiRefinerR26R28(unittest.TestCase):
         self.assertIn("R26", text)
         self.assertIn("R27", text)
         self.assertIn("R28", text)
-        self.assertIn("R01–R28", text)
+        self.assertTrue("R01–R28" in text or "R01–R30" in text)
 
 
 if __name__ == "__main__":

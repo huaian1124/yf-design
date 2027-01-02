@@ -853,6 +853,7 @@ def build_brief_site(
     out_dir: str | Path,
     *,
     palette_name: str | None = None,
+    design_md_path: Path | str | None = None,
     seed_hex: str | None = None,
     seed_scheme: str = "tonal",
     production_mode: bool = True,
@@ -861,12 +862,17 @@ def build_brief_site(
     brief_data = _load_brief_data(brief)
     norm = _normalize_brief(brief_data, production_mode=bool(production_mode))
 
-    resolved_seed = seed_hex or (str(norm["seed"]).strip() if norm.get("seed") else None)
+    # 显式传入 --design-md 且未显式传 --seed 时，优先使用 DESIGN.md，不被简报默认 seed 静默覆盖
+    if design_md_path is not None and not seed_hex:
+        resolved_seed = None
+    else:
+        resolved_seed = seed_hex or (str(norm["seed"]).strip() if norm.get("seed") else None)
     resolved_palette = palette_name or (str(norm["palette"]).strip() if norm.get("palette") else "warm-editorial")
     bundle = _resolve_dual_theme(
         palette_name=resolved_palette,
         seed_hex=resolved_seed,
         seed_scheme=seed_scheme,
+        design_md_path=design_md_path,
     )
 
     target_dir = Path(out_dir)
@@ -895,6 +901,7 @@ def build_brief_site(
         "brand": norm["brand"],
         "palette": bundle["source"],
         "seed": bundle["seed_hex"],
+        "design_md": str(design_md_path) if design_md_path is not None else None,
         "production_mode": bool(production_mode),
         "files": {
             "index_html": str(index_path),

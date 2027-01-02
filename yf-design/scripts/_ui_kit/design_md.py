@@ -966,7 +966,7 @@ def _dump_yaml_block(data: dict[str, Any], indent: int = 0) -> list[str]:
 
 def _extract_tokens_from_dtcg_dict(raw_doc: dict[str, Any]) -> dict[str, Any]:
     """从 W3C DTCG JSON dict 提取 colors/typography/rounded/spacing/motion 归类字典。"""
-    from .dtcg_compiler import _flatten_dtcg_tree, _normalize_hex_str, resolve_dtcg_references
+    from .dtcg_compiler import _flatten_dtcg_tree, _normalize_hex_str, _stringify_token_value, resolve_dtcg_references
 
     flat = _flatten_dtcg_tree(raw_doc)
     flat, _, _ = resolve_dtcg_references(flat, strict_cycles=False)
@@ -998,13 +998,13 @@ def _extract_tokens_from_dtcg_dict(raw_doc: dict[str, Any]) -> dict[str, Any]:
             if isinstance(val, list):
                 typography[leaf.replace("-", "_")] = ", ".join(str(x) for x in val)
             else:
-                typography[leaf.replace("-", "_")] = str(val)
+                typography[leaf.replace("-", "_")] = _stringify_token_value(val)
         elif "radius" in lower_path or "rounded" in lower_path:
-            rounded[leaf.replace("-", "_")] = str(val)
+            rounded[leaf.replace("-", "_")] = _stringify_token_value(val)
         elif "spacing" in lower_path or "space" in lower_path:
-            spacing[leaf.replace("-", "_")] = str(val)
-        elif "motion" in lower_path or "duration" in lower_path or "easing" in lower_path:
-            motion[leaf.replace("-", "_")] = str(val)
+            spacing[leaf.replace("-", "_")] = _stringify_token_value(val)
+        elif ttype == "duration" or "motion" in lower_path or "duration" in lower_path or "easing" in lower_path:
+            motion[leaf.replace("-", "_")] = _stringify_token_value(val)
 
     # 标准化常用语义色名
     aliases = {

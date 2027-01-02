@@ -270,6 +270,16 @@
       "fix_summary": "结合文字框外扩环带纯背景占比与 >45% 近前景阈值保护同色/分裂背景，并在整页截图时采用各向同性 DPR 与 scrollY 坐标对齐",
       "test_id": "test_cor_027_pixel_contrast_split_bg_and_fullpage",
       "severity": "P0"
+    },
+    {
+      "id": "COR-028",
+      "version": "5.57.0",
+      "category": "perf_arch_runtime",
+      "symptom": "W3C DTCG 2025.10 结构化颜色对象回退修复时覆写非法 colorSpace、显式 --design-md 被简报默认 seed 静默吞掉、懒加载削减顶层依赖导致历史单测 monkeypatch 属性缺失",
+      "root_cause": "dtcg_contrast 回退分支覆盖 colorSpace；brief_site 未区分 CLI seed 与简报默认 seed 优先级；PEP 562 漏导 image_to_psd.urllib",
+      "fix_summary": "回退 OKLCH 时保持 colorSpace 语义一致；显式 --design-md 优先于简报内嵌 seed；为 image_to_psd/latex_builder/docx_builder/ui_audit 补齐 PEP 562 懒代理",
+      "test_id": "test_cor_028_dtcg2025_designmd_and_lazy_compat",
+      "severity": "P0"
     }
   ]
 }

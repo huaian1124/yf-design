@@ -570,14 +570,14 @@ def audit_file(path: Path) -> list[dict[str, Any]]:
     if path.suffix.lower() in {".html", ".htm"}:
         a11y_findings, _ = _audit_html_a11y(text, rel)
         findings.extend(a11y_findings)
-        findings.extend(audit_aria_and_headings(text, rel))
+        from _ui_audit.aria_semantics import audit_aria_and_headings; findings.extend(audit_aria_and_headings(text, rel))
 
     ext_l = path.suffix.lower()
     if ext_l in {".html", ".htm"}:
-        findings.extend(audit_wcag22(text, rel, is_html=True))
+        from _ui_audit.wcag22 import audit_doc_and_modern_css, audit_wcag22; findings.extend(audit_wcag22(text, rel, is_html=True))
         findings.extend(audit_doc_and_modern_css(text, rel, is_html=True))
     elif ext_l in {".css", ".scss", ".less"}:
-        findings.extend(audit_wcag22(text, rel, is_html=False))
+        from _ui_audit.wcag22 import audit_doc_and_modern_css, audit_wcag22; findings.extend(audit_wcag22(text, rel, is_html=False))
         findings.extend(audit_doc_and_modern_css(text, rel, is_html=False))
 
     cvd_findings, _, _ = _audit_cvd_separation(_extract_pass_fail_pairs(text), rel)
@@ -774,7 +774,7 @@ def audit_rendered_html(
                         "retest": f"在 {vp['width']}px 视口复测 scrollWidth <= clientWidth。",
                     })
                 if vp_name == "desktop-1440":
-                    wcag22_probe = page.evaluate(WCAG22_DOM_PROBE_JS, [255, 255, 255, 1])
+                    from _ui_audit.wcag22 import WCAG22_DOM_PROBE_JS, evaluate_wcag22_dom_probe; wcag22_probe = page.evaluate(WCAG22_DOM_PROBE_JS, [255, 255, 255, 1])
                     metrics["wcag22"] = wcag22_probe
                     findings.extend(evaluate_wcag22_dom_probe(wcag22_probe, html_path.name))
                     for item in res["contrastFails"]:
@@ -1235,7 +1235,7 @@ def audit_rendered_html(
                                 })
 
                 # R23: forced-colors: active 强制高对比度模式边界可读性核验
-                findings.extend(evaluate_wcag22_dom_probe(None, html_path.name, focus_steps=wcag22_focus_steps))
+                from _ui_audit.wcag22 import evaluate_wcag22_dom_probe; findings.extend(evaluate_wcag22_dom_probe(None, html_path.name, focus_steps=wcag22_focus_steps))
                 focus_page.emulate_media(forced_colors="active")
                 fc_invisible: list[dict[str, Any]] = focus_page.evaluate(forced_colors_js) or []
                 for fc_item in fc_invisible:
@@ -1421,55 +1421,34 @@ def audit_paths(paths: list[Path]) -> dict[str, Any]:
     }
 
 
-from _ui_audit.css_health import (
-    _CSS_HEALTH_EXTS,
-    _STYLE_BLOCK_RE,
-    _CSS_COMMENT_RE,
-    _SCSS_LINE_COMMENT_RE,
-    _COLOR_HEX_RE,
-    _COLOR_RGB_RE,
-    _COLOR_HSL_RE,
-    _COLOR_OKLCH_RE,
-    _VAR_REF_RE,
-    _PX_LITERAL_RE,
-    _IMPORTANT_RE,
-    _Z_INDEX_INT_RE,
-    _PSEUDO_ELEMS_SINGLE,
-    _collect_css_health_sources,
-    _extract_css_rules,
-    _split_selectors,
-    _compute_selector_specificity,
-    _extract_colors_from_value,
-    _cluster_near_duplicate_colors,
-    _infer_dtcg_type,
-    audit_css_health,
-)
-
-
-from _ui_audit.aria_semantics import audit_aria_and_headings
-from _ui_audit.wcag22 import WCAG22_DOM_PROBE_JS, audit_doc_and_modern_css, audit_wcag22, evaluate_wcag22_dom_probe
-from _ui_audit.token_drift import (
-    _DRIFT_SCAN_EXTS,
-    _DRIFT_SKIP_DIRS,
-    _DTCG_REF_RE,
-    _TOKEN_DEF_SELECTOR_RE,
-    _CSS_CUSTOM_PROP_DEF_RE,
-    _DRIFT_SPACING_TYPE_PROP_RE,
-    _DRIFT_COLOR_TOKEN_RE,
-    _flatten_dtcg_tokens,
-    _resolve_dtcg_aliases,
-    _dtcg_path_to_css_var,
-    _load_baseline_color_tokens,
-    _collect_drift_targets,
-    _nearest_baseline_token,
-    _compute_dtcg_diff,
-    _hex_to_rgb_css,
-    _escape_hex_display,
-    _render_token_drift_html,
-    audit_token_drift,
-)
-
-
+_LAZY_EXPORTS: dict[str, str] = {
+    **{k: "_ui_audit.css_health" for k in (
+        "_CSS_HEALTH_EXTS", "_STYLE_BLOCK_RE", "_CSS_COMMENT_RE", "_SCSS_LINE_COMMENT_RE",
+        "_COLOR_HEX_RE", "_COLOR_RGB_RE", "_COLOR_HSL_RE", "_COLOR_OKLCH_RE", "_VAR_REF_RE",
+        "_PX_LITERAL_RE", "_IMPORTANT_RE", "_Z_INDEX_INT_RE", "_PSEUDO_ELEMS_SINGLE",
+        "_collect_css_health_sources", "_extract_css_rules", "_split_selectors",
+        "_compute_selector_specificity", "_extract_colors_from_value",
+        "_cluster_near_duplicate_colors", "_infer_dtcg_type", "audit_css_health",
+    )},
+    "audit_aria_and_headings": "_ui_audit.aria_semantics",
+    **{k: "_ui_audit.wcag22" for k in ("WCAG22_DOM_PROBE_JS", "audit_doc_and_modern_css", "audit_wcag22", "evaluate_wcag22_dom_probe")},
+    **{k: "_ui_audit.token_drift" for k in (
+        "_DRIFT_SCAN_EXTS", "_DRIFT_SKIP_DIRS", "_DTCG_REF_RE", "_TOKEN_DEF_SELECTOR_RE",
+        "_CSS_CUSTOM_PROP_DEF_RE", "_DRIFT_SPACING_TYPE_PROP_RE", "_DRIFT_COLOR_TOKEN_RE",
+        "_flatten_dtcg_tokens", "_resolve_dtcg_aliases", "_dtcg_path_to_css_var",
+        "_load_baseline_color_tokens", "_collect_drift_targets", "_nearest_baseline_token",
+        "_compute_dtcg_diff", "_hex_to_rgb_css", "_escape_hex_display",
+        "_render_token_drift_html", "audit_token_drift",
+    )},
+}
+def __getattr__(name: str) -> Any:
+    mod_name = _LAZY_EXPORTS.get(name)
+    if mod_name is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    import importlib
+    val = getattr(importlib.import_module(mod_name), name)
+    globals()[name] = val
+    return val
 def _finding_to_diagnostic(raw: dict[str, Any], *, source: str = "ui_audit") -> dict[str, Any]:
     """将 ui_audit 静态/渲染态告警字典归一化为统一诊断对象，保留文件与行号信息。"""
     item = dict(raw)
@@ -1510,7 +1489,7 @@ def main(argv: list[str] | None = None) -> int:
         if missing:
             td_parser.exit(1, f"路径不存在：{', '.join(missing)}\n")
 
-        drift_res = audit_token_drift(
+        from _ui_audit.token_drift import audit_token_drift; drift_res = audit_token_drift(
             td_args.targets,
             tokens_path=td_args.tokens,
             palette_name=td_args.palette,
@@ -1548,7 +1527,7 @@ def main(argv: list[str] | None = None) -> int:
         parser.exit(1, f"路径不存在：{', '.join(missing)}\n")
 
     if args.css_health:
-        health = audit_css_health(args.targets, extract_tokens_out=args.extract_tokens)
+        from _ui_audit.css_health import audit_css_health; health = audit_css_health(args.targets, extract_tokens_out=args.extract_tokens)
         if args.json:
             print(json.dumps(health, ensure_ascii=False, indent=2))
         else:

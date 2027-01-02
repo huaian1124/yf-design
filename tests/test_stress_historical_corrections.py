@@ -851,6 +851,43 @@ class TestHistoricalCorrectionsStress(unittest.TestCase):
             self.assertTrue(by_lbl["top-ok"]["passed"], by_lbl["top-ok"])
             self.assertFalse(by_lbl["bottom-low"]["passed"], by_lbl["bottom-low"])
 
+    def test_cor_028_dtcg2025_designmd_and_lazy_compat(self) -> None:
+        from _ui_kit.dtcg_contrast import _set_dtcg_token_value
+        from _ui_kit.design_md import export_design_md
+        from _ui_kit.brief_site import build_brief_site
+
+        # 1) 不支持 colorSpace 回退 OKLCH 时必须保持 colorSpace="oklch"，绝不能把 OKLCH 坐标标成原空间
+        doc = {
+            "color": {
+                "accent": {
+                    "$type": "color",
+                    "$value": {"colorSpace": "xyz-d65", "components": [0.2, 0.2, 0.2], "alpha": 0.9},
+                }
+            }
+        }
+        self.assertTrue(_set_dtcg_token_value(doc, "color.accent", "#1F5E51"))
+        val = doc["color"]["accent"]["$value"]
+        self.assertEqual(val["colorSpace"], "oklch")
+        self.assertEqual(val["alpha"], 0.9)
+        self.assertEqual(val["hex"], "#1F5E51")
+
+        # 2) 显式 --design-md 优先于简报默认 seed
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+            dmd = tdir / "SYS.md"
+            dmd.write_text(export_design_md(palette_name="celadon-craft", name="Sys"), encoding="utf-8")
+            res = build_brief_site(
+                {"brand": "Sys", "tagline": "Calm", "seed": "#8B2635", "features": [{"title": "A", "desc": "B"}]},
+                tdir / "site",
+                design_md_path=dmd,
+            )
+            self.assertEqual(res["palette"], "design-md:SYS.md")
+
+        # 3) image_to_psd PEP 562 兼容 urllib 且不拉起 poster
+        import image_to_psd
+        self.assertTrue(hasattr(image_to_psd, "urllib"))
+        self.assertTrue(hasattr(image_to_psd, "write_artifact"))
+
 
 if __name__ == "__main__":
     unittest.main()

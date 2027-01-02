@@ -1,8 +1,8 @@
-# yf-design v5.56.0
+# yf-design v5.57.0
 
 统一视觉设计与学术文档出版旗舰 Agent Skill —— 通过零重依赖公共底座 **`scripts/_common.py`**、**16 端零猜错运行时契约层 `scripts/_spec_schema.py`**、**全仓 AST 架构与冷启动守护 `scripts/_perf_audit.py`**、**全仓 OASIS SARIF 2.1.0 统一诊断契约 `scripts/_diagnostics.py`**、共享 OKLCH / **单种子动态主题（`--seed`）** / **Radix 12 阶语义色阶（`--radix12`）** / **Leonardo 对比度反解（`solve_oklch_contrast`）** / WCAG 2.1 / **APCA-W3 (`Lc`)** / **Brettel-Viénot 色觉缺陷（CVD）仿真** 内核 **`scripts/palette.py`** 与统一薄总入口 **`scripts/yf_design.py <子命令>`**（39 项子命令 + 16 端 `--schema`/`--example`/`--validate` + `showcase --full` 离线全景门户 + `doctor --audit-arch` 架构巡检 + 10 套高内聚模块化子包），将 UI 设计系统、商业海报/印前/样机/ONNX 抠图、品牌视觉与治理、学术出版、**开源 BioRender 级科学机理与信号通路矢量引擎（40+ MIT 图元）**及 44 类顶刊科研/18 类商业可视化全面整合于同一套零 Tailwind OKLCH 审美内核之下。
 
-## v5.56.0 统一总入口 `yf_design.py`（39 项子命令 · 16 端契约 · `DESIGN.md` 全栈互通 · 离线像素对比度 · R01–R30 门禁 · 27 类永久压力测试）
+## v5.57.0 统一总入口 `yf_design.py`（39 项子命令 · 16 端契约 · W3C DTCG 2025.10 · `DESIGN.md` 直驱 · R01–R30 全闭环自愈 · 28 类永久压力测试）
 
 ```powershell
 # 查看分组子命令目录（毫秒级启动，透明透传各脚本 -h/--help 与参数）

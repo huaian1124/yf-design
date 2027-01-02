@@ -13,9 +13,7 @@ from html import escape
 from html.parser import HTMLParser
 from io import BytesIO
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 from typing import Any
-from urllib.parse import unquote, urlsplit
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(SCRIPTS_DIR) not in sys.path:
@@ -126,6 +124,8 @@ class LocalLayout(HTMLParser):
             if marker and mime in MEDIA_TYPES.values() and re.fullmatch(r"[A-Za-z0-9+/]+={0,2}", payload):
                 return value
             raise ValueError("内嵌素材须为受支持的 Base64 图片或字体。")
+        from urllib.parse import unquote, urlsplit
+
         url = urlsplit(value)
         relative = Path(unquote(url.path))
         if url.scheme or url.netloc or relative.anchor or not value:
@@ -2284,6 +2284,7 @@ def render(
     min_font_px: float = 12.0,
     sarif_out: Path | None = None,
     source_path: Path | str | None = None,
+    pixel_contrast: bool = False,
 ) -> dict[str, bytes]:
     with open_browser() as browser:
         return render_in_browser(
@@ -2296,6 +2297,7 @@ def render(
             separate_cmyk=separate_cmyk, cmyk_proof_out=cmyk_proof_out,
             auto_fit=auto_fit, min_font_px=min_font_px,
             sarif_out=sarif_out, source_path=source_path,
+            pixel_contrast=pixel_contrast,
         )
 
 
@@ -2324,6 +2326,7 @@ def render_in_browser(
     min_font_px: float = 12.0,
     sarif_out: Path | None = None,
     source_path: Path | str | None = None,
+    pixel_contrast: bool = False,
 ) -> dict[str, bytes]:
     dpr = max(1.0, float(scale))
     page = browser.new_page(viewport=size.viewport, offline=True, device_scale_factor=dpr)
@@ -2334,13 +2337,14 @@ def render_in_browser(
         page.add_style_tag(content="#yf-image-editor{display:none!important}")
         from _poster_audit import audit_poster_geometry, auto_fit_poster_dom, export_poster_sarif
 
+        geom_audit: dict | None = None
         if auto_fit:
             fit_res = auto_fit_poster_dom(page, min_font_px=min_font_px)
             geom_audit = fit_res["after"]
             if report is not None:
                 report["auto_fit"] = fit_res
                 report["geometry_audit"] = geom_audit
-            if sarif_out is not None:
+            if sarif_out is not None and not pixel_contrast:
                 sarif_file = export_poster_sarif(
                     geom_audit,
                     source_path or "poster.html",
@@ -2348,11 +2352,11 @@ def render_in_browser(
                 )
                 if report is not None:
                     report["sarif_out"] = str(sarif_file)
-        elif sarif_out is not None or report is not None:
+        elif sarif_out is not None or report is not None or pixel_contrast:
             geom_audit = audit_poster_geometry(page)
             if report is not None:
                 report["geometry_audit"] = geom_audit
-            if sarif_out is not None:
+            if sarif_out is not None and not pixel_contrast:
                 sarif_file = export_poster_sarif(
                     geom_audit,
                     source_path or "poster.html",
@@ -2456,6 +2460,30 @@ def render_in_browser(
             )
             if report is not None:
                 report["cmyk_proof"] = sep_result
+        if pixel_contrast:
+            from tempfile import NamedTemporaryFile
+            from _poster_audit import audit_poster_pixel_contrast
+
+            px_png = outputs.get("png") or poster.screenshot(type="png", animations="disabled")
+            with NamedTemporaryFile(suffix=".png", prefix=".yf-px-", delete=False) as tf:
+                shot_path = Path(tf.name)
+                tf.write(px_png)
+            try:
+                px_result = audit_poster_pixel_contrast(page, shot_path)
+            finally:
+                shot_path.unlink(missing_ok=True)
+            if report is not None:
+                report["pixel_contrast"] = px_result
+            if sarif_out is not None:
+                combined_issues = list((geom_audit or {}).get("issues") or [])
+                combined_issues.extend(px_result.get("issues") or [])
+                sarif_file = export_poster_sarif(
+                    combined_issues,
+                    source_path or "poster.html",
+                    sarif_out,
+                )
+                if report is not None:
+                    report["sarif_out"] = str(sarif_file)
         return outputs
 
     finally:
@@ -2463,6 +2491,8 @@ def render_in_browser(
 
 
 def write_artifact(path: Path, content: bytes) -> None:
+    from tempfile import NamedTemporaryFile
+
     with NamedTemporaryFile(dir=path.parent, prefix=".yf-image-", delete=False) as file:
         temp = Path(file.name)
         try:
@@ -2737,6 +2767,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--auto-fit", action="store_true", help="自动缩字自愈溢出的可编辑文本字段（PST001）")
     parser.add_argument("--min-font-px", type=float, default=12.0, help="auto-fit 缩字自愈的最小字号下限（像素，默认 12.0）")
     parser.add_argument("--sarif", type=Path, default=None, help="导出几何排版审计 OASIS SARIF 2.1.0 JSON 文件")
+    parser.add_argument("--pixel-contrast", action="store_true", help="执行像素级复杂背景文字对比度审计（PST003/PST004）")
     args = parser.parse_args(raw_argv)
     if args.json:
         configure_utf8_stdio()
@@ -2831,6 +2862,7 @@ def main(argv: list[str] | None = None) -> None:
             or args.strict_aesthetic
             or args.auto_fit
             or (args.sarif is not None)
+            or args.pixel_contrast
             or (args.bleed_mm > 0)
             or args.crop_marks
             or args.check_tac
@@ -2860,6 +2892,7 @@ def main(argv: list[str] | None = None) -> None:
                         min_font_px=args.min_font_px,
                         sarif_out=args.sarif,
                         source_path=args.source,
+                        pixel_contrast=args.pixel_contrast,
                     ))
                 data["renders"].append(receipt)
                 out.mkdir(parents=True, exist_ok=True)

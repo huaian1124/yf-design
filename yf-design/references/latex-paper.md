@@ -10,7 +10,7 @@
 
 - **公式排版基准**：`equations[]` 支持 `env`（`equation`/`align`/`aligned`/`gather`/`cases`）、`lines`、`numbered` 与 `where`/`legend` 变量释义；双栏公式 `\sbox0` 限宽 `0.82\linewidth`；统一 `abovedisplayskip`/`belowdisplayskip` `9pt plus 2pt minus 2pt`。
 - **学术块与静态 `lint`**：支持 `code_blocks`（`listings`）、`callouts`、`subfigures`、`@fig:`/`@tab:`/`@eq:`/`[^1]`、`header_groups`；`lint` 检查环境失配、未定义 `\cite`/`\ref`、缺图、占位符、裸货币 `$` 与双栏宽表，`lint`/`build` 支持 `--sarif` 与 `--fallback-pdf`/`--visual-audit`。
-- **引文、修订、SI 与 arXiv（v5.51.0）**：`gbt7714.py` 提供 `cross-check`/`convert`（BibTeX↔RIS↔CSL-JSON）/`dedupe`；`latex_builder.py diff` 零 Perl 蓝增红删；`supplementary` 自动 S1 编号（Tectonic PDF + 原生 Word OMML DOCX + 正文交叉引用审计）；`arxiv-pack` 展平 `\input` 校验 50MB 与 `.bbl`；联动 `paper_ingest.py` `submit-pack`（9 刊门禁 `SUB001–SUB005`）、`cover-letter`（7 刊/会 `.md/.tex/.docx`）与 `star-methods`（KRT `.md/.tex/.docx/.xlsx`）。
+- **引文、修订、SI 与 arXiv（v5.57.0）**：`gbt7714.py` 提供 `cross-check`/`convert`（BibTeX↔RIS↔CSL-JSON）/`dedupe`；`latex_builder.py diff` 零 Perl 蓝增红删；`supplementary` 自动 S1 编号（Tectonic PDF + 原生 Word OMML DOCX + 正文交叉引用审计）；`arxiv-pack` 展平 `\input`、防 AI 代理配置泄密（自动排除 `CLAUDE.md`/`AGENTS.md`/`.cursor*` 等）、剥离 `\begin{comment}`/`\iffalse` 与 `--delete-commands todo,note` 并校验 50MB 与 `.bbl`；联动 `paper_ingest.py` `submit-pack`（9 刊门禁 `SUB001–SUB005`）、`cover-letter`（7 刊/会）与 `star-methods`（KRT）。
 
 ```powershell
 python -X utf8 "<技能目录>/scripts/latex_builder.py" generate paper.json --out-dir dist/tex --template neurips

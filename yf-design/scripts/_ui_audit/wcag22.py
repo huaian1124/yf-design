@@ -635,6 +635,35 @@ class _DocAndTransitionHtmlParser(HTMLParser):
                             retest="重新运行 ui_audit.py，确认 R29-VIEWPORT-ZOOM-LOCKED 错误归零。",
                         ))
 
+        # R29: positive tabindex (> 0) and blocking onpaste handlers
+        is_hidden_el = (
+            (t == "input" and attr_map.get("type", "").strip().lower() == "hidden")
+            or ("hidden" in attr_map)
+            or (attr_map.get("aria-hidden", "").strip().lower() == "true")
+        )
+        if not is_hidden_el and "tabindex" in attr_map:
+            raw_ti = attr_map["tabindex"].strip()
+            if re.fullmatch(r"\+?\d+", raw_ti) and int(raw_ti) > 0:
+                self.findings.append(_make_finding(
+                    rule="29",
+                    code="R29-POSITIVE-TABINDEX",
+                    severity="warn",
+                    location=f"{self.file_label}:{line}",
+                    evidence=f"<{t}> 使用了正整数 tabindex=\"{raw_ti}\"，破坏 WCAG 2.4.3 键盘自然焦点顺序",
+                    fix="将正整数 tabindex 改为 tabindex=\"0\" 或移除，依赖 DOM 自然顺序控制焦点。",
+                    retest="重新运行 ui_audit.py，确认 R29-POSITIVE-TABINDEX 警告归零。",
+                ))
+        if "onpaste" in attr_map and re.search(r"\b(?:return\s+false|preventDefault\s*\()", attr_map["onpaste"], re.IGNORECASE):
+            self.findings.append(_make_finding(
+                rule="29",
+                code="R29-BLOCKED-PASTE",
+                severity="warn",
+                location=f"{self.file_label}:{line}",
+                evidence=f"<{t}> 的 onpaste 属性显式拦截粘贴操作，阻碍用户输入验证码或密码",
+                fix="移除阻断粘贴的 onpaste 事件处理器（勿使用 return false / preventDefault()）。",
+                retest="重新运行 ui_audit.py，确认 R29-BLOCKED-PASTE 警告归零。",
+            ))
+
         cls_tokens = (attr_map.get("class") or "").split()
         if "transition-all" in cls_tokens:
             self.findings.append(_make_finding(
@@ -705,10 +734,16 @@ def audit_doc_and_modern_css(text: str, file_label: str, *, is_html: bool | None
                     fix="在 <head> 中添加描述页面主题的非空 <title> 标签。",
                     retest="重新运行 ui_audit.py，确认 R29-MISSING-TITLE 警告归零。",
                 ))
-            findings.extend(f for f in parser.findings if f["rule"] == "29")
+            findings.extend(
+                f for f in parser.findings
+                if f["rule"] == "29" and f["code"] not in {"R29-POSITIVE-TABINDEX", "R29-BLOCKED-PASTE"}
+            )
 
         # Always collect transition-all class warnings in HTML
-        findings.extend(f for f in parser.findings if f["rule"] == "30")
+        findings.extend(
+            f for f in parser.findings
+            if f["code"] in {"R29-POSITIVE-TABINDEX", "R29-BLOCKED-PASTE"} or f["rule"] == "30"
+        )
 
         for sm in _STYLE_BLOCK_RE.finditer(text):
             css_chunks.append((sm.group(1), _line_of_offset(text, sm.start(1))))

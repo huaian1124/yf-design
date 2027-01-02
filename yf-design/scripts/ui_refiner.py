@@ -475,6 +475,7 @@ def _transform_declarations(
     selector: str,
     stats: dict[str, int],
     low_opacity_keyframes: set[str] | None = None,
+    in_print_media: bool = False,
 ) -> str:
     sel_lower = selector.lower()
     is_root_body = bool(re.search(r"(?:^|[,\s>])(?:body|html)(?:$|[,\s.#:\[])", sel_lower))
@@ -595,17 +596,24 @@ def _transform_declarations(
                 val = "none"
                 stats["flicker_animations_neutralized"] = stats.get("flicker_animations_neutralized", 0) + 1
 
-        # 4. Enforce >= 16px on body/html, >= 14px on interactive controls, and >= 12px elsewhere
+        # 4. Enforce >= 16px on body/html, >= 14px on interactive controls, >= 14px on R30 body micro-text, and >= 12px elsewhere
         if prop_l == "font-size":
             m_fs = re.fullmatch(r"(\d+(?:\.\d+)?)px", val, re.IGNORECASE)
             if m_fs:
                 px = float(m_fs.group(1))
+                is_r30_body_sel = (not in_print_media) and _is_r30_body_micro_selector(selector)
                 if is_root_body and px < 16.0:
+                    if 0.0 < px < 13.0 and is_r30_body_sel:
+                        stats["r30_micro_text_fixed"] = stats.get("r30_micro_text_fixed", 0) + 1
                     val = "16px"
                     stats["font_sizes_fixed"] += 1
                 elif is_interactive and px < 14.0:
                     val = "14px"
                     stats["font_sizes_fixed"] += 1
+                elif is_r30_body_sel and 0.0 < px < 13.0:
+                    val = "14px"
+                    stats["font_sizes_fixed"] += 1
+                    stats["r30_micro_text_fixed"] = stats.get("r30_micro_text_fixed", 0) + 1
                 elif not is_root_body and px < 12.0:
                     val = "14px"
                     stats["font_sizes_fixed"] += 1
@@ -752,9 +760,64 @@ def _transform_declarations(
     return joined
 
 
+_R30_BODY_MICRO_SEL_RE = re.compile(
+    r"^(?:body|p|li|td|th|main|article|\.body|\.lead)(?::(?!:)[A-Za-z-]+(?:\([^)]*\))?)?$",
+    re.IGNORECASE,
+)
+_R30_MICRO_EXCLUDE_RE = re.compile(
+    r"(?:sub|sup|badge|tag|pill|chip|eyebrow|kicker|caption|footnote|kbd|code|small|meta|tooltip|micro|mini|axis|tick|legend|watermark)",
+    re.IGNORECASE,
+)
+_R30_MEDIA_PRINT_START_RE = re.compile(r"@media\s+[^{]*\bprint\b[^{]*\{", re.IGNORECASE)
+_R30_TRANSITION_ALL_CLASS_ATTR_RE = re.compile(r"""(\bclass\s*=\s*)(["'])(.*?)\2""", re.IGNORECASE | re.DOTALL)
+_R29_BLOCKED_PASTE_ATTR_RE = re.compile(
+    r"""\s+\bonpaste\s*=\s*(?:"[^"]*(?:return\s+false|preventDefault\s*\()[^"]*"|'[^']*(?:return\s+false|preventDefault\s*\()[^']*'|[^\s>]*(?:return\s+false|preventDefault\s*\()[^\s>]*)""",
+    re.IGNORECASE,
+)
+_R29_HTML_OPEN_RE = re.compile(r"<html\b([^>]*)>", re.IGNORECASE)
+_R29_LANG_ATTR_RE = re.compile(r"""\blang\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))""", re.IGNORECASE)
+_R29_HEAD_OPEN_RE = re.compile(r"<head\b[^>]*>", re.IGNORECASE)
+_R29_TITLE_RE = re.compile(r"<title\b[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTALL)
+_R29_H1_RE = re.compile(r"<h1\b[^>]*>(.*?)</h1>", re.IGNORECASE | re.DOTALL)
+_R29_META_VIEWPORT_RE = re.compile(r"""<meta\b[^>]*\bname\s*=\s*["']?viewport["']?[^>]*>""", re.IGNORECASE)
+_R29_CONTENT_ATTR_RE = re.compile(r"""(\bcontent\s*=\s*)(["'])(.*?)\2""", re.IGNORECASE | re.DOTALL)
+_R29_CJK_RE = re.compile(r"[\u4e00-\u9fff]")
+
+
+def _is_r30_body_micro_selector(selector: str) -> bool:
+    for raw_sel in selector.split(","):
+        sel = raw_sel.strip()
+        if not sel or _R30_MICRO_EXCLUDE_RE.search(sel):
+            continue
+        last_part = re.split(r"[\s>+~]+", sel)[-1].strip()
+        if _R30_BODY_MICRO_SEL_RE.match(last_part):
+            return True
+    return False
+
+
+def _print_media_ranges(css_text: str) -> list[tuple[int, int]]:
+    ranges: list[tuple[int, int]] = []
+    n = len(css_text)
+    for m in _R30_MEDIA_PRINT_START_RE.finditer(css_text):
+        depth = 1
+        i = m.end()
+        while i < n and depth > 0:
+            if css_text[i] == "{":
+                depth += 1
+            elif css_text[i] == "}":
+                depth -= 1
+            i += 1
+        ranges.append((m.start(), i))
+    return ranges
+
+
 def _transform_css(css_text: str, stats: dict[str, int]) -> str:
     """对整段 CSS 按规则块执行确定性反 AI 味与无障碍重构。"""
     low_opacity_kf = _find_low_opacity_keyframes(css_text)
+    print_ranges = _print_media_ranges(css_text)
+
+    def _in_print(pos: int) -> bool:
+        return any(s <= pos < e for s, e in print_ranges)
 
     def _repl_block(m: re.Match[str]) -> str:
         selector = m.group(1)
@@ -766,6 +829,7 @@ def _transform_css(css_text: str, stats: dict[str, int]) -> str:
             selector=selector,
             stats=stats,
             low_opacity_keyframes=low_opacity_kf,
+            in_print_media=_in_print(m.start()),
         )
         return f"{selector}{{{new_body}}}"
 
@@ -862,6 +926,120 @@ def _fix_r28_cls_risk(text: str, stats: dict[str, int], *, is_css: bool = False)
         return open_tag[:-1].rstrip() + ' style="aspect-ratio:16/9;">'
 
     return _SCRIPT_STYLE_OR_OPEN_TAG_RE.sub(_repl_html, text)
+
+
+def _fix_r29_doc_a11y(html_text: str, stats: dict[str, int]) -> str:
+    """R29: 完整 HTML 文档基础无障碍自愈（lang / title / viewport 缩放锁 / 阻断性 onpaste）。"""
+    # Always strip blocking onpaste handlers even in snippets
+    def _strip_onpaste_tag(m: re.Match[str]) -> str:
+        if m.group(1) is not None:
+            return m.group(1)
+        open_tag = m.group(2)
+        new_tag, n_removed = _R29_BLOCKED_PASTE_ATTR_RE.subn("", open_tag)
+        if n_removed:
+            stats["r29_doc_a11y_fixed"] = stats.get("r29_doc_a11y_fixed", 0) + n_removed
+        return new_tag
+
+    text = _SCRIPT_STYLE_OR_OPEN_TAG_RE.sub(_strip_onpaste_tag, html_text)
+
+    # Full-document checks apply ONLY when <html> exists (never pollute partial fragments)
+    if not _R29_HTML_OPEN_RE.search(text):
+        return text
+
+    # 1. Ensure non-empty lang attribute on <html>
+    def _fix_html_lang(m: re.Match[str]) -> str:
+        attrs = m.group(1)
+        m_lang = _R29_LANG_ATTR_RE.search(attrs)
+        if m_lang:
+            existing = next((g for g in m_lang.groups() if g is not None), "").strip()
+            if existing:
+                return m.group(0)
+            lang_val = "zh-CN" if _R29_CJK_RE.search(text) else "en"
+            stats["r29_doc_a11y_fixed"] = stats.get("r29_doc_a11y_fixed", 0) + 1
+            return f'<html{attrs[:m_lang.start()]}lang="{lang_val}"{attrs[m_lang.end():]}>'
+        lang_val = "zh-CN" if _R29_CJK_RE.search(text) else "en"
+        stats["r29_doc_a11y_fixed"] = stats.get("r29_doc_a11y_fixed", 0) + 1
+        return f'<html lang="{lang_val}"{attrs}>'
+
+    text = _R29_HTML_OPEN_RE.sub(_fix_html_lang, text, count=1)
+
+    # 2. Ensure non-empty <title> inside <head> when <head> exists
+    if _R29_HEAD_OPEN_RE.search(text):
+        m_title = _R29_TITLE_RE.search(text)
+        has_nonempty_title = bool(m_title and re.sub(r"\s+", " ", m_title.group(1)).strip())
+        if not has_nonempty_title:
+            m_h1 = _R29_H1_RE.search(text)
+            h1_text = ""
+            if m_h1:
+                h1_text = re.sub(r"<[^>]+>", "", m_h1.group(1))
+                h1_text = re.sub(r"\s+", " ", h1_text).strip()
+            title_val = h1_text or "页面文档"
+            if m_title:
+                text = text[:m_title.start()] + f"<title>{title_val}</title>" + text[m_title.end():]
+            else:
+                text = _R29_HEAD_OPEN_RE.sub(
+                    lambda hm: f"{hm.group(0)}\n<title>{title_val}</title>",
+                    text,
+                    count=1,
+                )
+            stats["r29_doc_a11y_fixed"] = stats.get("r29_doc_a11y_fixed", 0) + 1
+
+    # 3. Strip user-scalable=no/0 and maximum-scale < 2.0 from <meta name="viewport">
+    def _fix_viewport_meta(m: re.Match[str]) -> str:
+        tag = m.group(0)
+        cm = _R29_CONTENT_ATTR_RE.search(tag)
+        if not cm:
+            return tag
+        prefix, quote, content = cm.group(1), cm.group(2), cm.group(3)
+        parts = [p.strip() for p in content.split(",") if p.strip()]
+        kept: list[str] = []
+        changed = False
+        for part in parts:
+            low = part.lower().replace(" ", "")
+            if low in {"user-scalable=no", "user-scalable=0"}:
+                changed = True
+                continue
+            m_ms = re.fullmatch(r"maximum-scale=([0-9]*\.?[0-9]+)", low)
+            if m_ms and float(m_ms.group(1)) < 2.0:
+                changed = True
+                continue
+            kept.append(part)
+        if not changed:
+            return tag
+        new_content = ", ".join(kept) if kept else "width=device-width, initial-scale=1"
+        stats["r29_doc_a11y_fixed"] = stats.get("r29_doc_a11y_fixed", 0) + 1
+        return tag[:cm.start()] + f"{prefix}{quote}{new_content}{quote}" + tag[cm.end():]
+
+    text = _R29_META_VIEWPORT_RE.sub(_fix_viewport_meta, text)
+    return text
+
+
+def _fix_r30_transition_all_classes(html_text: str, stats: dict[str, int]) -> str:
+    """R30: 将 HTML class 属性中独立的 transition-all 类名替换为 transition-colors。"""
+    def _repl_tag(m: re.Match[str]) -> str:
+        if m.group(1) is not None:
+            return m.group(1)
+        open_tag = m.group(2)
+
+        def _repl_class(cm: re.Match[str]) -> str:
+            prefix, quote, cls_val = cm.group(1), cm.group(2), cm.group(3)
+            tokens = cls_val.split()
+            if "transition-all" not in tokens:
+                return cm.group(0)
+            new_tokens = []
+            replaced = 0
+            for tok in tokens:
+                if tok == "transition-all":
+                    new_tokens.append("transition-colors")
+                    replaced += 1
+                else:
+                    new_tokens.append(tok)
+            stats["r30_transition_all_fixed"] = stats.get("r30_transition_all_fixed", 0) + replaced
+            return f"{prefix}{quote}{' '.join(new_tokens)}{quote}"
+
+        return _R30_TRANSITION_ALL_CLASS_ATTR_RE.sub(_repl_class, open_tag)
+
+    return _SCRIPT_STYLE_OR_OPEN_TAG_RE.sub(_repl_tag, html_text)
 
 
 def _fix_positive_tabindex(html_text: str, stats: dict[str, int]) -> str:
@@ -1553,6 +1731,12 @@ def _summarize_changes(stats: dict[str, int], *, is_html: bool) -> list[str]:
         changes.append(f"修复 {stats['r27_focus_appearance_fixed']} 处破坏性焦点轮廓/细焦点环至 2px（R27）")
     if stats.get("r28_cls_risk_fixed"):
         changes.append(f"修复 {stats['r28_cls_risk_fixed']} 处 CLS 风险媒体尺寸或 @font-face 缺失 font-display（R28）")
+    if stats.get("r29_doc_a11y_fixed"):
+        changes.append(f"修复 {stats['r29_doc_a11y_fixed']} 处文档基础无障碍问题（lang/title/viewport 缩放锁/阻断 onpaste，R29）")
+    if stats.get("r30_transition_all_fixed"):
+        changes.append(f"替换 {stats['r30_transition_all_fixed']} 处 transition-all 全属性过渡为显式属性（R30）")
+    if stats.get("r30_micro_text_fixed"):
+        changes.append(f"提升 {stats['r30_micro_text_fixed']} 处常规正文选择器过小字号至 ≥14px/16px（R30）")
     changes.append("补齐 :focus-visible 焦点环（>=3.0:1）、forced-colors: active 边界护栏（R23）与 prefers-reduced-motion 动效降级规则")
     return changes
 
@@ -1622,6 +1806,9 @@ def refine_ui_file(
         "r26_target_size_fixed": 0,
         "r27_focus_appearance_fixed": 0,
         "r28_cls_risk_fixed": 0,
+        "r29_doc_a11y_fixed": 0,
+        "r30_transition_all_fixed": 0,
+        "r30_micro_text_fixed": 0,
     }
 
     if is_css:
@@ -1653,6 +1840,10 @@ def refine_ui_file(
 
         # 3b. R22: Rewrite positive tabindex (>0) to tabindex="0"
         text = _fix_positive_tabindex(text, stats)
+        # 3b2. R29: Document a11y basics (lang/title/viewport zoom lock/blocking onpaste)
+        text = _fix_r29_doc_a11y(text, stats)
+        # 3b3. R30: Replace standalone transition-all class tokens with transition-colors
+        text = _fix_r30_transition_all_classes(text, stats)
         # 3c. R24 & R25: Auto-heal ARIA attrs/values/IDREFs, heading outline & landmark uniqueness
         text = _fix_r24_r25_semantics(text, stats)
         # 3d. R28: Auto-heal CLS risk media dimensions & @font-face font-display

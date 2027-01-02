@@ -14,7 +14,7 @@ from pathlib import Path
 import re
 import sys
 from typing import Any
-import urllib.request
+
 
 import importlib
 
@@ -40,10 +40,32 @@ ImageDraw = _LazyModule("PIL.ImageDraw")
 ImageOps = _LazyModule("PIL.ImageOps")
 
 
+def __getattr__(name: str) -> Any:
+    if name == "urllib":
+        import urllib.request
+        globals()["urllib"] = urllib
+        return urllib
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
 
 from _common import configure_utf8_stdio
 import palette as palette_mod
-from poster import write_artifact
+def write_artifact(path: Path, content: bytes) -> Path:
+    """原子写入二进制产物（自动创建父目录），替代对 poster.write_artifact 的顶层重依赖。"""
+    from tempfile import NamedTemporaryFile
+
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile(dir=target.parent, prefix=".yf-image-", delete=False) as file:
+        temp = Path(file.name)
+        try:
+            file.write(content)
+            file.close()
+            temp.replace(target)
+        finally:
+            temp.unlink(missing_ok=True)
+    return target
 def _require_psd_deps() -> tuple[Any, Any, Any, Any]:
     """按需导入 psd_tools 与 psd_export，缺失时抛出含解释器路径与安装提示的 RuntimeError。"""
     try:
@@ -665,6 +687,8 @@ def download_onnx_model(
             "cached": True,
             "url": spec["url"],
         }
+
+    import urllib.request
 
     part = target.with_suffix(".onnx.part")
     req = urllib.request.Request(

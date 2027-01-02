@@ -1177,6 +1177,7 @@ def scaffold_ui_page(
     reference_image: Path | None = None,
     font_style: str | None = None,
     spec: dict[str, Any] | None = None,
+    design_md_path: Path | str | None = None,
     production_mode: bool = False,
 ) -> dict[str, Any]:
     """生成 4 套反 AI 味离线单文件 HTML 骨架（landing / dashboard / docs / pricing）。"""
@@ -1271,6 +1272,7 @@ def scaffold_ui_page(
         accent_hex=accent_hex,
         reference_image=reference_image,
         font_style=font_style,
+        design_md_path=design_md_path,
     )
 
     renderers = {
@@ -1290,6 +1292,7 @@ def scaffold_ui_page(
         "output": str(target),
         "palette": bundle["source"],
         "brand": final_brand,
+        "design_md": str(design_md_path) if design_md_path is not None else None,
         "title": final_title,
         "production_mode": bool(production_mode),
         "is_sample_copy": len(sample_fields) > 0,
@@ -1779,6 +1782,7 @@ def main(argv: list[str] | None = None) -> int:
     p_scf.add_argument("--accent", help="自定义品牌强调色 #RRGGBB")
     p_scf.add_argument("--reference-image", type=Path, help="标杆参考图路径")
     p_scf.add_argument("--font-style", help="字体预设名")
+    p_scf.add_argument("--design-md", type=Path, default=None, help="可选：DESIGN.md 规范文件路径（直驱双模式主题令牌与字体栈）")
     p_scf.add_argument("--spec", type=Path, help="可选：JSON 内容覆盖文件")
     p_scf.add_argument(
         "--production",
@@ -1867,6 +1871,7 @@ def main(argv: list[str] | None = None) -> int:
     p_bs.add_argument("--palette", default=None, help="预设色板名（覆盖简报）")
     p_bs.add_argument("--seed", default=None, help="单种子色 #RRGGBB（覆盖简报，启用动态 OKLCH 主题）")
     p_bs.add_argument("--seed-scheme", default="tonal", choices=palette.SEED_SCHEMES, help="种子色和谐方案")
+    p_bs.add_argument("--design-md", type=Path, default=None, help="可选：DESIGN.md 规范文件路径（直驱三页站点双模式主题令牌与字体栈）")
     p_bs.add_argument("--allow-sample", action="store_true", help="允许使用示例数据（关闭 production_mode）")
     p_bs.add_argument("--json", action="store_true", help="以 JSON 格式输出结果")
 
@@ -1988,6 +1993,7 @@ def main(argv: list[str] | None = None) -> int:
             font_style=args.font_style,
             spec=spec_obj,
             production_mode=bool(args.production),
+            design_md_path=args.design_md,
         )
     elif args.cmd == "email":
         spec_obj = read_json(args.spec) if args.spec else {}
@@ -2051,6 +2057,7 @@ def main(argv: list[str] | None = None) -> int:
             seed_hex=args.seed,
             seed_scheme=args.seed_scheme,
             production_mode=(not args.allow_sample),
+            design_md_path=args.design_md,
         )
     elif args.cmd == "registry":
         comp_list = (

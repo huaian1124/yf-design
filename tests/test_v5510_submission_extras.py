@@ -239,7 +239,7 @@ class TestV5510SubmissionExtras(unittest.TestCase):
             text = doc_path.read_text(encoding="utf-8")
             line_count = len(text.splitlines())
             self.assertLessEqual(line_count, 90, f"{rel} exceeded 90 lines: {line_count}")
-            self.assertIn("v5.51.0", text)
+            self.assertRegex(text, r"v5\.(5[1-9]|[6-9]\d)\.\d+")
             self.assertIn("cover-letter", text)
             self.assertIn("star-methods", text)
 

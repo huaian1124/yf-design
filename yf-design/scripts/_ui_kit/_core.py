@@ -138,6 +138,7 @@ def _resolve_dual_theme(
     palette_name: str = "warm-editorial",
     accent_hex: str | None = None,
     reference_image: Path | None = None,
+    design_md_path: Path | str | None = None,
     font_style: str | None = None,
     seed_hex: str | None = None,
     seed_scheme: str = "tonal",
@@ -153,6 +154,7 @@ def _resolve_dual_theme(
     dark_ink: str | None = None
     resolved_seed_hex: str | None = None
     resolved_seed_scheme: str | None = None
+    fonts_override: dict[str, str] = {}
 
     if seed_hex:
         light_pal = palette.generate_theme_from_seed(seed_hex, scheme=seed_scheme, polarity="light")
@@ -162,7 +164,57 @@ def _resolve_dual_theme(
         resolved_seed_scheme = str(light_pal["scheme"])
         source_label = f"seed:{resolved_seed_hex}:{resolved_seed_scheme}"
     else:
-        if reference_image is not None:
+        if design_md_path is not None:
+            from .design_md import parse_design_md
+
+            md_file = Path(design_md_path)
+            if not md_file.is_file():
+                raise FileNotFoundError(f"找不到 DESIGN.md 文件：{md_file}")
+            parsed_md = parse_design_md(md_file.read_text(encoding="utf-8"))
+            md_colors = parsed_md.get("colors") if isinstance(parsed_md.get("colors"), dict) else {}
+            md_typo = parsed_md.get("typography") if isinstance(parsed_md.get("typography"), dict) else {}
+
+            def _try_hex(v: Any) -> str | None:
+                if not isinstance(v, str) or not v.strip():
+                    return None
+                try:
+                    return palette.format_hex(v.strip())
+                except Exception:
+                    return None
+
+            primary_hx = _try_hex(md_colors.get("primary") or md_colors.get("accent") or md_colors.get("brand"))
+            if primary_hx:
+                accent = palette.nudge_away_from_tailwind(primary_hx)
+            else:
+                resolved = palette.resolve_theme(palette_name=palette_name, font_style=fs_key)
+                assert resolved is not None
+                accent = palette.nudge_away_from_tailwind(resolved["accent"])
+
+            bg_hx = _try_hex(md_colors.get("background") or md_colors.get("bg"))
+            ink_hx = _try_hex(md_colors.get("text") or md_colors.get("fg") or md_colors.get("ink"))
+            is_dark_primary = False
+            if bg_hx:
+                bg_L, _, _ = palette.hex_to_oklch(bg_hx)
+                is_dark_primary = bg_L < 0.5
+            if is_dark_primary:
+                if bg_hx:
+                    dark_bg = palette.nudge_away_from_tailwind(bg_hx)
+                if ink_hx:
+                    dark_ink = palette.nudge_away_from_tailwind(ink_hx)
+            else:
+                if bg_hx:
+                    light_bg = palette.nudge_away_from_tailwind(bg_hx)
+                if ink_hx:
+                    light_ink = palette.nudge_away_from_tailwind(ink_hx)
+
+            heading_raw = md_typo.get("heading")
+            if isinstance(heading_raw, str) and heading_raw.strip():
+                fonts_override["display"] = heading_raw.strip()
+            body_raw = md_typo.get("body")
+            if isinstance(body_raw, str) and body_raw.strip():
+                fonts_override["sans"] = body_raw.strip()
+            source_label = f"design-md:{md_file.name}"
+        elif reference_image is not None:
             import extract_palette
 
             dna = extract_palette.extract_visual_dna(Path(reference_image), font_style=fs_key)
@@ -235,7 +287,18 @@ def _resolve_dual_theme(
         k: palette.nudge_away_from_tailwind(v)
         for k, v in light_pal["neutral_scale"].items()
     }
-    fonts = palette.FONT_PRESETS[fs_key]
+    fonts = dict(palette.FONT_PRESETS[fs_key])
+    if fonts_override:
+        if "display" in fonts_override:
+            h_val = fonts_override["display"]
+            if "," not in h_val and not (h_val.startswith('"') or h_val.startswith("'")):
+                h_val = f'"{h_val}"'
+            fonts["display"] = f"{h_val}, {fonts['display']}"
+        if "sans" in fonts_override:
+            b_val = fonts_override["sans"]
+            if "," not in b_val and not (b_val.startswith('"') or b_val.startswith("'")):
+                b_val = f'"{b_val}"'
+            fonts["sans"] = f"{b_val}, {fonts['sans']}"
 
     wcag_checks = {
         "light_fg_bg": palette.check_wcag_contrast(light_vars["--fg"], light_vars["--bg"]),

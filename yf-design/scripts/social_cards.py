@@ -1986,6 +1986,7 @@ def render_cards_deck(
     auto_fit: bool = True,
     strict_layout: bool = False,
     sarif_out: Path | str | None = None,
+    pixel_contrast: bool = False,
 ) -> dict[str, Any]:
     """单次 Chromium 会话渲染整套多页社媒卡片或垂直长信息图，支持 DOM 溢出自愈、PDF 合订、总览拼图与分层/分组 PSD。"""
     chosen_fmt = str(fmt or spec.get("format") or "xiaohongshu").strip().lower()
@@ -2043,6 +2044,8 @@ def render_cards_deck(
     psd_paths: list[Path] = []
     layout_issues: list[dict[str, Any]] = []
     layout_pages: list[dict[str, Any]] = []
+    pixel_contrast_pages: list[dict[str, Any]] = []
+    pixel_contrast_issues: list[dict[str, Any]] = []
     from _poster_audit import audit_poster_geometry, auto_fit_poster_dom, export_poster_sarif
 
     with open_browser() as browser:
@@ -2179,6 +2182,24 @@ def render_cards_deck(
                     write_artifact(png_path, png_bytes)
                     png_paths.append(png_path)
 
+                    px_res: dict[str, Any] | None = None
+                    if pixel_contrast:
+                        from _poster_audit import audit_poster_pixel_contrast
+
+                        has_card_canvas = bool(page.evaluate("() => Boolean(document.querySelector('.card-canvas'))"))
+                        px_res = audit_poster_pixel_contrast(
+                            page,
+                            png_path,
+                            root_selector=".card-canvas" if has_card_canvas else None,
+                        )
+                        pixel_contrast_pages.append({"index": idx, **px_res})
+                        for px_iss in px_res.get("issues") or []:
+                            annotated_px = dict(px_iss)
+                            annotated_px["file"] = str(html_path)
+                            annotated_px["page"] = idx
+                            pixel_contrast_issues.append(annotated_px)
+                            layout_issues.append(annotated_px)
+
                     rec = {
                         "index": idx,
                         "type": str(slide.get("type") or "points"),
@@ -2190,6 +2211,10 @@ def render_cards_deck(
                         "overflow_fixed": overflow_fixed,
                         "dom_check": dom_info,
                         "layout_audit": page_audit,
+                    }
+                    if px_res is not None:
+                        rec["pixel_contrast"] = px_res
+                    _yf_noop_placeholder = {
                     }
                     if export_psd:
                         psd_dir.mkdir(parents=True, exist_ok=True)
@@ -2254,6 +2279,15 @@ def render_cards_deck(
         "overview_grid": str(overview_path) if overview_path else None,
         "psds": [str(p) for p in psd_paths],
     }
+    if pixel_contrast:
+        manifest["pixel_contrast"] = {
+            "enabled": True,
+            "passed": all(bool(p.get("passed", True)) for p in pixel_contrast_pages),
+            "error_count": sum(int(p.get("error_count", 0)) for p in pixel_contrast_pages),
+            "warning_count": sum(int(p.get("warning_count", 0)) for p in pixel_contrast_pages),
+            "pages": pixel_contrast_pages,
+            "issues": pixel_contrast_issues,
+        }
     manifest_path = write_json(out_root / "cards_manifest.json", manifest)
     manifest["manifest"] = str(manifest_path)
     if strict_layout and layout_error_count > 0:
@@ -2277,6 +2311,7 @@ def build_social_cards(
     auto_fit: bool = True,
     strict_layout: bool = False,
     sarif_out: Path | str | None = None,
+    pixel_contrast: bool = False,
     export_pdf: bool | None = None,
     export_psd: bool | None = None,
 ) -> dict[str, Any]:
@@ -2296,6 +2331,7 @@ def build_social_cards(
         auto_fit=auto_fit,
         strict_layout=strict_layout,
         sarif_out=sarif_out,
+        pixel_contrast=pixel_contrast,
     )
 
 
@@ -2330,6 +2366,7 @@ def main(argv: list[str] | None = None) -> int:
     p_build.add_argument("--no-auto-fit", action="store_true", help="关闭固定画幅卡片的自动缩字防裁切自愈")
     p_build.add_argument("--strict-layout", action="store_true", help="存在 error 级几何裁切（PST001）时以非 0 状态阻断")
     p_build.add_argument("--sarif", type=Path, default=None, help="导出几何排版审计 OASIS SARIF 2.1.0 JSON 文件")
+    p_build.add_argument("--pixel-contrast", action="store_true", help="执行每页像素级复杂背景文字对比度审计（PST003/PST004）")
     p_build.add_argument("--json", dest="as_json", action="store_true")
 
     args = parser.parse_args(argv)
@@ -2378,6 +2415,7 @@ def main(argv: list[str] | None = None) -> int:
         auto_fit=not args.no_auto_fit,
         strict_layout=args.strict_layout,
         sarif_out=args.sarif,
+        pixel_contrast=args.pixel_contrast,
     )
     if args.as_json:
         print(json.dumps(manifest, ensure_ascii=False, indent=2))

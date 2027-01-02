@@ -2,16 +2,16 @@
 from __future__ import annotations
 
 import argparse
-import copy
+
 from datetime import datetime, timezone
 from functools import lru_cache
 import json
 import re
-import shutil
-import subprocess
+
+
 import sys
-import tempfile
-import zipfile
+
+
 from pathlib import Path
 from typing import Any
 
@@ -19,10 +19,26 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from _spec_schema import prepare_runtime_spec
+_LAZY_MODULE_EXPORTS: dict[str, tuple[str, str | None]] = {
+    "prepare_runtime_spec": ("_spec_schema", "prepare_runtime_spec"),
+    "gbt7714": ("gbt7714", None),
+    "thesis_presets": ("thesis_presets", None),
+}
+
+
+def __getattr__(name: str) -> Any:
+    entry = _LAZY_MODULE_EXPORTS.get(name)
+    if entry is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    import importlib
+
+    mod = importlib.import_module(entry[0])
+    val = mod if entry[1] is None else getattr(mod, entry[1])
+    globals()[name] = val
+    return val
 from palette import ALL_PALETTES, _parse_hex, resolve_theme
-import gbt7714
-import thesis_presets
+
+
 
 OMML_NS = "http://schemas.openxmlformats.org/officeDocument/2006/math"
 W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
@@ -220,6 +236,8 @@ def _normalize_omml_norm_bars(omath) -> None:
 
 def _find_pandoc_exe() -> str | None:
     """探测本机 Pandoc 可执行路径（优先 PATH，再检查 Windows/macOS/Linux 常见安装位置）。"""
+    import shutil
+
     found = shutil.which("pandoc")
     if found:
         return found
@@ -419,6 +437,10 @@ def _latex_to_omml_cached(clean_expr: str):
     """内部缓存：将规范化后的 LaTeX 表达式转为 <m:oMath> 节点（调用方必须 deepcopy 后再插入文档）。"""
     from lxml import etree
 
+    import subprocess
+    import tempfile
+    import zipfile
+
     pandoc_exe = _find_pandoc_exe()
     if pandoc_exe:
         try:
@@ -458,6 +480,8 @@ def _latex_to_omml_cached(clean_expr: str):
 
 def _latex_to_omml_element(expr: str, *, env: str | None = None, lines: list[str] | None = None):
     """将 LaTeX 公式优先通过 Pandoc 转为 Word 原生可编辑 <m:oMath> 节点（带 LRU 缓存并返回深拷贝）。"""
+    import copy
+
     clean_expr = _normalize_latex_for_omml(expr, env=env, lines=lines)
     return copy.deepcopy(_latex_to_omml_cached(clean_expr))
 
@@ -527,6 +551,8 @@ def _format_cite_token_docx(
         km = bib_result["key_map"]
         if not any(k in km for k in keys):
             return raw_token, False
+        import gbt7714
+
         rendered = gbt7714.format_inline_citation(keys, bib_result, superscript=False, output_format="text")
         is_num = bib_result.get("style") != "author-year"
         return rendered, is_num
@@ -1161,6 +1187,8 @@ def _add_equation_block(
 
 def detect_libreoffice() -> str | None:
     """探测本机 LibreOffice（soffice）可执行路径。"""
+    import shutil
+
     found = shutil.which("soffice") or shutil.which("libreoffice")
     if found:
         return found
@@ -1176,6 +1204,9 @@ def detect_libreoffice() -> str | None:
 
 def convert_office_to_pdf(src_path: Path, out_dir: Path) -> Path:
     """使用隔离 Profile 调用 LibreOffice 无头将 .docx/.xlsx 转为 .pdf 供视觉审计。"""
+    import subprocess
+    import tempfile
+
     soffice = detect_libreoffice()
     if not soffice:
         raise RuntimeError("未检测到 LibreOffice (soffice)，无法执行 Office 转 PDF 视觉审计。")
@@ -1234,6 +1265,8 @@ def visual_audit_docx(docx_path: Path) -> dict[str, Any]:
 def _find_and_split_span_in_paragraph(p, target_text: str):
     """在 <w:p> 中跨连续纯文本 <w:r> 精确定位 target_text，仅在首尾边界拆分 run，返回 (insert_idx, matched_runs, template_rpr)。"""
     from lxml import etree
+
+    import copy
 
     if not target_text:
         return None
@@ -1363,6 +1396,9 @@ def patch_docx_with_revision(
     out_docx.parent.mkdir(parents=True, exist_ok=True)
     now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     xml_space_attr = "{http://www.w3.org/XML/1998/namespace}space"
+    import copy
+    import zipfile
+
     rev_id = 100
     applied = 0
 
@@ -1434,6 +1470,8 @@ def add_docx_comments(
     if src_docx.resolve() == out_docx.resolve():
         raise ValueError("审阅批注须输出到新副本路径，严禁覆盖原文件。")
     out_docx.parent.mkdir(parents=True, exist_ok=True)
+
+    import zipfile
 
     comment_pairs: list[tuple[str, str]] = (
         list(comments.items()) if isinstance(comments, dict) else [(str(k), str(v)) for k, v in comments]
@@ -1681,6 +1719,10 @@ def build_docx(
     math_mode: str | None = None,
 ) -> dict[str, Any]:
     """根据结构化论文/报告 JSON 生成符合中文/国际出版规范的 .docx 文档并执行结构与可选视觉审计。"""
+    from _spec_schema import prepare_runtime_spec
+    import gbt7714
+    import thesis_presets
+
     spec, _spec_aliases, _spec_warnings = prepare_runtime_spec("docx", spec)
     from docx import Document
     from docx.enum.section import WD_SECTION
@@ -2922,6 +2964,8 @@ def build_docx(
 def inspect_docx(path: Path) -> dict[str, Any]:
     """核查 .docx 文件的段落完整性、中文字体绑定、原生 OMML 公式数、修订数、图片介质与占位符残留。"""
     from docx import Document
+
+    import zipfile
 
     issues: list[dict[str, Any]] = []
     doc = Document(path)

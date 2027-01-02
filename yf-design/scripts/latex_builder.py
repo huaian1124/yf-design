@@ -2,15 +2,15 @@
 from __future__ import annotations
 
 import argparse
-import inspect
+
 import json
 import os
 import re
-import shutil
+
 import subprocess
 import sys
-import tarfile
-import urllib.request
+
+
 from pathlib import Path
 from typing import Any
 
@@ -18,12 +18,12 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-import _diagnostics
-import _intl_bib
-import _spec_schema
-import gbt7714
+
+
+
+
 from palette import ALL_PALETTES, export_latex_xcolor, resolve_theme
-from table_builder import export_academic_table
+
 from thesis_presets import (
     DEFAULT_DECLARATION_COPYRIGHT,
     DEFAULT_DECLARATION_ORIGINALITY,
@@ -32,6 +32,17 @@ from thesis_presets import (
     resolve_thesis_meta,
     strip_chapter_prefix,
 )
+
+def __getattr__(name: str) -> Any:
+    """PEP 562 懒导出：确保外部 `from latex_builder import ...` / `latex_builder.xxx` 100% 向后兼容。"""
+    if name == "export_academic_table":
+        from table_builder import export_academic_table as _export_academic_table
+
+        return _export_academic_table
+    if name in ("gbt7714", "_intl_bib", "_spec_schema", "_diagnostics"):
+        return __import__(name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 TEMPLATES = (
     "cn-article",
@@ -207,6 +218,7 @@ def _render_tex_inline(
             if not keys:
                 parts.append(_esc_tex(raw))
             elif bib_style == "author-year" and bib_info is not None:
+                import gbt7714
                 known_keys = [k for k in keys if k in bib_info.get("key_to_item", {})]
                 unknown_keys = [k for k in keys if k not in bib_info.get("key_to_item", {})]
                 if known_keys:
@@ -216,6 +228,7 @@ def _render_tex_inline(
                 else:
                     parts.append(_esc_tex(raw))
             elif compress_numeric_cites and bib_info is not None:
+                import gbt7714
                 known_keys = [k for k in keys if k in bib_info.get("key_to_item", {})]
                 unknown_keys = [k for k in keys if k not in bib_info.get("key_to_item", {})]
                 if known_keys:
@@ -791,6 +804,8 @@ def _render_rebuttal_figure_tex(
     if src_p.is_file():
         fig_dir = out_dir / "figures"
         fig_dir.mkdir(parents=True, exist_ok=True)
+        import shutil
+
         dest_name = f"fig_r{fig_num}_{src_p.name}"
         dest_p = fig_dir / dest_name
         if src_p.resolve() != dest_p.resolve():
@@ -1144,6 +1159,8 @@ def _stage_beamer_image(raw_path: Any, out_dir: Path) -> str:
     if p.is_file():
         fig_dir = out_dir / "figures"
         fig_dir.mkdir(parents=True, exist_ok=True)
+        import shutil
+
         dest = fig_dir / p.name
         try:
             if p.resolve() != dest.resolve():
@@ -1302,6 +1319,8 @@ def _render_academic_beamer_body_tex(
     def _append_refs_frame(refs_list: list[Any], frame_title: str = "") -> None:
         if not refs_list:
             return
+        import gbt7714
+
         ft = frame_title or ("参考文献" if has_cjk else "References")
         bib_res = gbt7714.format_bibliography(refs_list, style="numeric")
         items = bib_res.get("items") or []
@@ -1575,6 +1594,8 @@ def _generate_latex_project_impl(
     )
     if bib_style_mode == "author-year":
         cite_superscript = False
+    import _intl_bib
+
     explicit_gbt = raw_bib_style == "gbt7714" or str(spec.get("bib_format") or "").strip().lower() == "gbt7714"
     intl_bib_style_override = raw_bib_style if raw_bib_style in _intl_bib.INTL_BIB_STYLES else ""
     use_gbt_bib = bool(spec.get("references")) and (
@@ -1583,6 +1604,9 @@ def _generate_latex_project_impl(
         or bib_style_mode == "author-year"
         or str(spec.get("bib_format") or "").strip().lower() == "gbt7714"
     )
+    if use_gbt_bib:
+        import gbt7714
+
     bib_info = (
         gbt7714.format_bibliography(spec.get("references", []), style=bib_style_mode)
         if use_gbt_bib
@@ -2107,6 +2131,9 @@ def _generate_latex_project_impl(
     fig_idx = 0
     tbl_idx = 0
     chapter_idx = 0
+    import inspect
+    from table_builder import export_academic_table
+
     _table_supports_header_groups = "header_groups" in inspect.signature(export_academic_table).parameters
     _callout_meta = {
         "theorem": ("yfthm", "定理"),
@@ -2489,6 +2516,8 @@ def _generate_latex_project_impl(
     has_explicit_cite = bool(re.search(r"\\cite[a-zA-Z*]*\{", "\n".join([abstract, abstract_en, body_tex_joined])))
     cite_block = ""
     if tpl in ("springer-nature", "elsevier", "neurips", "acl", "cvpr", "iclr"):
+        import gbt7714
+
         intl_entries: list[Any] = list(spec.get("references") or [])
         if not intl_entries and isinstance(spec.get("bibtex"), str) and spec["bibtex"].strip():
             intl_entries = gbt7714.parse_bibtex_entries(spec["bibtex"])
@@ -2511,12 +2540,16 @@ def _generate_latex_project_impl(
                 bib_lines.append("\\end{thebibliography}}")
                 cite_block = "\n".join(bib_lines) + "\n"
     elif tpl in ("ieee", "acm", "arxiv") and intl_bib_style_override and not use_gbt_bib:
+        import gbt7714
+
         intl_entries = list(spec.get("references") or [])
         if not intl_entries and isinstance(spec.get("bibtex"), str) and spec["bibtex"].strip():
             intl_entries = gbt7714.parse_bibtex_entries(spec["bibtex"])
         if intl_entries:
             cite_block = _intl_bib.render_intl_thebibliography(intl_entries, style=intl_bib_style_override)
     elif use_gbt_bib and bib_info is not None and bib_info.get("items"):
+        import gbt7714
+
         cite_block = gbt7714.format_latex_bibliography(bib_info, page_break=(tpl != "nsfc-proposal"))
     elif bib_keys:
         bib_style = "IEEEtran" if tpl == "ieee" else "plain"
@@ -3167,6 +3200,8 @@ def detect_tex_engine(project_dir: Path | None = None) -> tuple[str | None, str 
             cand = project_dir / rel
             if cand.is_file():
                 return "tectonic", str(cand)
+    import shutil
+
     for name in ("tectonic", "xelatex", "lualatex", "pdflatex"):
         found = shutil.which(name)
         if found:
@@ -3181,6 +3216,8 @@ def _build_tex_env() -> dict[str, str]:
     """为 Tectonic 子进程补齐系统代理与缓存目录，避免 Windows 仅配置注册表代理时拉包超时。"""
     env = dict(os.environ)
     if not env.get("HTTPS_PROXY") and not env.get("https_proxy"):
+        import urllib.request
+
         proxies = urllib.request.getproxies()
         https_p = proxies.get("https") or proxies.get("http")
         http_p = proxies.get("http") or https_p
@@ -3222,6 +3259,8 @@ def _compile_latex_impl(
         else:
             tex_src = tex_path.read_text(encoding="utf-8", errors="replace")
             needs_bibtex = bool(re.search(r"\\bibliography\{", tex_src))
+            import shutil
+
             bibtex_exe = shutil.which("bibtex") if needs_bibtex else None
             proc = subprocess.run(
                 [exe, "-interaction=nonstopmode", "-halt-on-error", str(tex_path.name)],
@@ -3257,6 +3296,8 @@ def _compile_latex_impl(
                 "stderr": proc.stderr[-1500:],
                 "lint": lint,
             }
+        import shutil
+
         if produced_pdf.is_file() and produced_pdf.resolve() != target_pdf.resolve():
             shutil.copy2(produced_pdf, target_pdf)
         res: dict[str, Any] = {
@@ -3390,6 +3431,7 @@ def _strip_tex_comment_lines(text: str) -> list[str]:
 
 
 def _lint_findings_to_sarif_records(lint: dict[str, Any], tex_path: Path) -> list[dict[str, Any]]:
+    import _diagnostics
     records: list[dict[str, Any]] = []
     fpath = str(tex_path)
     for item in lint.get("issues") or []:
@@ -3424,6 +3466,7 @@ def _lint_findings_to_sarif_records(lint: dict[str, Any], tex_path: Path) -> lis
 
 
 def _tex_log_diag_to_sarif_records(diag: dict[str, Any], tex_path: Path) -> list[dict[str, Any]]:
+    import _diagnostics
     records: list[dict[str, Any]] = []
     fpath = str(tex_path)
     for err in diag.get("errors") or []:
@@ -3488,6 +3531,8 @@ def generate_latex_project(
     palette_name: str | None = None,
 ) -> dict[str, Any]:
     """兼容接入 _spec_schema 归一（保留全部扩展键），并调用底层生成 LaTeX 工程。"""
+    import _spec_schema
+
     _prep_fn = getattr(_spec_schema, "prepare_runtime_spec", None)
     spec_aliases: list[Any] = []
     spec_warnings: list[str] = []
@@ -3613,6 +3658,8 @@ def lint_latex(tex_path: Path, *, sarif_out: Path | None = None) -> dict[str, An
 
     lint_result["warnings"] = warnings
     if sarif_out is not None:
+        import _diagnostics
+
         sarif_records = _lint_findings_to_sarif_records(lint_result, tex_path)
         saved_sarif = _diagnostics.write_sarif_log(
             sarif_out,
@@ -3643,6 +3690,8 @@ def compile_latex(
         max_pages=max_pages,
     )
     if sarif_out is not None:
+        import _diagnostics
+
         lint_obj = res.get("lint") if isinstance(res.get("lint"), dict) else {}
         records = _lint_findings_to_sarif_records(lint_obj, tex_path)
         diag_obj = res.get("log_diagnostics") if isinstance(res.get("log_diagnostics"), dict) else None
@@ -3658,6 +3707,17 @@ def compile_latex(
 
 
 _ARXIV_EXCLUDED_DIRS = frozenset({".git", "__pycache__", ".venv", ".pytest_cache", "node_modules"})
+_ARXIV_AGENT_DIRS = frozenset({".claude", ".cursor", ".windsurf", ".agents", ".github", ".vscode", ".idea"})
+_ARXIV_AGENT_FILES = frozenset({
+    "claude.md",
+    "agents.md",
+    "gemini.md",
+    ".cursorrules",
+    ".windsurfrules",
+    "copilot-instructions.md",
+    ".env",
+    ".env.local",
+})
 _ARXIV_EXCLUDED_SUFFIXES = (
     ".aux",
     ".log",
@@ -3678,8 +3738,8 @@ _ARXIV_EXCLUDED_SUFFIXES = (
     ".bak",
 )
 _ARXIV_IMAGE_EXTS = ("", ".pdf", ".png", ".jpg", ".jpeg", ".eps", ".svg", ".PDF", ".PNG", ".JPG", ".JPEG", ".EPS")
-_ARXIV_VERBATIM_BEGIN_RE = re.compile(r"\\begin\{(verbatim\*?|lstlisting|minted)\}")
-_ARXIV_VERBATIM_END_RE = re.compile(r"\\end\{(verbatim\*?|lstlisting|minted)\}")
+_ARXIV_VERBATIM_BEGIN_RE = re.compile(r"\\begin\{(verbatim\*?|Verbatim\*?|lstlisting|minted)\}")
+_ARXIV_VERBATIM_END_RE = re.compile(r"\\end\{(verbatim\*?|Verbatim\*?|lstlisting|minted)\}")
 _ARXIV_TEX_DIRECTIVE_RE = re.compile(r"^\s*%\s*!tex\b", re.IGNORECASE)
 _ARXIV_INPUT_RE = re.compile(r"\\(?:input|include)\s*\{([^}]+)\}")
 _ARXIV_GRAPHICSPATH_RE = re.compile(r"\\graphicspath\s*\{((?:\s*\{[^}]*\}\s*)+)\}")
@@ -3717,7 +3777,117 @@ def _first_unescaped_percent(line: str) -> int:
     return -1
 
 
+def _is_escaped_at(text: str, pos: int) -> bool:
+    bs = 0
+    j = pos - 1
+    while j >= 0 and text[j] == "\\":
+        bs += 1
+        j -= 1
+    return (bs % 2) == 1
+
+
+def _split_verbatim_segments(text: str) -> list[tuple[bool, str]]:
+    """将 LaTeX 文本切分为 (is_verbatim, segment) 序列，保护 verbatim/Verbatim/lstlisting/minted 环境。"""
+    segments: list[tuple[bool, str]] = []
+    pos = 0
+    n = len(text)
+    while pos < n:
+        m_begin = _ARXIV_VERBATIM_BEGIN_RE.search(text, pos)
+        if not m_begin:
+            segments.append((False, text[pos:]))
+            break
+        if _is_escaped_at(text, m_begin.start()):
+            segments.append((False, text[pos : m_begin.end()]))
+            pos = m_begin.end()
+            continue
+        if m_begin.start() > pos:
+            segments.append((False, text[pos : m_begin.start()]))
+        env_name = m_begin.group(1)
+        m_end: re.Match[str] | None = None
+        search_from = m_begin.end()
+        while True:
+            cand = _ARXIV_VERBATIM_END_RE.search(text, search_from)
+            if not cand:
+                break
+            if cand.group(1) == env_name and not _is_escaped_at(text, cand.start()):
+                m_end = cand
+                break
+            search_from = cand.end()
+        if m_end is None:
+            segments.append((True, text[m_begin.start() :]))
+            break
+        segments.append((True, text[m_begin.start() : m_end.end()]))
+        pos = m_end.end()
+    return segments
+
+
+_ARXIV_COMMENT_ENV_RE = re.compile(r"\\begin\{comment\}.*?\\end\{comment\}[ \t]*\n?", re.DOTALL)
+_ARXIV_IF_OPEN_RE = re.compile(r"\\if(?:false|0)(?![A-Za-z])")
+_ARXIV_IF_TOKEN_RE = re.compile(r"\\(?:if(?:[A-Za-z]+|0|1)|fi)(?![A-Za-z])")
+
+
+def _strip_hidden_tex_blocks(segment: str) -> str:
+    """在非 verbatim 片段中剥离 \\begin{comment}...\\end{comment}、\\iffalse...\\fi 与 \\if0...\\fi 隐藏注释块。"""
+    def _replace_comment_env(match: re.Match[str]) -> str:
+        return match.group(0) if _is_escaped_at(segment, match.start()) else ""
+
+    cleaned = _ARXIV_COMMENT_ENV_RE.sub(_replace_comment_env, segment)
+    out: list[str] = []
+    pos = 0
+    n = len(cleaned)
+    while pos < n:
+        m = _ARXIV_IF_OPEN_RE.search(cleaned, pos)
+        if not m:
+            out.append(cleaned[pos:])
+            break
+        if _is_escaped_at(cleaned, m.start()):
+            out.append(cleaned[pos : m.end()])
+            pos = m.end()
+            continue
+        depth = 1
+        scan = m.end()
+        end_pos: int | None = None
+        while scan < n:
+            tok = _ARXIV_IF_TOKEN_RE.search(cleaned, scan)
+            if not tok:
+                break
+            if _is_escaped_at(cleaned, tok.start()):
+                scan = tok.end()
+                continue
+            if tok.group(0) == r"\fi":
+                depth -= 1
+                if depth == 0:
+                    end_pos = tok.end()
+                    break
+            else:
+                depth += 1
+            scan = tok.end()
+        if end_pos is None:
+            out.append(cleaned[pos : m.end()])
+            pos = m.end()
+            continue
+        out.append(cleaned[pos : m.start()])
+        skip_to = end_pos
+        line_start = cleaned.rfind("\n", 0, m.start()) + 1
+        if not cleaned[line_start : m.start()].strip():
+            j = skip_to
+            while j < n and cleaned[j] in (" ", "\t"):
+                j += 1
+            if j < n and cleaned[j] == "\n":
+                skip_to = j + 1
+        pos = skip_to
+    return "".join(out)
+
+
 def _strip_tex_comments(text: str) -> str:
+    stripped = _strip_tex_line_comments(text)
+    parts: list[str] = []
+    for is_verb, seg in _split_verbatim_segments(stripped):
+        parts.append(seg if is_verb else _strip_hidden_tex_blocks(seg))
+    return "".join(parts)
+
+
+def _strip_tex_line_comments(text: str) -> str:
     out_lines: list[str] = []
     in_verbatim: str | None = None
     for line in text.splitlines(keepends=True):
@@ -3748,7 +3918,110 @@ def _strip_tex_comments(text: str) -> str:
     return "".join(out_lines)
 
 
-def _is_arxiv_excluded_path(rel_path: Path) -> bool:
+def _scan_balanced_delim(text: str, start: int, open_ch: str, close_ch: str) -> int | None:
+    """从 open_ch 位置扫描到配对 close_ch 之后的位置（保护转义字符 \\\\、\\{、\\}、\\[、\\]）。"""
+    if start >= len(text) or text[start] != open_ch:
+        return None
+    depth = 0
+    i = start
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if ch == open_ch:
+            depth += 1
+        elif ch == close_ch:
+            depth -= 1
+            if depth == 0:
+                return i + 1
+        i += 1
+    return None
+
+
+def _delete_tex_commands(text: str, commands: tuple[str, ...] | list[str]) -> tuple[str, int]:
+    """平衡花括号扫描器：在保护 verbatim 环境与转义 \\{/\\} 前提下移除指定命令及其可选 [...] 与必需 {...} 参数。"""
+    cleaned_cmds = [str(c).strip().lstrip("\\") for c in commands if str(c).strip().lstrip("\\")]
+    if not cleaned_cmds:
+        return text, 0
+    cmd_pattern = re.compile(
+        r"\\(?:" + "|".join(re.escape(c) for c in sorted(set(cleaned_cmds), key=len, reverse=True)) + r")(?![A-Za-z@])"
+    )
+    total_removed = 0
+    parts: list[str] = []
+    for is_verb, seg in _split_verbatim_segments(text):
+        if is_verb:
+            parts.append(seg)
+            continue
+        out: list[str] = []
+        pos = 0
+        n = len(seg)
+        while pos < n:
+            m = cmd_pattern.search(seg, pos)
+            if not m:
+                out.append(seg[pos:])
+                break
+            if _is_escaped_at(seg, m.start()):
+                out.append(seg[pos : m.end()])
+                pos = m.end()
+                continue
+            cursor = m.end()
+            if cursor < n and seg[cursor] == "*":
+                cursor += 1
+            while cursor < n:
+                ws_end = cursor
+                while ws_end < n and seg[ws_end] in (" ", "\t"):
+                    ws_end += 1
+                if ws_end < n and seg[ws_end] == "[":
+                    opt_end = _scan_balanced_delim(seg, ws_end, "[", "]")
+                    if opt_end is None:
+                        cursor = m.end()
+                        break
+                    cursor = opt_end
+                else:
+                    break
+            ws_end = cursor
+            while ws_end < n and seg[ws_end] in (" ", "\t"):
+                ws_end += 1
+            if ws_end < n and seg[ws_end] == "{":
+                req_end = _scan_balanced_delim(seg, ws_end, "{", "}")
+                if req_end is None:
+                    out.append(seg[pos : m.end()])
+                    pos = m.end()
+                    continue
+                cursor = req_end
+            else:
+                out.append(seg[pos : m.end()])
+                pos = m.end()
+                continue
+            out.append(seg[pos : m.start()])
+            line_start = seg.rfind("\n", 0, m.start()) + 1
+            if not seg[line_start : m.start()].strip():
+                j = cursor
+                while j < n and seg[j] in (" ", "\t"):
+                    j += 1
+                if j < n and seg[j] == "\n":
+                    cursor = j + 1
+            pos = cursor
+            total_removed += 1
+        parts.append("".join(out))
+    return "".join(parts), total_removed
+
+
+def _is_arxiv_agent_path(rel_path: Path) -> bool:
+    if any(part.lower() in _ARXIV_AGENT_DIRS for part in rel_path.parts):
+        return True
+    return rel_path.name.lower() in _ARXIV_AGENT_FILES
+
+
+def _is_arxiv_excluded_path(rel_path: Path, *, keep_agent_files: bool = False) -> bool:
+    if not keep_agent_files and _is_arxiv_agent_path(rel_path):
+        return True
+    return _is_arxiv_excluded_path_base(rel_path)
+
+
+def _is_arxiv_excluded_path_base(rel_path: Path) -> bool:
     if any(part in _ARXIV_EXCLUDED_DIRS for part in rel_path.parts):
         return True
     name_low = rel_path.name.lower()
@@ -3966,8 +4239,12 @@ def build_arxiv_package(
     prune_unused: bool = True,
     create_targz: bool = True,
     max_size_mb: float = 50.0,
+    keep_agent_files: bool = False,
+    delete_commands: tuple[str, ...] | list[str] = (),
 ) -> dict[str, Any]:
     """打包洁净 arXiv 提交源码：防御路径穿越、展平 \\input/\\include、剥离注释、裁剪冗余并生成 .tar.gz 与清单 JSON。"""
+    import shutil
+
     proj_root = Path(project_dir).resolve()
     out_root = Path(out_dir).resolve()
     if not proj_root.is_dir():
@@ -3987,6 +4264,11 @@ def build_arxiv_package(
     if strip_comments:
         processed_tex = _strip_tex_comments(processed_tex)
 
+    deleted_commands = [str(c).strip().lstrip("\\") for c in (delete_commands or ()) if str(c).strip().lstrip("\\")]
+    deleted_command_count = 0
+    if deleted_commands:
+        processed_tex, deleted_command_count = _delete_tex_commands(processed_tex, deleted_commands)
+
     all_project_files: list[Path] = []
     for p in sorted(proj_root.rglob("*")):
         if not p.is_file():
@@ -3994,6 +4276,16 @@ def build_arxiv_package(
         if out_root in p.parents:
             continue
         all_project_files.append(p)
+
+    excluded_agent_files = (
+        []
+        if keep_agent_files
+        else sorted(
+            p.relative_to(proj_root).as_posix()
+            for p in all_project_files
+            if p != main_path and _is_arxiv_agent_path(p.relative_to(proj_root))
+        )
+    )
 
     if prune_unused:
         referenced = _collect_arxiv_references(
@@ -4009,13 +4301,13 @@ def build_arxiv_package(
         selected_files = [
             p
             for p in referenced
-            if p != main_path and not _is_arxiv_excluded_path(p.relative_to(proj_root))
+            if p != main_path and not _is_arxiv_excluded_path(p.relative_to(proj_root), keep_agent_files=keep_agent_files)
         ]
     else:
         selected_files = [
             p
             for p in all_project_files
-            if p != main_path and not _is_arxiv_excluded_path(p.relative_to(proj_root))
+            if p != main_path and not _is_arxiv_excluded_path(p.relative_to(proj_root), keep_agent_files=keep_agent_files)
         ]
 
     source_dir = out_root / "source"
@@ -4059,6 +4351,8 @@ def build_arxiv_package(
     targz_path: Path | None = None
     targz_bytes = 0
     if create_targz:
+        import tarfile
+
         targz_path = out_root / "arxiv_submission.tar.gz"
         with tarfile.open(targz_path, "w:gz") as tf:
             for rel_posix in sorted(included_files):
@@ -4080,10 +4374,15 @@ def build_arxiv_package(
             "flatten_inputs": flatten_inputs,
             "prune_unused": prune_unused,
             "create_targz": create_targz,
+            "keep_agent_files": keep_agent_files,
+            "delete_commands": deleted_commands,
         },
         "flattened_files": flattened_files,
         "included_files": sorted(included_files),
         "pruned_files": pruned_files,
+        "deleted_commands": deleted_commands,
+        "deleted_command_count": deleted_command_count,
+        "excluded_agent_files": excluded_agent_files,
         "has_bbl": has_bbl,
         "warnings": warnings,
         "errors": errors,
@@ -4134,6 +4433,8 @@ def main(argv: list[str] | None = None) -> int:
     p_arxiv.add_argument("--no-prune", action="store_true", help="不裁剪未引用资源（仍过滤 .git 与构建缓存）")
     p_arxiv.add_argument("--no-targz", action="store_true", help="仅输出洁净 source/ 目录，不生成 .tar.gz")
     p_arxiv.add_argument("--max-size-mb", type=float, default=50.0, help="源码体积上限 MB（默认 50.0）")
+    p_arxiv.add_argument("--keep-agent-files", action="store_true", help="保留 .claude/.cursor/CLAUDE.md 等 Agent/IDE 配置文件")
+    p_arxiv.add_argument("--delete-commands", default="", help="可选：逗号分隔的待删除 LaTeX 命令名（如 todo,note,fixme）")
 
     from _supplementary_builder import register_supplementary_subparser, run_supplementary_cli
 
@@ -4172,6 +4473,8 @@ def main(argv: list[str] | None = None) -> int:
             prune_unused=not args.no_prune,
             create_targz=not args.no_targz,
             max_size_mb=args.max_size_mb,
+            keep_agent_files=args.keep_agent_files,
+            delete_commands=tuple(c.strip() for c in str(args.delete_commands or "").split(",") if c.strip()),
         )
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return 0 if res["ok"] else 1

@@ -13,7 +13,7 @@
 ## 分层 PSD 与机器验收门禁
 
 - **分层 PSD**：可独立移动元素置于画布直接子级并标 `data-yf-layer="层名"`，支持 `--scale 2` 真 2K 换算；依赖 [psd-tools](https://github.com/psd-tools/psd-tools) 与 [Playwright](https://playwright.dev/python/docs/screenshots)。
-- **门禁开关**：`--audit-aesthetic` 开反 AI 味与 WCAG 采样，`--strict-aesthetic` 违规退出码 `1`，学术海报加 `--academic`。
+- **门禁开关**：`--audit-aesthetic` 开反 AI 味与 WCAG 采样，`--strict-aesthetic` 违规退出码 `1`，`--pixel-contrast` 开离线真像素复杂背景对比度审计（`PST003`/`PST004` + `--sarif`，`poster.py` 与 `social_cards.py` 通用），学术海报加 `--academic`。
 - **常见拦截码**：`broken-image`/`low-res-image`（原图宽 <85% 导出宽）、`text-outside`/`hidden-text`/`canvas-size`、`tailwind-default-palette`/`ai-purple-gradient`、`low-contrast-text`（[WCAG](https://www.w3.org/WAI/WCAG22/Understanding/contrast-minimum.html) 普通 4.5:1 / 大字 3:1 不舍入）、`tool-or-demo-leak`/`ai-cliche-names`/`emoji-spam`/`wall-of-text`、`export-error`。
 
 ```powershell

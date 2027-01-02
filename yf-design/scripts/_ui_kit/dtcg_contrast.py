@@ -391,7 +391,23 @@ def _set_dtcg_token_value(doc: dict[str, Any], path: str, new_value: str) -> boo
             return False
         cur = cur[part]
     if isinstance(cur, dict) and "$value" in cur:
-        cur["$value"] = new_value
+        old_val = cur["$value"]
+        if isinstance(old_val, dict) and ("colorSpace" in old_val or "components" in old_val):
+            from .dtcg_compiler import hex_to_dtcg_color_object
+
+            orig_cs = str(old_val.get("colorSpace") or "oklch").strip().lower()
+            try:
+                updated_obj = hex_to_dtcg_color_object(new_value, color_space=orig_cs)
+            except ValueError:
+                # 仅当 orig_cs 不支持时安全回退至 oklch（且保持 colorSpace="oklch" 与 components 语义一致）
+                updated_obj = hex_to_dtcg_color_object(new_value, color_space="oklch")
+            if "alpha" in old_val:
+                updated_obj["alpha"] = old_val["alpha"]
+            merged = dict(old_val)
+            merged.update(updated_obj)
+            cur["$value"] = merged
+        else:
+            cur["$value"] = new_value
         return True
     return False
 
