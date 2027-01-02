@@ -15,22 +15,16 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from _html_shell import (
+    BARE_TEX_MACRO_RE as _BARE_TEX_MACRO_RE,
+    INLINE_MATH_SPLIT_RE as _INLINE_MATH_SPLIT_RE,
+    LATEX_ESCAPE_MAP as _LATEX_ESCAPE_MAP,
+    LATEX_ESCAPE_RE as _LATEX_ESCAPE_RE,
+    escape_tex as _escape_tex,
+    escape_tex_preserving_math as _escape_tex_preserving_math,
+)
+
 _CJK_RE = re.compile(r"[\u4e00-\u9fff]")
-_LATEX_ESCAPE_MAP = {
-    "\\": r"\textbackslash{}",
-    "&": r"\&",
-    "%": r"\%",
-    "$": r"\$",
-    "#": r"\#",
-    "_": r"\_",
-    "{": r"\{",
-    "}": r"\}",
-    "~": r"\textasciitilde{}",
-    "^": r"\textasciicircum{}",
-}
-_LATEX_ESCAPE_RE = re.compile("|".join(re.escape(k) for k in _LATEX_ESCAPE_MAP))
-_INLINE_MATH_SPLIT_RE = re.compile(r"(\$[^$\n]+\$)")
-_BARE_TEX_MACRO_RE = re.compile(r"(\\[A-Za-z]+(?:\{[^{}]*\})?|[A-Za-z]_[A-Za-z0-9]+|[A-Za-z]_\{[^{}]+\})")
 
 _KIND_DISPLAY = {
     "fig": "Fig. {id}",
@@ -82,33 +76,6 @@ _RANGE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("eq", re.compile(r"\b(?:Eqs?|Equations?)\.?\s*\(?S(\d+)\)?\s*(?:--|–|-|to)\s*\(?S(\d+)\)?", re.IGNORECASE)),
     ("note", re.compile(r"\b(?:Supplementary|Supp\.?)\s+Notes?\s+S(\d+)\s*(?:--|–|-|to)\s*S(\d+)\b", re.IGNORECASE)),
 )
-
-
-def _escape_tex(text: Any) -> str:
-    s = str(text if text is not None else "")
-    return _LATEX_ESCAPE_RE.sub(lambda m: _LATEX_ESCAPE_MAP[m.group(0)], s)
-
-
-def _escape_tex_preserving_math(text: Any) -> str:
-    """Escape prose for LaTeX while preserving $...$ inline math and bare math tokens."""
-    s = str(text if text is not None else "").strip()
-    parts = _INLINE_MATH_SPLIT_RE.split(s)
-    out: list[str] = []
-    for idx, part in enumerate(parts):
-        if not part:
-            continue
-        if idx % 2 == 1:
-            out.append(part)
-        else:
-            pos = 0
-            for m in _BARE_TEX_MACRO_RE.finditer(part):
-                if m.start() > pos:
-                    out.append(_escape_tex(part[pos : m.start()]))
-                out.append(f"${m.group(0)}$")
-                pos = m.end()
-            if pos < len(part):
-                out.append(_escape_tex(part[pos:]))
-    return "".join(out)
 
 
 def _format_si_title(title: str) -> str:

@@ -755,6 +755,17 @@ def get_spec_schema(target: str) -> dict[str, Any]:
     )
 
 
+def get_spec_schema_compact(target: str) -> dict[str, Any]:
+    """返回指定目标的极简机器可读 Schema（仅键名与别名映射），显著降低 Token 占用。"""
+    full = get_spec_schema(target)
+    return {
+        "target": full["target"],
+        "required": list(full["required_fields"].keys()),
+        "optional": list(full["optional_fields"].keys()),
+        "aliases": copy.deepcopy(full["aliases"]),
+    }
+
+
 def get_spec_example(target: str) -> dict[str, Any]:
     """返回指定目标可直接运行的最小黄金 JSON 样例。"""
     key = _check_target(target)

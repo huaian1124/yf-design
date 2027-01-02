@@ -323,11 +323,14 @@ def build_zip(out_zip: Path) -> tuple[Path, str]:
     out_zip.parent.mkdir(parents=True, exist_ok=True)
     if out_zip.exists():
         out_zip.unlink()
-    with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+    with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
         for file_path in sorted(PKG_DIR.rglob("*")):
             if file_path.is_file() and "__pycache__" not in file_path.parts and file_path.suffix != ".pyc":
                 arcname = Path("yf-design") / file_path.relative_to(PKG_DIR)
-                zf.write(file_path, arcname.as_posix())
+                info = zipfile.ZipInfo(arcname.as_posix(), date_time=(2026, 1, 1, 0, 0, 0))
+                info.compress_type = zipfile.ZIP_DEFLATED
+                info.external_attr = 0o644 << 16
+                zf.writestr(info, file_path.read_bytes())
     digest = sha256(out_zip.read_bytes()).hexdigest()
     (out_zip.parent / "SHA256SUMS").write_text(f"{digest}  {out_zip.name}\n", encoding="ascii")
     return out_zip, digest
@@ -361,6 +364,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--title", help="GitHub Release 标题")
     parser.add_argument("--notes", help="GitHub Release 说明文本")
     parser.add_argument("--hygiene-only", action="store_true", help="仅执行技能卫生与上下文预算审计并输出 JSON")
+    parser.add_argument("--compact", action="store_true", help="与 --hygiene-only 搭配使用，输出单行精简 JSON 摘要")
     parser.add_argument("--keep-releases", type=int, default=DEFAULT_KEEP_RELEASES,
                         help=f"自动清理时保留的最新版本数量（默认 {DEFAULT_KEEP_RELEASES}；设为 0 禁用）")
     parser.add_argument("--no-prune", action="store_true", help="发布时不自动清理旧版验证目录与旧 GitHub Releases")
@@ -382,7 +386,19 @@ def main(argv: list[str] | None = None) -> int:
 
     budget = audit_skill_hygiene()
     if args.hygiene_only:
-        print(json.dumps(budget, ensure_ascii=False, indent=2))
+        if args.compact:
+            summary = {
+                "ok": budget["ok"],
+                "version": budget["version"],
+                "skill_md_lines": budget["skill_md_lines"],
+                "skill_md_chars": budget["skill_md_chars"],
+                "est_total_tokens": budget["est_total_tokens"],
+                "broken_links_count": len(budget["broken_links"]),
+                "missing_scripts_count": len(budget["missing_scripts"]),
+            }
+            print(json.dumps(summary, ensure_ascii=False, separators=(",", ":")))
+        else:
+            print(json.dumps(budget, ensure_ascii=False, indent=2))
         return 0 if budget["ok"] else 1
     ver = budget["version"]
     if args.version and args.version != ver:
@@ -434,6 +450,7 @@ def main(argv: list[str] | None = None) -> int:
         "version": ver,
         "context_budget": budget,
         "zip": str(zip_path),
+        "zip_kb": round(zip_path.stat().st_size / 1024, 1),
         "sha256": digest,
         "synced_clients": synced,
         "release_url": published_url,

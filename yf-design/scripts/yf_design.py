@@ -112,8 +112,16 @@ def format_help() -> str:
             suffix = "" if script == "__builtin__" else f" ({script})"
             lines.append(f"    {cmd:<16} {desc}{suffix}")
     lines.append("")
-    lines.append("契约查询：python yf_design.py --schema <target|list> | --example <target> | --validate <target> <spec.json> [--strict]")
-    lines.append("提示：对任意子命令追加 -h / --help 可查看该子命令的完整参数说明。")
+    lines.append("契约查询：python yf_design.py --schema <target|list> [--compact] | --example <target> | --validate <target> <spec.json> [--strict]")
+    lines.append("批处理：python yf_design.py --batch <jobs.json> [--compact] [--out <report.json>] [--continue-on-error]")
+    lines.append("提示：追加 --brief 查看紧凑目录；对任意子命令追加 -h / --help 可查看完整参数说明。")
+    return "\n".join(lines)
+
+
+def format_help_brief() -> str:
+    lines = [f"yf-design v{VERSION} (39 cmds | --batch <jobs.json> --compact | --schema <t> --compact)"]
+    for group_name, items in COMMAND_GROUPS:
+        lines.append(f"[{group_name}] " + ", ".join(cmd for cmd, _, _ in items))
     return "\n".join(lines)
 
 
@@ -539,15 +547,20 @@ def main(argv: list[str] | None = None) -> int:
     configure_utf8_stdio()
 
     args = list(sys.argv[1:] if argv is None else argv)
-    if not args or args[0] in ("-h", "--help"):
-        print(format_help())
+    if not args or args[0] in ("-h", "--help", "--brief"):
+        print(format_help_brief() if "--brief" in args else format_help())
         return 0
     if args[0] in ("-V", "--version"):
         print(f"yf-design {VERSION}")
         return 0
 
     cmd, rest = args[0], args[1:]
+    if cmd == "--batch":
+        from _batch_runner import run_batch_cli
+        return run_batch_cli(rest)
+
     if cmd in ("--schema", "--example", "--validate"):
+        import _spec_schema
         from _spec_schema import (
             SUPPORTED_TARGETS,
             get_spec_example,
@@ -557,14 +570,17 @@ def main(argv: list[str] | None = None) -> int:
 
         if cmd == "--schema":
             if not rest:
-                print("用法：python yf_design.py --schema <target|list>", file=sys.stderr)
+                print("用法：python yf_design.py --schema <target|list> [--compact]", file=sys.stderr)
                 return 2
+            compact = "--compact" in rest[1:]
             target = rest[0].strip().lower()
+            dump_kw = {"ensure_ascii": False, "separators": (",", ":")} if compact else {"ensure_ascii": False, "indent": 2}
             if target == "list":
-                print(json.dumps({"supported_targets": list(SUPPORTED_TARGETS)}, ensure_ascii=False, indent=2))
+                print(json.dumps({"supported_targets": list(SUPPORTED_TARGETS)}, **dump_kw))
                 return 0
             try:
-                print(json.dumps(get_spec_schema(target), ensure_ascii=False, indent=2))
+                fn = getattr(_spec_schema, "get_spec_schema_compact", get_spec_schema) if compact else get_spec_schema
+                print(json.dumps(fn(target), **dump_kw))
                 return 0
             except ValueError as exc:
                 print(str(exc), file=sys.stderr)

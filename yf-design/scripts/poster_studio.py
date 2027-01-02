@@ -439,7 +439,6 @@ h1 {{
   cursor: pointer;
   max-width: 100%;
   overflow-wrap: anywhere;
-  transition: background-color 140ms ease, border-color 140ms ease;
 }}
 .btn:hover {{
   background-color: var(--surface-alt);

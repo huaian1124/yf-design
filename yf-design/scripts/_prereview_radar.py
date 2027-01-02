@@ -39,6 +39,10 @@ if str(SCRIPT_DIR) not in sys.path:
 
 from _common import configure_utf8_stdio, write_json
 import _diagnostics
+from _html_shell import (
+    SHARED_REPORT_CSS,
+    clean_source_display,
+)
 import _reporting_checklists
 import _statcheck
 
@@ -726,43 +730,12 @@ def _render_html_report(report: dict[str, Any]) -> str:
     bundle = _resolve_dual_theme(palette_name="warm-editorial")
     base_css = _shared_base_css(bundle)
 
-    page_css = """
-.report-header {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 28px 0 20px;
-  border-bottom: 1px solid var(--border);
-  margin-bottom: 24px;
-}
-.report-title-wrap { min-width: 0; flex: 1 1 260px; }
-.report-title { font-size: var(--text-fluid-2xl); margin: 4px 0 8px; color: var(--fg); line-height: 1.25; }
-.report-meta { margin: 0; color: var(--fg-muted); font-size: 0.875rem; }
-.kpi-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
-  gap: 14px;
-  margin-bottom: 28px;
-}
-.kpi-card {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  padding: 16px;
-  min-width: 0;
-}
-.kpi-label { font-size: 0.8125rem; font-weight: 600; color: var(--fg-sec); margin-bottom: 6px; }
-.kpi-value {
-  font-family: var(--font-mono);
-  font-variant-numeric: tabular-nums;
-  font-size: 1.5rem;
-  font-weight: 700;
-  color: var(--fg);
-  line-height: 1.2;
-}
-.kpi-sub { font-size: 0.8125rem; color: var(--fg-muted); margin-top: 4px; }
+    src_name = _html.escape(clean_source_display(report.get("manuscript", "manuscript")))
+    page_css = (
+        SHARED_REPORT_CSS
+        + """
+.kpi-grid { grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); }
+.kpi-value { font-size: 1.5rem; }
 .radar-layout {
   display: grid;
   grid-template-columns: minmax(280px, 1fr) minmax(280px, 1.1fr);
@@ -784,19 +757,8 @@ def _render_html_report(report: dict[str, Any]) -> str:
   min-width: 0;
 }
 .radar-svg { width: 100%; max-width: 560px; height: auto; display: block; }
-.section-block { margin-bottom: 28px; }
-.section-heading { font-size: var(--text-fluid-xl); margin: 0 0 12px; color: var(--fg); }
-.empty-state {
-  background: var(--pass-bg);
-  color: var(--pass-fg);
-  border-radius: var(--radius-md);
-  padding: 16px 18px;
-  font-weight: 600;
-}
-.mono-cell { font-family: var(--font-mono); font-size: 0.8125rem; }
 """
-
-    src_name = _html.escape(Path(str(report.get("manuscript", "manuscript"))).name)
+    )
     now_str = _html.escape(datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
     score = float(report.get("readiness_score", 0.0))
     risk = str(report.get("desk_reject_risk", "HIGH")).upper()
