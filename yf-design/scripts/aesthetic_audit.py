@@ -7,7 +7,7 @@ import math
 from pathlib import Path
 from typing import Any
 
-from PIL import Image, ImageDraw, ImageFont, ImageOps
+
 
 from _common import find_system_font, has_cjk
 from _diagnostics import normalize_finding, write_sarif_log
@@ -17,6 +17,7 @@ IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp"}
 
 def _load_label_font(size: int = 16, *, cjk: bool = False):
     """跨平台优先加载支持中英文的清晰 TrueType 字体，彻底避免默认位图字体模糊与缺字。"""
+    from PIL import ImageFont
     font_path = find_system_font(cjk=cjk)
     if font_path is not None:
         try:
@@ -51,6 +52,7 @@ def _percentiles_from_hist(hist: list[int], pcts: tuple[float, ...]) -> list[int
 
 def analyze_poster_image(path: Path) -> dict[str, Any]:
     """计算单张海报的灰度动态跨度（P99-P01）、明暗极性与三区色调占比。"""
+    from PIL import Image, ImageOps
     with Image.open(path) as raw:
         w, h = raw.size
         gray = ImageOps.grayscale(raw)
@@ -87,6 +89,7 @@ def render_compare_sheet(
     items: list[dict[str, Any]] | None = None,
 ) -> Path:
     """将每张海报按「左全彩 · 右黑白灰度」并排拼合，双层顶栏彻底消除标题碰撞与右缘裁切。"""
+    from PIL import Image, ImageDraw, ImageOps
     pad = 24
     label_h = 54
     need_cjk = any(has_cjk(p.name) for p in images)

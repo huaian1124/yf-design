@@ -10,19 +10,19 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-import numpy as np
-from matplotlib.backends.backend_agg import FigureCanvasAgg
-from matplotlib.figure import Figure
-from matplotlib.gridspec import GridSpec, GridSpecFromSubplotSpec
-from matplotlib.patches import ConnectionPatch, Rectangle
-from PIL import Image
+def _np(): import numpy as np; return np
+def _pil_image(): from PIL import Image; return Image
+def _resample_mode_for(key: str): Image = _pil_image(); return getattr(Image.Resampling, _RESAMPLE_MAP.get(key, "NEAREST"))
 
-import _figure_audit
+
+
+
+
 
 _RESAMPLE_MAP = {
-    "nearest": Image.Resampling.NEAREST,
-    "bilinear": Image.Resampling.BILINEAR,
-    "bicubic": Image.Resampling.BICUBIC,
+    "nearest": "NEAREST",
+    "bilinear": "BILINEAR",
+    "bicubic": "BICUBIC",
 }
 
 _DEFAULT_ROI_COLORS = ("#DC2626", "#2563EB")
@@ -32,7 +32,7 @@ def _clamp_box(box: list[float] | tuple[float, ...]) -> tuple[float, float, floa
     """将归一化 ROI [x, y, w, h] 钳制到 [0, 1] 合法范围。"""
     if len(box) != 4:
         raise ValueError(f"ROI box 必须包含 4 个元素 [x, y, w, h]，实得 {box!r}")
-    x = float(np.clip(box[0], 0.0, 0.99))
+    np = _np(); x = float(np.clip(box[0], 0.0, 0.99))
     y = float(np.clip(box[1], 0.0, 0.99))
     w = float(np.clip(box[2], 0.01, 1.0 - x))
     h = float(np.clip(box[3], 0.01, 1.0 - y))
@@ -77,13 +77,13 @@ def _normalize_rows(spec: dict[str, Any]) -> list[list[dict[str, Any]]]:
 
 
 def _crop_roi_patch(
-    img: Image.Image,
+    img: Any,
     box: tuple[float, float, float, float],
-    resample_mode: Image.Resampling,
+    resample_mode: Any,
     target_size: int = 256,
-) -> np.ndarray:
+) -> Any:
     """按归一化框裁剪高清 ROI 块，必要时以最近邻等插值放大防止模糊。"""
-    w_px, h_px = img.size
+    np = _np(); w_px, h_px = img.size
     x, y, w, h = box
     x0 = max(0, min(w_px - 1, int(round(x * w_px))))
     y0 = max(0, min(h_px - 1, int(round(y * h_px))))
@@ -156,7 +156,7 @@ def build_qualitative_zoom_grid(
     dpi: int = 300,
 ) -> dict[str, Any]:
     """生成带局部放大框与排版自检的定性对比网格图（PNG / PDF / SVG）。"""
-    layout = str(spec.get("layout") or "bottom-strip").strip().lower()
+    np = _np(); Image = _pil_image(); from matplotlib.backends.backend_agg import FigureCanvasAgg; from matplotlib.figure import Figure; from matplotlib.gridspec import GridSpec, GridSpecFromSubplotSpec; from matplotlib.patches import ConnectionPatch, Rectangle; import _figure_audit; layout = str(spec.get("layout") or "bottom-strip").strip().lower()
     if layout not in ("bottom-strip", "corner-inset"):
         raise ValueError(f"不支持的 layout 模式：{layout!r}（可选：'bottom-strip' / 'corner-inset'）")
 
@@ -171,7 +171,7 @@ def build_qualitative_zoom_grid(
     patch_lw = float(spec.get("patch_linewidth", max(base_lw + 0.4, 2.2)))
     highlight_color = str(spec.get("highlight_color") or "#1D4ED8")
     resample_key = str(spec.get("interpolation") or spec.get("resample") or "nearest").lower()
-    resample_mode = _RESAMPLE_MAP.get(resample_key, Image.Resampling.NEAREST)
+    resample_mode = _resample_mode_for(resample_key)
 
     first_img_path = Path(rows[0][0]["path"])
     with Image.open(first_img_path) as sample_im:

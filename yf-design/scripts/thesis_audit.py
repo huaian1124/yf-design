@@ -33,10 +33,7 @@ from palette import (
 )
 import thesis_presets
 
-try:
-    import pymupdf
-except ImportError:  # pragma: no cover
-    import fitz as pymupdf  # type: ignore[no-redef]
+from _common import import_pymupdf as _import_pymupdf
 
 
 RULE_LABELS: dict[str, str] = {
@@ -1206,7 +1203,7 @@ def audit_pdf(pdf_path: Path, *, preset: str | None = None, sarif_out: Path | st
     images: list[dict[str, Any]] = []
     lines: list[dict[str, Any]] = []
 
-    with pymupdf.open(str(target)) as doc:
+    with _import_pymupdf().open(str(target)) as doc:
         page_count = len(doc)
         page_sizes: list[tuple[float, float]] = []
 
@@ -2357,7 +2354,7 @@ def audit_double_blind(
             pass
 
     elif ext == "pdf":
-        with pymupdf.open(str(path)) as pdf_doc:
+        with _import_pymupdf().open(str(path)) as pdf_doc:
             meta = pdf_doc.metadata or {}
             for field, sev in (
                 ("author", "error"),
@@ -2580,7 +2577,7 @@ def anonymize_paper(
         dst.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
 
     else:  # pdf
-        with pymupdf.open(str(src)) as pdf_doc:
+        with _import_pymupdf().open(str(src)) as pdf_doc:
             old_meta = pdf_doc.metadata or {}
             for field in ("author", "creator", "producer", "keywords", "subject"):
                 if str(old_meta.get(field) or "").strip():

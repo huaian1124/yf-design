@@ -17,7 +17,7 @@ from pathlib import Path
 import sys
 from typing import Any
 
-from PIL import Image
+
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
@@ -233,6 +233,7 @@ def render_editorial_chart(
                 page.set_content(export_html, wait_until="load")
                 page.evaluate("() => document.fonts ? document.fonts.ready : Promise.resolve()")
                 if "png" in fmt_set:
+                    from PIL import Image
                     png_path = _artifact_path(out_base, ".png")
                     raw_png = page.screenshot(type="png", full_page=False)
                     with Image.open(BytesIO(raw_png)) as im:

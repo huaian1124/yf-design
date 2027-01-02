@@ -11,18 +11,32 @@ from pathlib import Path
 from typing import Any
 
 try:
-    import pymupdf
+    pass
 except ImportError:  # pragma: no cover
-    import fitz as pymupdf  # type: ignore[no-redef]
-import numpy as np
-from PIL import Image, ImageOps
+    pass
+class _LazyModule:
+    def __init__(self, name: str): self._name, self._mod = name, None
+    def _load(self):
+        if self._mod is None:
+            import importlib
+            try:
+                self._mod = importlib.import_module(self._name)
+            except ImportError:
+                if self._name == "pymupdf": self._mod = importlib.import_module("fitz")
+                else: raise
+        return self._mod
+    def __getattr__(self, attr: str): return getattr(self._load(), attr)
+np = _LazyModule("numpy")
+pymupdf = _LazyModule("pymupdf")
+Image = _LazyModule("PIL.Image")
+ImageOps = _LazyModule("PIL.ImageOps")
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-import _figure_audit
-import figure_chart
+_figure_audit = _LazyModule("_figure_audit")
+figure_chart = _LazyModule("figure_chart")
 from palette import ALL_PALETTES, resolve_theme
 
 MM_PER_INCH = 25.4

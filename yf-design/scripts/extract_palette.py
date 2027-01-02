@@ -7,7 +7,7 @@ from pathlib import Path
 import sys
 from typing import Any
 
-from PIL import Image
+
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from palette import (
@@ -28,6 +28,7 @@ def extract_visual_dna(
     font_style: str = "editorial-tech",
 ) -> dict[str, Any]:
     """量化采样参考图，提取主导背景极性、定制底色、品牌主色与完整 OKLCH 令牌。"""
+    from PIL import Image
     if font_style not in FONT_PRESETS:
         raise ValueError(f"未知字体预设 {font_style!r}，可选：{', '.join(FONT_PRESETS)}")
     with Image.open(image_path) as raw:

@@ -4,8 +4,14 @@ from __future__ import annotations
 import math
 from typing import Any
 
-import networkx as nx
-import numpy as np
+class _LazyModule:
+    def __init__(self, name: str): self._name, self._mod = name, None
+    def _load(self):
+        if self._mod is None: import importlib; self._mod = importlib.import_module(self._name)
+        return self._mod
+    def __getattr__(self, attr: str): return getattr(self._load(), attr)
+nx = _LazyModule("networkx")
+np = _LazyModule("numpy")
 
 # 节点圆角视觉外扩边距（与 FancyBboxPatch pad 保持一致，用于严格 AABB 零重叠校验）
 NODE_VISUAL_PAD = 0.05

@@ -16,8 +16,28 @@ import sys
 from typing import Any
 import urllib.request
 
-import numpy as np
-from PIL import Image, ImageChops, ImageCms, ImageDraw, ImageOps
+import importlib
+
+
+class _LazyModule:
+    """轻量延迟模块代理：仅在首次属性访问时导入重依赖。"""
+
+    def __init__(self, module_name: str) -> None:
+        self._module_name = module_name
+        self._module: Any = None
+
+    def __getattr__(self, item: str) -> Any:
+        if self._module is None:
+            self._module = importlib.import_module(self._module_name)
+        return getattr(self._module, item)
+
+
+np = _LazyModule("numpy")
+Image = _LazyModule("PIL.Image")
+ImageChops = _LazyModule("PIL.ImageChops")
+ImageCms = _LazyModule("PIL.ImageCms")
+ImageDraw = _LazyModule("PIL.ImageDraw")
+ImageOps = _LazyModule("PIL.ImageOps")
 
 
 

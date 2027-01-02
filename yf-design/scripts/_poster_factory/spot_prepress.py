@@ -15,7 +15,7 @@ from pathlib import Path
 import re
 from typing import Any
 
-from PIL import Image, ImageDraw, ImageFont
+
 
 MM_TO_PT = 72.0 / 25.4
 _CIRCLE_KAPPA = 0.5522847498307936
@@ -326,6 +326,7 @@ def _append_content_stream(doc: Any, page_xref: int, stream_bytes: bytes) -> int
 
 
 def _load_proof_font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    from PIL import ImageFont
     candidates = [
         "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
@@ -355,6 +356,7 @@ def _render_spot_proof_png(
     bleed_mm: float,
 ) -> dict[str, Any]:
     """生成左右双栏印前打样对照图 PNG（RGB）并计算各专色通道覆盖率百分比。"""
+    from PIL import Image, ImageDraw
     max_panel_w = 720
     scale = min(1.0, max_panel_w / float(max(1, base_rgb.width)))
     pw = max(320, int(round(base_rgb.width * scale)))
@@ -509,6 +511,7 @@ def build_spot_overprint_pdf(
     pdfx_intent: str = "FOGRA39",
 ) -> dict[str, Any]:
     """将底图（PDF 或 PNG/JPG）与专色叠印区域合成为标准 PDF/X-4 专色叠印印前 PDF。"""
+    from PIL import Image
     from _common import import_pymupdf
 
     pymupdf = import_pymupdf()

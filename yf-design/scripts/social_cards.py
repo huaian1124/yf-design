@@ -12,7 +12,7 @@ import re
 import sys
 from typing import Any
 
-from PIL import Image, ImageDraw, ImageFont
+
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
@@ -1780,6 +1780,7 @@ def _render_long_infographic_html(
 
 def _assemble_pdf(png_paths: list[Path], out_pdf: Path) -> Path:
     """用 PyMuPDF 将高清卡片 PNG 精准装配为无白边多页 PDF。"""
+    from PIL import Image
     pymupdf = import_pymupdf()
     doc = pymupdf.open()
     try:
@@ -1804,6 +1805,7 @@ def _build_overview_grid(
     page_labels: list[str] | None = None,
 ) -> Path:
     """将多页套组拼合为带独立外部顶条（零画面遮挡）的 2 列或 4 列高清总览审阅图。"""
+    from PIL import Image, ImageDraw, ImageFont
     if not png_paths:
         raise ValueError("没有可用于拼合总览图的 PNG 卡片。")
     if len(png_paths) == 3:

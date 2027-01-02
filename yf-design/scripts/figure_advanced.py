@@ -5,10 +5,16 @@ import math
 import re
 from typing import Any
 
-import numpy as np
+class _LazyModule:
+    def __init__(self, name: str): self._name, self._mod = name, None
+    def _load(self):
+        if self._mod is None: import importlib; self._mod = importlib.import_module(self._name)
+        return self._mod
+    def __getattr__(self, attr: str): return getattr(self._load(), attr)
+np = _LazyModule("numpy")
 
 import palette
-import stats_engine
+stats_engine = _LazyModule("stats_engine")
 
 ADVANCED_PANEL_TYPES: frozenset[str] = frozenset({
     "roc",

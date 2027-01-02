@@ -14,12 +14,19 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from palette import ALL_PALETTES, colorblind_safe_series, resolve_theme
-import _figure_audit
-import _spec_schema
-import diagram_layout
-import figure_advanced
-import figure_clinical_omics
-import stats_engine
+class _LazyModule:
+    def __init__(self, name: str): self._name, self._mod = name, None
+    def _load(self):
+        if self._mod is None: import importlib; self._mod = importlib.import_module(self._name)
+        return self._mod
+    def __getattr__(self, attr: str): return getattr(self._load(), attr)
+_CHOSEN_CJK_FONTS: list[str] | None = None
+_figure_audit = _LazyModule("_figure_audit")
+_spec_schema = _LazyModule("_spec_schema")
+diagram_layout = _LazyModule("diagram_layout")
+figure_advanced = _LazyModule("figure_advanced")
+figure_clinical_omics = _LazyModule("figure_clinical_omics")
+stats_engine = _LazyModule("stats_engine")
 
 
 _PANEL_PREFIX_RE = re.compile(r"^\s*(?:\([a-zA-Z]\)\s*|[a-zA-Z]\.\s+|[a-z]\s+(?=[^\s]))")
@@ -50,12 +57,15 @@ def _configure_matplotlib(theme: dict[str, Any]):
     import matplotlib.pyplot as plt
     from matplotlib import font_manager
 
-    available = {f.name for f in font_manager.fontManager.ttflist}
+    global _CHOSEN_CJK_FONTS
+    available = {f.name for f in font_manager.fontManager.ttflist} if _CHOSEN_CJK_FONTS is None else set()
     cjk_candidates = [
         "Microsoft YaHei", "SimHei", "SimSun", "Noto Sans CJK SC", "Noto Sans SC",
         "Source Han Sans SC", "PingFang SC", "STHeiti", "WenQuanYi Micro Hei",
     ]
-    chosen_cjk = [name for name in cjk_candidates if name in available]
+    if _CHOSEN_CJK_FONTS is None:
+        _CHOSEN_CJK_FONTS = [name for name in cjk_candidates if name in available]
+    chosen_cjk = _CHOSEN_CJK_FONTS
     latin = ["DejaVu Sans", "Arial", "Segoe UI"]
     plt.rcParams.update({
         "font.family": "sans-serif",

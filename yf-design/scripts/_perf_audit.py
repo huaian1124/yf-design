@@ -6,6 +6,7 @@
 - ARCH003-BRAND-ISOLATION-VIOLATION: brand_guide.py 与 _brand_guide/*.py 禁止导入 poster / thesis_audit
 - ARCH004-FACADE-LINE-BUDGET: 门面文件行数预算约束
 - ARCH005-BROKEN-INTERNAL-IMPORT: 内部包相对导入完整性校验
+- ARCH006-CLI-HEAVY-TOPLEVEL-IMPORT: CLI 入口脚本禁止顶层导入重依赖（opt-in，经 check_cli_heavy_imports 启用）
 - 可选冷启动耗时测量（measure_cold_start）与 OASIS SARIF 2.1.0 报告导出
 """
 from __future__ import annotations
@@ -49,6 +50,51 @@ FACADE_LINE_BUDGETS: dict[str, int] = {
 }
 
 BRAND_ISOLATION_FORBIDDEN: frozenset[str] = frozenset({"poster", "thesis_audit"})
+
+
+def _discover_cli_entry_scripts(scripts_dir: Path) -> frozenset[str]:
+    """从 yf_design.py 的 COMMAND_GROUPS 中解析 CLI 入口脚本名（排除 __builtin__）。"""
+    entry_path = scripts_dir / "yf_design.py"
+    if not entry_path.is_file():
+        return frozenset()
+    try:
+        tree = ast.parse(entry_path.read_text(encoding="utf-8"), filename="yf_design.py")
+    except (OSError, SyntaxError):
+        return frozenset()
+
+    scripts: set[str] = set()
+    for node in tree.body:
+        target_name: str | None = None
+        value: ast.expr | None = None
+        if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            target_name = node.target.id
+            value = node.value
+        elif isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            target_name = node.targets[0].id
+            value = node.value
+        if target_name != "COMMAND_GROUPS" or value is None:
+            continue
+        try:
+            groups = ast.literal_eval(value)
+        except (ValueError, TypeError):
+            break
+        if isinstance(groups, (tuple, list)):
+            for group in groups:
+                if not isinstance(group, (tuple, list)) or len(group) < 2:
+                    continue
+                items = group[1]
+                if not isinstance(items, (tuple, list)):
+                    continue
+                for item in items:
+                    if isinstance(item, (tuple, list)) and len(item) >= 2:
+                        script = item[1]
+                        if isinstance(script, str) and script and script != "__builtin__":
+                            scripts.add(script)
+        break
+    return frozenset(scripts)
+
+
+CLI_ENTRY_SCRIPTS: frozenset[str] = _discover_cli_entry_scripts(SCRIPT_DIR)
 
 
 def _is_ignored_path(path: Path, root: Path) -> bool:
@@ -202,11 +248,66 @@ def _make_finding(
     }
 
 
+def audit_cli_heavy_imports(
+    scripts_dir: Path | str | None = None,
+    *,
+    entry_scripts: frozenset[str] | set[str] | None = None,
+) -> dict[str, Any]:
+    """扫描 CLI 入口脚本顶层导入中的重依赖，产出 ARCH006 报告。"""
+    root = Path(scripts_dir).resolve() if scripts_dir is not None else SCRIPT_DIR
+    if entry_scripts is not None:
+        targets = frozenset(entry_scripts)
+    else:
+        discovered = _discover_cli_entry_scripts(root)
+        targets = discovered if discovered else CLI_ENTRY_SCRIPTS
+
+    cli_heavy_imports: dict[str, list[str]] = {}
+    findings: list[dict[str, Any]] = []
+
+    for script_name in sorted(targets):
+        py_file = root / script_name
+        if not py_file.is_file():
+            continue
+        try:
+            source = py_file.read_text(encoding="utf-8")
+            tree = ast.parse(source, filename=script_name)
+        except (OSError, SyntaxError):
+            continue
+
+        mods_found: list[str] = []
+        for mod_name, lineno in _iter_top_level_imports(tree):
+            if mod_name in HEAVY_MODULES:
+                if mod_name not in mods_found:
+                    mods_found.append(mod_name)
+                findings.append(
+                    _make_finding(
+                        code="ARCH006-CLI-HEAVY-TOPLEVEL-IMPORT",
+                        severity="error",
+                        file_path=script_name,
+                        title="CLI 入口脚本存在顶层重依赖导入",
+                        detail=f"{script_name} 第 {lineno} 行顶层导入了重模块 '{mod_name}'。",
+                        line=lineno,
+                        fix="将重依赖改为函数内懒加载，以缩短 CLI 冷启动耗时并降低常驻内存。",
+                    )
+                )
+        if mods_found:
+            cli_heavy_imports[script_name] = mods_found
+
+    return {
+        "ok": len(findings) == 0,
+        "entry_scripts": sorted(targets),
+        "cli_heavy_imports": cli_heavy_imports,
+        "findings": findings,
+        "error_count": len(findings),
+    }
+
+
 def audit_architecture(
     scripts_dir: Path | str | None = None,
     *,
     include_cold_start: bool = False,
     sarif_out: Path | str | None = None,
+    check_cli_heavy_imports: bool = False,
 ) -> dict[str, Any]:
     """执行 yf-design 脚本目录全量 AST 架构守卫审计并可选导出 SARIF 2.1.0 报告。"""
     root = Path(scripts_dir).resolve() if scripts_dir is not None else SCRIPT_DIR
@@ -325,6 +426,11 @@ def audit_architecture(
                         )
                     )
 
+    cli_heavy_report = audit_cli_heavy_imports(root)
+    cli_heavy_imports = cli_heavy_report["cli_heavy_imports"]
+    if check_cli_heavy_imports:
+        findings.extend(cli_heavy_report["findings"])
+
     cold_start = measure_cold_start(root) if include_cold_start else None
 
     sarif_out_str: str | None = None
@@ -344,6 +450,7 @@ def audit_architecture(
         "package_count": package_count,
         "facade_lines": facade_lines,
         "heavy_imports_in_entry": heavy_imports_in_entry,
+        "cli_heavy_imports": cli_heavy_imports,
         "brand_isolation_ok": brand_isolation_ok,
         "cold_start": cold_start,
         "findings": findings,

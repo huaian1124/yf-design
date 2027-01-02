@@ -12,8 +12,14 @@ import warnings as py_warnings
 from pathlib import Path
 from typing import Any
 
-import numpy as np
-from scipy import stats
+class _LazyModule:
+    def __init__(self, name: str): self._name, self._mod = name, None
+    def _load(self):
+        if self._mod is None: import importlib; self._mod = importlib.import_module(self._name)
+        return self._mod
+    def __getattr__(self, attr: str): return getattr(self._load(), attr)
+np = _LazyModule("numpy")
+stats = _LazyModule("scipy.stats")
 
 
 def _clean_finite(values: Any) -> np.ndarray:

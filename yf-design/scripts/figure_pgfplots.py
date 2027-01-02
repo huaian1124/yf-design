@@ -10,14 +10,20 @@ import subprocess
 import sys
 from typing import Any
 
-import numpy as np
+class _LazyModule:
+    def __init__(self, name: str): self._name, self._mod = name, None
+    def _load(self):
+        if self._mod is None: import importlib; self._mod = importlib.import_module(self._name)
+        return self._mod
+    def __getattr__(self, attr: str): return getattr(self._load(), attr)
+np = _LazyModule("numpy")
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from _common import configure_utf8_stdio, count_pdf_pages, has_cjk, import_pymupdf, read_json
-import data_to_chart
+data_to_chart = _LazyModule("data_to_chart")
 import latex_builder
 from palette import ALL_PALETTES, colorblind_safe_series, resolve_theme
 

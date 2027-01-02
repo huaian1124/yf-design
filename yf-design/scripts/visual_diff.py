@@ -18,55 +18,55 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from _common import configure_utf8_stdio
-from _visual_diff.dom_diff import compare_dom_pages  # noqa: F401
-from _visual_diff.sarif_export import (
-    compare_result_to_findings as _compare_result_to_findings,
-    export_compare_sarif,
-    export_pdf_diff_sarif,
-    export_suite_sarif,
-)
-from _visual_diff.metrics import (  # noqa: F401
-    _AA_AMBER_RGB,
-    _DIFF_MAGENTA_RGB,
-    _NEIGHBOR_OFFSETS,
-    _PAD_CANVAS_RGB,
-    _RASTER_EXTS,
-    _SILENCED_TEAL_RGB,
-    _SKIP_DIR_NAMES,
-    _align_images,
-    _compute_delta_e76,
-    _compute_diff_fingerprints,
-    _compute_luminance,
-    _compute_windowed_ssim,
-    _detect_aa_in_single_image,
-    _detect_antialiasing_mask,
-    _format_diff_pct_label,
-    _load_ignore_file_rules,
-    _load_latin_font,
-    _load_rgb_image,
-    _parse_ignore_fingerprints,
-    _parse_ignore_regions,
-    _render_heatmap_png,
-    _rgb_slice_to_lab,
-    compare_images as _compare_images_impl,
-)
-from _visual_diff.report_html import (  # noqa: F401
-    _css_var_lines,
-    _format_run_axis_label,
-    _render_pdf_diff_report_html,
-    _render_regression_history_html,
-    _render_regression_report_html,
-    _render_trend_svg,
-)
-from _visual_diff.workflows import (  # noqa: F401
-    _extract_normalized_page_lines,
-    _safe_item_slug,
-    _scan_raster_tree,
-    approve_visual_baseline,
-    build_regression_history,
-    compare_directories as _compare_directories_impl,
-    compare_pdfs as _compare_pdfs_impl,
-)
+import importlib
+_LAZY_EXPORTS: dict[str, tuple[str, str]] = {
+    "compare_dom_pages": ("_visual_diff.dom_diff", "compare_dom_pages"),
+    "_compare_result_to_findings": ("_visual_diff.sarif_export", "compare_result_to_findings"),
+    "export_compare_sarif": ("_visual_diff.sarif_export", "export_compare_sarif"),
+    "export_pdf_diff_sarif": ("_visual_diff.sarif_export", "export_pdf_diff_sarif"),
+    "export_suite_sarif": ("_visual_diff.sarif_export", "export_suite_sarif"),
+    "_AA_AMBER_RGB": ("_visual_diff.metrics", "_AA_AMBER_RGB"),
+    "_DIFF_MAGENTA_RGB": ("_visual_diff.metrics", "_DIFF_MAGENTA_RGB"),
+    "_NEIGHBOR_OFFSETS": ("_visual_diff.metrics", "_NEIGHBOR_OFFSETS"),
+    "_PAD_CANVAS_RGB": ("_visual_diff.metrics", "_PAD_CANVAS_RGB"),
+    "_RASTER_EXTS": ("_visual_diff.metrics", "_RASTER_EXTS"),
+    "_SILENCED_TEAL_RGB": ("_visual_diff.metrics", "_SILENCED_TEAL_RGB"),
+    "_SKIP_DIR_NAMES": ("_visual_diff.metrics", "_SKIP_DIR_NAMES"),
+    "_align_images": ("_visual_diff.metrics", "_align_images"),
+    "_compute_delta_e76": ("_visual_diff.metrics", "_compute_delta_e76"),
+    "_compute_diff_fingerprints": ("_visual_diff.metrics", "_compute_diff_fingerprints"),
+    "_compute_luminance": ("_visual_diff.metrics", "_compute_luminance"),
+    "_compute_windowed_ssim": ("_visual_diff.metrics", "_compute_windowed_ssim"),
+    "_detect_aa_in_single_image": ("_visual_diff.metrics", "_detect_aa_in_single_image"),
+    "_detect_antialiasing_mask": ("_visual_diff.metrics", "_detect_antialiasing_mask"),
+    "_format_diff_pct_label": ("_visual_diff.metrics", "_format_diff_pct_label"),
+    "_load_ignore_file_rules": ("_visual_diff.metrics", "_load_ignore_file_rules"),
+    "_load_latin_font": ("_visual_diff.metrics", "_load_latin_font"),
+    "_load_rgb_image": ("_visual_diff.metrics", "_load_rgb_image"),
+    "_parse_ignore_fingerprints": ("_visual_diff.metrics", "_parse_ignore_fingerprints"),
+    "_parse_ignore_regions": ("_visual_diff.metrics", "_parse_ignore_regions"),
+    "_render_heatmap_png": ("_visual_diff.metrics", "_render_heatmap_png"),
+    "_rgb_slice_to_lab": ("_visual_diff.metrics", "_rgb_slice_to_lab"),
+    "_css_var_lines": ("_visual_diff.report_html", "_css_var_lines"),
+    "_format_run_axis_label": ("_visual_diff.report_html", "_format_run_axis_label"),
+    "_render_pdf_diff_report_html": ("_visual_diff.report_html", "_render_pdf_diff_report_html"),
+    "_render_regression_history_html": ("_visual_diff.report_html", "_render_regression_history_html"),
+    "_render_regression_report_html": ("_visual_diff.report_html", "_render_regression_report_html"),
+    "_render_trend_svg": ("_visual_diff.report_html", "_render_trend_svg"),
+    "_extract_normalized_page_lines": ("_visual_diff.workflows", "_extract_normalized_page_lines"),
+    "_safe_item_slug": ("_visual_diff.workflows", "_safe_item_slug"),
+    "_scan_raster_tree": ("_visual_diff.workflows", "_scan_raster_tree"),
+    "approve_visual_baseline": ("_visual_diff.workflows", "approve_visual_baseline"),
+    "build_regression_history": ("_visual_diff.workflows", "build_regression_history"),
+}
+def __getattr__(name: str) -> Any:
+    target = _LAZY_EXPORTS.get(name)
+    if target is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    mod_name, attr_name = target
+    value = getattr(importlib.import_module(mod_name), attr_name)
+    globals()[name] = value
+    return value
 
 
 def compare_images(
@@ -77,8 +77,10 @@ def compare_images(
     **kwargs: Any,
 ) -> dict[str, Any]:
     """感知像素级比对封装（100% 兼容原返回结构，支持可选 sarif_out 导出 SARIF 2.1.0）。"""
+    from _visual_diff.metrics import compare_images as _compare_images_impl
     res = _compare_images_impl(before_path, after_path, **kwargs)
     if sarif_out is not None:
+        from _visual_diff.sarif_export import export_compare_sarif
         res["sarif_out"] = export_compare_sarif(res, str(after_path), sarif_out)
     return res
 
@@ -92,8 +94,10 @@ def compare_directories(
     **kwargs: Any,
 ) -> dict[str, Any]:
     """目录级视觉回归套件封装（支持可选 sarif_out 导出 SARIF 2.1.0）。"""
+    from _visual_diff.workflows import compare_directories as _compare_directories_impl
     res = _compare_directories_impl(baseline_dir, current_dir, out_dir, **kwargs)
     if sarif_out is not None:
+        from _visual_diff.sarif_export import export_suite_sarif
         res["sarif_out"] = export_suite_sarif(res, sarif_out)
     return res
 
@@ -107,8 +111,10 @@ def compare_pdfs(
     **kwargs: Any,
 ) -> dict[str, Any]:
     """多页 PDF 视觉与文本双层回归封装（支持可选 sarif_out 导出 SARIF 2.1.0）。"""
+    from _visual_diff.workflows import compare_pdfs as _compare_pdfs_impl
     res = _compare_pdfs_impl(baseline_pdf, current_pdf, out_dir, **kwargs)
     if sarif_out is not None:
+        from _visual_diff.sarif_export import export_pdf_diff_sarif
         res["sarif_out"] = export_pdf_diff_sarif(res, str(current_pdf), sarif_out)
     return res
 
@@ -206,6 +212,7 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(res, ensure_ascii=False, indent=2))
         else:
             status_zh = "通过" if res["ok"] else "超限"
+            from _visual_diff.metrics import _format_diff_pct_label
             pct_str = _format_diff_pct_label(res["diff_pixels"], res["diff_pct"])
             print(
                 f"[visual_diff] {status_zh} | SSIM={res['ssim']:.4f} | "
@@ -282,6 +289,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "history":
+        from _visual_diff.workflows import build_regression_history
         res = build_regression_history(
             args.history_dir,
             args.out_dir,
@@ -308,6 +316,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.items
             else None
         )
+        from _visual_diff.workflows import approve_visual_baseline
         res = approve_visual_baseline(
             args.current_dir,
             args.baseline_dir,

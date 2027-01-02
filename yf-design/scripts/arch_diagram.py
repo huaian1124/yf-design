@@ -23,7 +23,7 @@ from typing import Any
 import urllib.request
 import xml.etree.ElementTree as ET
 
-from PIL import Image
+
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
@@ -2681,6 +2681,7 @@ def build_arch_diagram(
                 page.set_content(export_html, wait_until="load")
                 page.evaluate("() => document.fonts ? document.fonts.ready : Promise.resolve()")
                 if "png" in fmt_list:
+                    from PIL import Image
                     png_path = _artifact_path(base, ".png")
                     raw_png = page.screenshot(type="png", full_page=False)
                     with Image.open(BytesIO(raw_png)) as im:

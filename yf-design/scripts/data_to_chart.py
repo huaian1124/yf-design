@@ -14,18 +14,32 @@ from typing import Any
 import xml.etree.ElementTree as ET
 import zipfile
 
-import numpy as np
+class _LazyModule:
+    def __init__(self, name: str, attr: str | None = None): self._name, self._attr, self._mod = name, attr, None
+    def _load(self):
+        if self._mod is None:
+            import importlib
+            mod = importlib.import_module(self._name)
+            self._mod = getattr(mod, self._attr) if self._attr else mod
+        return self._mod
+    def __getattr__(self, attr: str): return getattr(self._load(), attr)
+np = _LazyModule("numpy")
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from _common import configure_utf8_stdio, has_cjk
-import figure_chart
+figure_chart = _LazyModule("figure_chart")
 import table_builder
-import viz_editorial
+viz_editorial = _LazyModule("viz_editorial")
 
-EDITORIAL_TYPES: frozenset[str] = frozenset(viz_editorial.EDITORIAL_CHART_TYPES)
+EDITORIAL_TYPES: frozenset[str] = frozenset({
+    "story_line", "bar_ranked", "waterfall", "lollipop", "dumbbell_delta", "bump",
+    "slope_story", "kpi_sparkgrid", "small_multiples", "marimekko", "fan_forecast",
+    "bullet_target", "cohort_heatmap", "stacked_bar_100", "sparkline_table",
+    "hex_tile_map", "treemap", "ridgeline",
+})
 SCIENTIFIC_TYPES: frozenset[str] = frozenset({
     "raincloud",
     "box",

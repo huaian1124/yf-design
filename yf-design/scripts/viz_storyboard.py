@@ -11,7 +11,7 @@ import re
 import sys
 from typing import Any
 
-from PIL import Image
+
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
@@ -23,7 +23,7 @@ from _common import (
     read_json,
 )
 from _spec_schema import prepare_runtime_spec
-import data_to_chart
+
 from palette import (
     check_wcag_contrast,
     ensure_contrast,
@@ -99,6 +99,7 @@ def _resolve_panel_chart_spec(
 
     raw_dp = panel.get("data_path")
     if raw_dp:
+        import data_to_chart
         dp = Path(str(raw_dp))
         if not dp.is_absolute() and base_dir is not None and (base_dir / dp).is_file():
             dp = base_dir / dp
@@ -811,6 +812,7 @@ def render_storyboard(
                 page.set_content(export_html, wait_until="load")
                 page.evaluate("() => document.fonts ? document.fonts.ready : Promise.resolve()")
                 if "png" in fmt_set:
+                    from PIL import Image
                     png_path = _artifact_path(out_base, ".png")
                     raw_png = page.screenshot(type="png", full_page=False)
                     with Image.open(BytesIO(raw_png)) as im:

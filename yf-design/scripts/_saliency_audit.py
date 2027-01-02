@@ -5,36 +5,40 @@ import math
 from pathlib import Path
 from typing import Any
 
-import numpy as np
-from PIL import Image, ImageDraw, ImageFont, ImageOps
+_CV2_SENTINEL = object()
+_CV2_MOD: Any = _CV2_SENTINEL
+_INFERNO_STOPS_CACHE: Any = None
+
 
 from _common import find_system_font, has_cjk
 
-try:
-    import cv2  # type: ignore[import-not-found]
-except ImportError:  # pragma: no cover - optional fallback path
-    cv2 = None  # type: ignore[assignment]
+def _get_cv2() -> Any:
+    global _CV2_MOD
+    if _CV2_MOD is _CV2_SENTINEL:
+        try:
+            import cv2 as _cv2  # type: ignore[import-not-found]
+            _CV2_MOD = _cv2
+        except ImportError:
+            _CV2_MOD = None
+    return _CV2_MOD
+
+def _get_inferno_stops() -> Any:
+    global _INFERNO_STOPS_CACHE
+    if _INFERNO_STOPS_CACHE is None:
+        import numpy as np
+        _INFERNO_STOPS_CACHE = np.array(_INFERNO_STOPS_RAW, dtype=np.float32)
+    return _INFERNO_STOPS_CACHE
 
 
 # 10-stop Inferno-inspired colormap anchors (RGB in 0..255) for pure-numpy fallback.
-_INFERNO_STOPS = np.array(
-    [
-        [0, 0, 4],
-        [27, 12, 65],
-        [74, 12, 107],
-        [120, 28, 109],
-        [165, 44, 96],
-        [207, 68, 70],
-        [237, 105, 37],
-        [251, 155, 6],
-        [247, 209, 61],
-        [252, 255, 164],
-    ],
-    dtype=np.float32,
+_INFERNO_STOPS_RAW: tuple[tuple[int, int, int], ...] = (
+    (0, 0, 4), (27, 12, 65), (74, 12, 107), (120, 28, 109), (165, 44, 96),
+    (207, 68, 70), (237, 105, 37), (251, 155, 6), (247, 209, 61), (252, 255, 164),
 )
 
 
 def _load_label_font(size: int = 13, *, cjk: bool = False):
+    from PIL import ImageFont
     font_path = find_system_font(cjk=cjk)
     if font_path is not None:
         try:
@@ -46,6 +50,7 @@ def _load_label_font(size: int = 13, *, cjk: bool = False):
 
 def _box_filter_3x3_numpy(arr: np.ndarray) -> np.ndarray:
     """Pure-numpy 3x3 box average with edge replication padding."""
+    import numpy as np
     padded = np.pad(arr, 1, mode="edge")
     return (
         padded[:-2, :-2]
@@ -62,6 +67,7 @@ def _box_filter_3x3_numpy(arr: np.ndarray) -> np.ndarray:
 
 def _gaussian_blur_numpy(arr: np.ndarray, *, sigma: float = 2.5, ksize: int = 9) -> np.ndarray:
     """Separable 2D Gaussian blur implemented with pure numpy."""
+    import numpy as np
     half = ksize // 2
     xs = np.arange(-half, half + 1, dtype=np.float64)
     kernel = np.exp(-(xs * xs) / (2.0 * sigma * sigma))
@@ -81,6 +87,8 @@ def _gaussian_blur_numpy(arr: np.ndarray, *, sigma: float = 2.5, ksize: int = 9)
 
 def _apply_inferno_colormap(norm_map: np.ndarray) -> np.ndarray:
     """Map a [0, 1] float32 saliency map to an RGB uint8 Inferno heatmap."""
+    import numpy as np
+    cv2 = _get_cv2()
     clipped = np.clip(norm_map, 0.0, 1.0)
     if cv2 is not None:
         gray_u8 = (clipped * 255.0).round().astype(np.uint8)
@@ -88,18 +96,22 @@ def _apply_inferno_colormap(norm_map: np.ndarray) -> np.ndarray:
         return cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
 
     # Pure-numpy piecewise linear interpolation across _INFERNO_STOPS.
-    n_seg = len(_INFERNO_STOPS) - 1
+    inferno_stops = _get_inferno_stops()
+    n_seg = len(inferno_stops) - 1
     scaled = clipped * n_seg
     idx0 = np.clip(np.floor(scaled).astype(np.int32), 0, n_seg - 1)
     idx1 = np.clip(idx0 + 1, 0, n_seg)
     frac = (scaled - idx0)[..., None]
-    rgb = _INFERNO_STOPS[idx0] * (1.0 - frac) + _INFERNO_STOPS[idx1] * frac
+    rgb = inferno_stops[idx0] * (1.0 - frac) + inferno_stops[idx1] * frac
     return np.clip(rgb.round(), 0, 255).astype(np.uint8)
 
 
 def _resize_saliency(arr: np.ndarray, width: int, height: int) -> np.ndarray:
     if arr.shape == (height, width):
         return arr
+    import numpy as np
+    from PIL import Image
+    cv2 = _get_cv2()
     if cv2 is not None:
         return cv2.resize(arr, (width, height), interpolation=cv2.INTER_LINEAR)
     pil_im = Image.fromarray(arr.astype(np.float32), mode="F")
@@ -114,6 +126,9 @@ def compute_saliency_map(
 ) -> tuple[np.ndarray, dict[str, Any]]:
     """计算单张图像的 Hou & Zhang (CVPR 2007) 频谱残差显著性热力图（归一化至 [0, 1]）。"""
     path = Path(image_path)
+    import numpy as np
+    from PIL import Image, ImageOps
+    cv2 = _get_cv2()
     if work_size < 16:
         raise ValueError("work_size 必须 >= 16。")
 
@@ -177,6 +192,7 @@ def _extract_top_focal_points(
 ) -> list[dict[str, Any]]:
     """使用非极大值抑制（NMS）提取前 top_k 个显著焦点中心。"""
     h, w = saliency.shape
+    import numpy as np
     if float(saliency.max()) <= 1e-6:
         return []
 
@@ -221,6 +237,8 @@ def _render_saliency_overlay(
     verdict: str,
 ) -> Path:
     """渲染叠加显著性热力图、编号焦点准星 (#1/#2/#3) 与底部图例栏的 PNG。"""
+    import numpy as np
+    from PIL import Image, ImageDraw
     blend_alpha = max(0.0, min(1.0, float(alpha)))
     with Image.open(image_path) as raw:
         base_rgb = np.asarray(raw.convert("RGB"), dtype=np.float32)
@@ -348,6 +366,7 @@ def audit_visual_saliency(
 ) -> dict[str, Any]:
     """执行视觉显著性与焦点层级审计，返回焦点分布指标、评分、结论及可选热力图路径。"""
     path = Path(image_path)
+    import numpy as np
     saliency, meta = compute_saliency_map(path)
     h, w = saliency.shape
     total_energy = float(saliency.sum())

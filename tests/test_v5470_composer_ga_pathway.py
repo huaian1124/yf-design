@@ -1,12 +1,12 @@
 """v5.47.0 Pillar 3 验收测试：pathway SVG/spec 无缝嵌入 Graphical Abstract 与复合图组图器。"""
 from __future__ import annotations
 
+from contextlib import contextmanager
 import sys
 import tempfile
 import types
 import unittest
 from pathlib import Path
-from unittest import mock
 
 from PIL import Image, ImageDraw
 
@@ -32,6 +32,21 @@ _SAMPLE_SVG = (
     '  <text x="510" y="106" text-anchor="middle" font-family="sans-serif" font-size="16" fill="#6E3B14">Response</text>\n'
     '</svg>'
 )
+
+
+@contextmanager
+def _patch_single_module(name: str, mod: types.ModuleType):
+    """仅替换单个 sys.modules 条目，避免 mock.patch.dict 退出时误删懒加载的 numpy/matplotlib C 扩展。"""
+    sentinel = object()
+    prev = sys.modules.get(name, sentinel)
+    sys.modules[name] = mod
+    try:
+        yield
+    finally:
+        if prev is sentinel:
+            sys.modules.pop(name, None)
+        else:
+            sys.modules[name] = prev
 
 
 def _write_png(path: Path, size: tuple[int, int] = (600, 300), color: tuple[int, int, int] = (232, 241, 250)) -> Path:
@@ -112,7 +127,7 @@ class V5470ComposerGaPathwayTests(unittest.TestCase):
 
         fake_mod.render_pathway_svg = _fake_render_pathway_svg  # type: ignore[attr-defined]
 
-        with tempfile.TemporaryDirectory() as td, mock.patch.dict(sys.modules, {"pathway_diagram": fake_mod}):
+        with tempfile.TemporaryDirectory() as td, _patch_single_module("pathway_diagram", fake_mod):
             root = Path(td)
             pw_spec = {"nodes": [{"id": "A"}, {"id": "B"}], "edges": [{"src": "A", "dst": "B"}]}
             html_str, counts = academic_poster._build_ga_html(
@@ -157,7 +172,7 @@ class V5470ComposerGaPathwayTests(unittest.TestCase):
 
         fake_mod.render_pathway_diagram = _fake_render_pathway_diagram  # type: ignore[attr-defined]
 
-        with tempfile.TemporaryDirectory() as td, mock.patch.dict(sys.modules, {"pathway_diagram": fake_mod}):
+        with tempfile.TemporaryDirectory() as td, _patch_single_module("pathway_diagram", fake_mod):
             root = Path(td)
             svg_file = root / "direct_pathway.svg"
             svg_file.write_text(_SAMPLE_SVG, encoding="utf-8")
@@ -210,7 +225,7 @@ class V5470ComposerGaPathwayTests(unittest.TestCase):
 
         fake_mod.render_pathway_diagram = _fake_render_pathway_diagram  # type: ignore[attr-defined]
 
-        with tempfile.TemporaryDirectory() as td, mock.patch.dict(sys.modules, {"pathway_diagram": fake_mod}):
+        with tempfile.TemporaryDirectory() as td, _patch_single_module("pathway_diagram", fake_mod):
             root = Path(td)
             spec = {
                 "journal": "nature-single",
