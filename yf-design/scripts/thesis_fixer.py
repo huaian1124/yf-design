@@ -8,21 +8,31 @@ import html
 import json
 from pathlib import Path
 import re
-import shutil
 import sys
-import tempfile
 from typing import Any
-import zipfile
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-import _cjk_typography
-import docx_builder
 from palette import build_poster_palette, build_semantic_tokens, resolve_theme
-import thesis_audit
-import thesis_presets
+
+_LAZY_EXPORTS: tuple[str, ...] = (
+    "docx_builder",
+    "thesis_audit",
+    "thesis_presets",
+    "_cjk_typography",
+)
+
+
+def __getattr__(name: str) -> Any:
+    """PEP 562 lazy re-export for heavy sibling modules."""
+    if name in _LAZY_EXPORTS:
+        import importlib
+        mod = importlib.import_module(name)
+        globals()[name] = mod
+        return mod
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 _W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 _M_NS = "http://schemas.openxmlformats.org/officeDocument/2006/math"
@@ -91,6 +101,8 @@ def _is_valid_inline_latex(expr: str) -> bool:
 
 def _is_mathtype_toggle_span(text: str, start: int, end: int) -> bool:
     """判断给定字符区间是否位于合法 MathType Toggle TeX \\[ ... \\] 内部。"""
+    import thesis_audit
+
     for m in thesis_audit._MATHTYPE_TOGGLE_TEX_RE.finditer(text):
         if m.start() <= start and end <= m.end():
             return True
@@ -99,6 +111,8 @@ def _is_mathtype_toggle_span(text: str, start: int, end: int) -> bool:
 
 def _convert_latex_to_omml_strict(expr: str) -> Any | None:
     """调用 docx_builder._latex_to_omml_element 生成 OMML；失败或退化为纯文本时返回 None 以保留原文。"""
+    import docx_builder
+
     clean_expr = docx_builder._normalize_latex_for_omml(expr)
     if not clean_expr:
         return None
@@ -146,6 +160,7 @@ def _replace_paragraph_with_block_omml(
 ) -> None:
     """将裸露块级公式原位替换为出版级居中 OMML（正文流带编号时升级为对称三列居中公式表 [1272, 6528, 1272]）。"""
     import copy
+    import docx_builder
     from docx.enum.table import WD_TABLE_ALIGNMENT
     from docx.enum.text import WD_ALIGN_PARAGRAPH
     from docx.oxml.ns import qn
@@ -215,6 +230,7 @@ def _replace_paragraph_with_block_omml(
 def _heal_inline_math_in_paragraph(p: Any) -> int:
     """原位将段落中合法行内 $...$（及嵌套 $$...$$）LaTeX 替换为原生 <m:oMath>，跳过货币与 \\[...\\]。"""
     import copy
+    import thesis_audit
     from docx.oxml.ns import qn
 
     full_text = p.text or ""
@@ -305,6 +321,9 @@ def _heal_inline_math_in_paragraph(p: Any) -> int:
 
 def _heal_raw_latex_equations(doc: Any) -> int:
     """扫描并原位自愈文档中的裸露 LaTeX 块级与行内公式，返回成功转换的公式总数。"""
+    import docx_builder
+    import thesis_audit
+
     if not docx_builder._find_pandoc_exe():
         return 0
 
@@ -702,6 +721,7 @@ def _build_manual_comment_plan(
     mid_report: dict[str, Any],
 ) -> list[dict[str, str]]:
     """根据中检报告中不可机修的 error/warn 问题，为每条规划精准 DOCX 批注锚点与审阅意见。"""
+    import zipfile
     from lxml import etree
 
     with zipfile.ZipFile(docx_path, "r") as zf:
@@ -895,7 +915,12 @@ def fix_docx(
     author: str = "yf-design-fixer",
 ) -> dict[str, Any]:
     """对存量 Word (.docx) 论文执行 7 步无损自动修复闭环、挂载原位审阅批注并输出前后对比报告。"""
+    import shutil
+    import tempfile
     import docx
+    import docx_builder
+    import thesis_audit
+    import thesis_presets
     from docx.oxml import OxmlElement
     from docx.oxml.ns import qn
     from docx.shared import Cm
@@ -1204,6 +1229,8 @@ def fix_docx(
     }
     cjk_typography_fixed = 0
     if fix_cjk:
+        import _cjk_typography
+
         in_refs_cjk = False
         for p in doc.paragraphs:
             raw_p_text = (p.text or "").strip()
@@ -1413,6 +1440,8 @@ def render_fix_comparison_html(
     title: str | None = None,
 ) -> Path:
     """生成零外部 CDN、深浅双模式 WCAG ≥4.85:1 对照校色的离线修复前后对比报告 HTML。"""
+    import thesis_audit
+
     out_path = Path(out_html).resolve()
     out_path.parent.mkdir(parents=True, exist_ok=True)
 

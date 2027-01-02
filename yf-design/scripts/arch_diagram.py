@@ -15,13 +15,13 @@ import math
 import os
 from pathlib import Path
 import re
-import shutil
+import importlib
 import subprocess
 import sys
-import tempfile
+
 from typing import Any
-import urllib.request
-import xml.etree.ElementTree as ET
+
+
 
 
 
@@ -167,6 +167,7 @@ def _find_tectonic_binary(project_dir: Path | None = None) -> str | None:
             cand = root / rel
             if cand.is_file():
                 return str(cand)
+    shutil = __import__("shutil")
     found = shutil.which("tectonic")
     if found:
         return found
@@ -179,6 +180,7 @@ def _find_tectonic_binary(project_dir: Path | None = None) -> str | None:
 def _build_tex_env() -> dict[str, str]:
     env = dict(os.environ)
     if not env.get("HTTPS_PROXY") and not env.get("https_proxy"):
+        import urllib.request
         proxies = urllib.request.getproxies()
         https_p = proxies.get("https") or proxies.get("http")
         http_p = proxies.get("http") or https_p
@@ -1352,6 +1354,7 @@ def _build_system_drawio(
     pal: dict[str, Any],
 ) -> str:
     """生成标准 diagrams.net / VS Code Draw.io 可直接二次拖拽编辑的 mxGraph XML。"""
+    import xml.etree.ElementTree as ET
     w = layout["width"]
     h = layout["height"]
     mxfile = ET.Element(
@@ -2095,6 +2098,7 @@ def _build_neural_drawio(
     pal: dict[str, Any],
 ) -> str:
     """将 2.5D 神经网络架构图同步导出为可编辑 `.drawio` mxGraph XML。"""
+    import xml.etree.ElementTree as ET
     w = layout["width"]
     h = layout["height"]
     mxfile = ET.Element(
@@ -2568,6 +2572,8 @@ def _build_export_canvas_html(svg_text: str, width: int, height: int, bg: str) -
 
 def _compile_tikz_with_tectonic(tex_path: Path, target_pdf: Path) -> dict[str, Any]:
     """调用本机 Tectonic 真编译 TikZ `.tex` 为独立单页 `*_tikz.pdf`。"""
+    import shutil
+    import tempfile
     exe = _find_tectonic_binary(tex_path.parent)
     if not exe:
         return {
@@ -2837,6 +2843,18 @@ def main(argv: list[str] | None = None) -> int:
     else:
         print(f"[{res['mode']}] {res['width']}x{res['height']} -> {res['outputs']}")
     return 0
+
+
+def __getattr__(name: str) -> Any:
+    if name == "ET":
+        val = importlib.import_module("xml.etree.ElementTree")
+        globals()[name] = val
+        return val
+    if name in {"urllib", "shutil", "tempfile"}:
+        val = importlib.import_module(name)
+        globals()[name] = val
+        return val
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 if __name__ == "__main__":

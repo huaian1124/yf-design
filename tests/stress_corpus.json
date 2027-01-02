@@ -280,6 +280,16 @@
       "fix_summary": "回退 OKLCH 时保持 colorSpace 语义一致；显式 --design-md 优先于简报内嵌 seed；为 image_to_psd/latex_builder/docx_builder/ui_audit 补齐 PEP 562 懒代理",
       "test_id": "test_cor_028_dtcg2025_designmd_and_lazy_compat",
       "severity": "P0"
+    },
+    {
+      "id": "COR-029",
+      "version": "5.58.0",
+      "category": "perf_arch_runtime",
+      "symptom": "多品牌 Resolver 中 brand modifier 同时合并 light+dark 导致非默认品牌切换 theme=light/dark 无效；ui_refiner PEP 562 瘦身遗漏 _REFINER_IDREF_ATTRS 导出",
+      "root_cause": "export_multi_brand_resolver 将同品牌 light/dark 同时附加在 brand 末尾且置于 theme 之后；_REFINER_IDREF_ATTRS 改为函数后未在 __getattr__ 中转发",
+      "fix_summary": "改为 core->brand(light)->theme(dark中性面保品牌色)->variant(精确组合) 正交解析序，并在 ui_refiner.__getattr__ 补齐 _REFINER_IDREF_ATTRS",
+      "test_id": "test_cor_029_multi_brand_resolver_orthogonality_and_refiner_lazy",
+      "severity": "P1"
     }
   ]
 }

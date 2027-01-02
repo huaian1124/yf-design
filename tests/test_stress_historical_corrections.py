@@ -888,6 +888,37 @@ class TestHistoricalCorrectionsStress(unittest.TestCase):
         self.assertTrue(hasattr(image_to_psd, "urllib"))
         self.assertTrue(hasattr(image_to_psd, "write_artifact"))
 
+    def test_cor_029_multi_brand_resolver_orthogonality_and_refiner_lazy(self) -> None:
+        from _ui_kit.dtcg_resolver import resolve_dtcg_resolver
+        from _ui_kit.multi_brand import build_multi_brand_matrix
+        import ui_refiner
+
+        # 1) 多品牌 Resolver 中非默认品牌切换 light/dark 必须产生不同表面色且保留品牌强调色
+        with tempfile.TemporaryDirectory() as tmp:
+            res = build_multi_brand_matrix(
+                [
+                    {"id": "celadon", "name": "Celadon", "seed": "#1F5E51"},
+                    {"id": "amber", "name": "Amber", "seed": "#B45309"},
+                ],
+                Path(tmp) / "mb",
+            )
+            rpath = Path(res["resolver_json"])
+            amb_l = resolve_dtcg_resolver(rpath, contexts={"brand": "amber", "theme": "light"})
+            amb_d = resolve_dtcg_resolver(rpath, contexts={"brand": "amber", "theme": "dark"})
+            cel_d = resolve_dtcg_resolver(rpath, contexts={"brand": "celadon", "theme": "dark"})
+            self.assertNotEqual(
+                amb_l["tokens"]["semantic"]["bg"]["$value"],
+                amb_d["tokens"]["semantic"]["bg"]["$value"],
+            )
+            self.assertNotEqual(
+                amb_d["tokens"]["semantic"]["accent"]["$value"],
+                cel_d["tokens"]["semantic"]["accent"]["$value"],
+            )
+
+        # 2) ui_refiner PEP 562 必须完整兼容 _REFINER_IDREF_ATTRS 符号导出
+        self.assertIn("aria-owns", ui_refiner._REFINER_IDREF_ATTRS)
+        self.assertIn("aria-labelledby", ui_refiner._REFINER_IDREF_ATTRS)
+
 
 if __name__ == "__main__":
     unittest.main()

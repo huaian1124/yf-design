@@ -6,80 +6,80 @@ import base64
 from contextlib import nullcontext
 import html
 import json
-import mimetypes
+import importlib
 from pathlib import Path
 import re
 import sys
-import tempfile
+# tempfile imported lazily on demand
 from typing import Any
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
-from _spec_schema import prepare_runtime_spec
-import aesthetic_audit
-import brand_kit
-import extract_palette
+# Heavy stdlib/sibling imports are loaded lazily via PEP 562 __getattr__ and in-function imports.
+_TEMPLATE_KEYS: tuple[str, ...] = ("academic-poster", "event-poster", "product-launch", "recruit-poster", "social-cover")
+_SVG_STYLES: tuple[str, ...] = ("hexagon", "monogram", "circle-badge", "minimal-grid", "diamond", "golden-spiral", "interlock-knot", "bauhaus-grid", "architect-arch", "prism-fold", "seal-stamp", "orbital-ring")
+VDP_TEMPLATES: tuple[str, ...] = ("conference-badge", "certificate", "sku-price-tag", "vip-invite")
 import palette
-import poster
-import qr_svg
+# poster imported lazily on demand
+# qr_svg imported lazily on demand
 
 
-from _poster_factory._core import (
-    PLATFORM_ALIASES,
-    TEMPLATES,
-    VDP_TEMPLATES,
-    _XML_DECL_RE,
-    _strip_xml_decl,
-    _set_svg_dimensions,
-    _ensure_contrast,
-    resolve_poster_theme,
-    _build_inline_qr_svg,
-    _pick_accent_button_colors,
-    _build_inline_brand_svg,
-    _esc,
-    _image_to_data_uri,
-    _namespace_chart_svg,
-    _render_embedded_editorial_chart,
-    _collect_prepress_swatches,
-    _normalize_meta,
-    _normalize_metric_item,
-    _normalize_metrics,
-    _base_document,
-    _build_studio_backdrop,
-    _adapt_cta_without_qr,
-    _split_highlight_item,
+_CORE_LAZY_EXPORTS: tuple[str, ...] = (
+    "PLATFORM_ALIASES",
+    "TEMPLATES",
+    "VDP_TEMPLATES",
+    "_XML_DECL_RE",
+    "_strip_xml_decl",
+    "_set_svg_dimensions",
+    "_ensure_contrast",
+    "resolve_poster_theme",
+    "_build_inline_qr_svg",
+    "_pick_accent_button_colors",
+    "_build_inline_brand_svg",
+    "_esc",
+    "_image_to_data_uri",
+    "_namespace_chart_svg",
+    "_render_embedded_editorial_chart",
+    "_collect_prepress_swatches",
+    "_normalize_meta",
+    "_normalize_metric_item",
+    "_normalize_metrics",
+    "_base_document",
+    "_build_studio_backdrop",
+    "_adapt_cta_without_qr",
+    "_split_highlight_item",
 )
-from _poster_factory.campaign import (
-    _clip_campaign_text,
-    _resolve_campaign_colors,
-    _campaign_color_vars_css,
-    _render_campaign_wechat_header,
-    _render_campaign_video_cover,
-    _render_campaign_social_square,
-    _render_campaign_mobile_story,
-    _load_overview_font,
-    _build_campaign_overview,
-    run_campaign_pipeline,
+_CAMPAIGN_LAZY_EXPORTS: tuple[str, ...] = (
+    "_clip_campaign_text",
+    "_resolve_campaign_colors",
+    "_campaign_color_vars_css",
+    "_render_campaign_wechat_header",
+    "_render_campaign_video_cover",
+    "_render_campaign_social_square",
+    "_render_campaign_mobile_story",
+    "_load_overview_font",
+    "_build_campaign_overview",
+    "run_campaign_pipeline",
 )
-from _poster_factory.spot_prepress import (
-    SPOT_PRESETS,
-    build_spot_overprint_pdf,
-    inspect_spot_channels,
-    load_spot_regions_json,
+_SPOT_LAZY_EXPORTS: tuple[str, ...] = (
+    "SPOT_PRESETS",
+    "build_spot_overprint_pdf",
+    "inspect_spot_channels",
+    "load_spot_regions_json",
 )
-from _poster_factory.vdp import (
-    _VDP_SPECS,
-    _default_vdp_records,
-    _load_vdp_records,
-    _vdp_pick,
-    _build_vdp_qr_svg,
-    _vdp_common_css,
-    _render_vdp_card_html,
-    _draw_crop_marks_on_page,
-    _export_vdp_pdfs,
-    build_vdp_batch,
+_VDP_LAZY_EXPORTS: tuple[str, ...] = (
+    "_VDP_SPECS",
+    "_default_vdp_records",
+    "_load_vdp_records",
+    "_vdp_pick",
+    "_build_vdp_qr_svg",
+    "_vdp_common_css",
+    "_render_vdp_card_html",
+    "_draw_crop_marks_on_page",
+    "_export_vdp_pdfs",
+    "build_vdp_batch",
 )
 
 
@@ -91,6 +91,7 @@ def _render_event_poster(
     theme: dict[str, Any] | None = None,
 ) -> str:
     eyebrow = str(spec.get("eyebrow") or spec.get("kicker") or spec.get("brand") or "").strip()
+    from _poster_factory._core import _base_document, _build_inline_brand_svg, _build_inline_qr_svg, _esc, _normalize_meta, _render_embedded_editorial_chart
     title = str(spec.get("title") or "秩序与留白\n当代出版设计展").strip()
     subtitle = str(spec.get("subtitle") or "聚焦字体排印、纸张触感与信息层级重构，邀请六位一线装帧设计师现场对谈。").strip()
     cta = str(spec.get("cta") or "现场凭预约码入场 · 免费开放").strip()
@@ -304,6 +305,7 @@ def _render_academic_poster(
     *,
     theme: dict[str, Any] | None = None,
 ) -> str:
+    from _poster_factory._core import _base_document, _build_inline_qr_svg, _esc, _normalize_metrics, _render_embedded_editorial_chart
     conference = str(spec.get("eyebrow") or spec.get("kicker") or spec.get("conference") or spec.get("brand") or "").strip()
     title = str(spec.get("title") or "基于多尺度时频注意力网络的非平稳微弱信号重构方法").strip()
     authors = str(spec.get("authors") or "林清、周明远、沈知行").strip()
@@ -562,6 +564,7 @@ def _render_product_launch(
     theme: dict[str, Any] | None = None,
 ) -> str:
     eyebrow = str(spec.get("eyebrow") or spec.get("kicker") or spec.get("brand") or "").strip()
+    from _poster_factory._core import _base_document, _build_inline_brand_svg, _build_inline_qr_svg, _esc, _image_to_data_uri, _normalize_metrics, _render_embedded_editorial_chart
     title = str(spec.get("title") or "声场校准仪 S4\n桌面级参考声学").strip()
     subtitle = str(spec.get("subtitle") or "全铝一体切削声腔与双核实时补偿芯片，让书房与录音棚拥有一致的平直频响。").strip()
     cta = str(spec.get("cta") or "首发预约开启 · 享三年原厂质保").strip()
@@ -878,6 +881,7 @@ def _render_social_cover(
     theme: dict[str, Any] | None = None,
 ) -> str:
     eyebrow = str(spec.get("eyebrow") or spec.get("kicker") or spec.get("brand") or "").strip()
+    from _poster_factory._core import _base_document, _build_inline_brand_svg, _build_inline_qr_svg, _esc, _normalize_meta, _normalize_metric_item
     title = str(spec.get("title") or "用感知色板与容器查询\n重塑多端封面体系").strip()
     subtitle = str(spec.get("subtitle") or "一套源稿自适应公众号横幅、小红书竖图与开源项目卡片。").strip()
     cta = str(spec.get("cta") or "阅读完整指南").strip()
@@ -1202,6 +1206,7 @@ def _render_recruit_poster(
     theme: dict[str, Any] | None = None,
 ) -> str:
     eyebrow = str(spec.get("eyebrow") or spec.get("kicker") or spec.get("brand") or "").strip()
+    from _poster_factory._core import _base_document, _build_inline_qr_svg, _esc
     title = str(spec.get("title") or "与我们共建\n开放视觉工具链").strip()
     subtitle = str(spec.get("subtitle") or "寻找兼具工程落地能力与版式审美判断的同伴，一起打磨真正好用的开源创作工具。").strip()
     deadline = str(spec.get("deadline") or "投递截止：2026.10.31").strip()
@@ -1423,6 +1428,7 @@ def generate_poster_html(
     extracted_out: Path | None = None,
 ) -> dict[str, Any]:
     """根据模板与结构化规格生成离线零 Tailwind 响应式海报 HTML 源稿（支持外部主题与参考图抽色）。"""
+    from _poster_factory._core import TEMPLATES, resolve_poster_theme
     template_key = str(spec.get("template") or "event-poster").strip().lower()
     if template_key not in TEMPLATES:
         raise ValueError(f"未知海报模板 {template_key!r}，可选：{', '.join(TEMPLATES)}")
@@ -1494,6 +1500,8 @@ def _resolve_targets(
     sizes: Any = None,
     platforms: Any = None,
 ) -> list[tuple[str | None, poster.Size]]:
+    from _poster_factory._core import PLATFORM_ALIASES, TEMPLATES
+    import poster
     targets: list[tuple[str | None, poster.Size]] = []
     if platforms:
         plat_list = [p.strip().lower() for p in (platforms.split(",") if isinstance(platforms, str) else platforms) if str(p).strip()]
@@ -1537,6 +1545,10 @@ def build_poster_package(
     crop_marks: bool = False,
 ) -> dict[str, Any]:
     """生成海报源稿并在单次 Chromium 实例内批量渲染多尺寸/多平台交付物与审美/灰度门禁。"""
+    from _poster_factory._core import TEMPLATES, _collect_prepress_swatches, resolve_poster_theme
+    from _spec_schema import prepare_runtime_spec
+    import aesthetic_audit
+    import poster
     spec, _spec_aliases, _spec_warnings = prepare_runtime_spec("poster", spec)
     out_root = Path(out_dir).resolve()
     out_root.mkdir(parents=True, exist_ok=True)
@@ -1727,6 +1739,7 @@ def run_product_flow(
     fg_rect: tuple[int, int, int, int] | None = None,
 ) -> dict[str, Any]:
     """商品实拍原图一键全套交付：离线去色溢抠图 -> 自动抽色 -> 物理双层阴影实景合成 -> 2K 新品海报+分组 PSD+3mm 印前 -> 3 页社媒卡片。"""
+    from _poster_factory._core import _build_studio_backdrop, _split_highlight_item, resolve_poster_theme
     import image_to_psd
 
     src_path = Path(product_image)
@@ -1894,7 +1907,7 @@ def _spec_from_args(args: argparse.Namespace) -> dict[str, Any]:
 
 
 def _add_spec_arguments(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--template", choices=sorted(TEMPLATES.keys()), help="内置模板名")
+    parser.add_argument("--template", choices=list(_TEMPLATE_KEYS), help="内置模板名")
     parser.add_argument("--spec", type=Path, help="可选结构化规格 JSON 文件路径")
     parser.add_argument("--title", help="海报主标题")
     parser.add_argument("--subtitle", help="海报副标题")
@@ -1907,10 +1920,11 @@ def _add_spec_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--font-style", choices=sorted(palette.FONT_PRESETS.keys()), help="三轨字体预设")
     parser.add_argument("--qr-url", help="内联 ISO 矢量 QR 码目标链接")
     parser.add_argument("--brand", help="内联零 API 几何品牌 SVG 名称")
-    parser.add_argument("--brand-style", choices=brand_kit.SVG_STYLES, help="品牌几何 SVG 风格")
+    parser.add_argument("--brand-style", choices=_SVG_STYLES, help="品牌几何 SVG 风格")
 
 
 def main(argv: list[str] | None = None) -> int:
+    import poster
     parser = argparse.ArgumentParser(description="yf-design 高审美海报与多平台社媒封面工厂")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
@@ -2014,6 +2028,7 @@ def main(argv: list[str] | None = None) -> int:
 
     args = parser.parse_args(argv)
     if args.cmd == "list":
+        from _poster_factory._core import PLATFORM_ALIASES, TEMPLATES
         print(json.dumps({"templates": TEMPLATES, "platforms": PLATFORM_ALIASES}, ensure_ascii=False, indent=2))
         return 0
     if args.cmd == "generate":
@@ -2083,6 +2098,7 @@ def main(argv: list[str] | None = None) -> int:
                 raise ValueError("--spec JSON 须为对象。")
             spec_obj = raw_spec
         hl_list = [x.strip() for x in str(args.highlights or "").split("|") if x.strip()]
+        from _poster_factory.campaign import run_campaign_pipeline
         res = run_campaign_pipeline(
             args.photo_image,
             args.out_dir,
@@ -2121,6 +2137,7 @@ def main(argv: list[str] | None = None) -> int:
         pal = spec.get("palette")
         init_theme = None
         if args.theme is not None:
+            from _poster_factory._core import resolve_poster_theme
             init_theme, _, _ = resolve_poster_theme(
                 font_style=spec.get("font_style"),
                 theme_path=args.theme,
@@ -2137,6 +2154,7 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return 0 if res["ok"] else 1
     if args.cmd == "vdp-merge":
+        from _poster_factory.vdp import build_vdp_batch
         res = build_vdp_batch(
             args.out_dir,
             template=args.template,
@@ -2154,6 +2172,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"  A4 拼版印刷 PDF：{res['imposed_a4_pdf']}")
         return 0 if res["ok"] else 1
     if args.cmd == "spot-prepress":
+        from _poster_factory.spot_prepress import build_spot_overprint_pdf, load_spot_regions_json
         regions = load_spot_regions_json(args.spec)
         res = build_spot_overprint_pdf(
             args.src,
@@ -2172,6 +2191,22 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"  打样对照图：{res['proof_png']}")
         return 0 if res["ok"] else 1
     return 1
+
+
+def __getattr__(name: str) -> Any:
+    if name in {"mimetypes", "tempfile", "aesthetic_audit", "brand_kit", "extract_palette", "poster", "qr_svg"}:
+        return importlib.import_module(name)
+    if name == "prepare_runtime_spec":
+        return getattr(importlib.import_module("_spec_schema"), name)
+    if name in _CORE_LAZY_EXPORTS:
+        return getattr(importlib.import_module("_poster_factory._core"), name)
+    if name in _CAMPAIGN_LAZY_EXPORTS:
+        return getattr(importlib.import_module("_poster_factory.campaign"), name)
+    if name in _SPOT_LAZY_EXPORTS:
+        return getattr(importlib.import_module("_poster_factory.spot_prepress"), name)
+    if name in _VDP_LAZY_EXPORTS:
+        return getattr(importlib.import_module("_poster_factory.vdp"), name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 if __name__ == "__main__":

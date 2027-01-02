@@ -5,14 +5,12 @@
 from __future__ import annotations
 
 import argparse
-import base64
 import html
 import json
 import math
 from pathlib import Path
 import re
 import sys
-import tempfile
 from typing import Any
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -20,14 +18,30 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from _common import configure_utf8_stdio, count_pdf_pages, import_pymupdf, open_browser
-from _spec_schema import prepare_runtime_spec
-import aesthetic_audit
-import figure_chart
-import gbt7714
 import palette as palette_mod
-import paper_ingest
-import pdf_builder
-import qr_svg
+
+_LAZY_EXPORTS: tuple[str, ...] = (
+    "prepare_runtime_spec",
+    "aesthetic_audit",
+    "figure_chart",
+    "gbt7714",
+    "paper_ingest",
+    "pdf_builder",
+    "qr_svg",
+)
+
+
+def __getattr__(name: str) -> Any:
+    """PEP 562 lazy re-export for heavy sibling modules and runtime spec helper."""
+    if name == "prepare_runtime_spec":
+        from _spec_schema import prepare_runtime_spec as _val
+    elif name in _LAZY_EXPORTS:
+        import importlib
+        _val = importlib.import_module(name)
+    else:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    globals()[name] = _val
+    return _val
 
 # 6 套顶会精确物理毫米尺寸预设
 CONFERENCE_PRESETS: dict[str, dict[str, Any]] = {
@@ -129,6 +143,8 @@ def _render_rich_text(text: str) -> str:
             code_txt = m.group("code_tok")[1:-1]
             out.append(f'<code class="inline-code">{html.escape(code_txt)}</code>')
         elif m.group("math_tok"):
+            import pdf_builder
+
             expr = m.group("math_tok")[1:-1]
             math_html = pdf_builder._render_math_tokens(html.escape(expr))
             out.append(f'<span class="math-inline">{math_html}</span>')
@@ -146,6 +162,8 @@ def _render_rich_text(text: str) -> str:
 
 def _render_display_math(expr: str) -> str:
     """调用 pdf_builder 离线公式引擎渲染块级 LaTeX 数学表达式（自动剥离 \\label{...}）。"""
+    import pdf_builder
+
     cleaned = str(expr or "").strip()
     if cleaned.startswith("$$") and cleaned.endswith("$$") and len(cleaned) >= 4:
         cleaned = cleaned[2:-2].strip()
@@ -157,6 +175,8 @@ def _render_display_math(expr: str) -> str:
 
 def _encode_image_data_uri(path: Path) -> str:
     """将本地图片编码为离线 Base64 Data URI，保障单文件 HTML 零外链。"""
+    import base64
+
     mime = _IMAGE_MIMES.get(path.suffix.lower(), "image/png")
     b64 = base64.b64encode(path.read_bytes()).decode("ascii")
     return f"data:{mime};base64,{b64}"
@@ -185,6 +205,9 @@ def _resolve_banner_bg(theme: dict[str, Any]) -> tuple[str, str]:
 
 def _render_qr_inline_svg(url: str, *, palette_name: str, fg_hex: str) -> str:
     """复用 qr_svg 生成高对比白底安全静区矢量 QR 码并内联为 SVG 字符串。"""
+    import tempfile
+    import qr_svg
+
     with tempfile.TemporaryDirectory(prefix="yf-ap-qr-") as td:
         tmp_svg = Path(td) / "qr.svg"
         qr_svg.generate_qr_svg(
@@ -210,6 +233,8 @@ def _render_inline_chart(
     idx: int,
 ) -> str:
     """现场调用 figure_chart 以 300 DPI 渲染内联科研图表并返回 Base64 Data URI。"""
+    import figure_chart
+
     out_base = tmp_dir / f"inline_chart_{idx:02d}"
     res = figure_chart.render_figure(
         chart_spec,
@@ -359,6 +384,10 @@ def spec_from_markdown(
     preset: str = "neurips",
 ) -> dict[str, Any]:
     """从单源论文 Markdown 端到端解析文献引用、交叉引用、脚注、代码块与 .chart.json 图表并提炼展板规格。"""
+    import gbt7714
+    import paper_ingest
+    import pdf_builder
+
     preset_key = preset.strip().lower()
     if preset_key not in CONFERENCE_PRESETS:
         raise ValueError(f"未知展板预设 {preset!r}，可选：{', '.join(CONFERENCE_PRESETS)}")
@@ -1811,6 +1840,9 @@ def build_conference_poster(
     visual_audit: bool = False,
 ) -> dict[str, Any]:
     """构建顶会 A0/A1 学术会议展板，输出精确物理尺寸单页 PDF、高分辨率 PNG 与自包含 HTML。"""
+    import tempfile
+    from _spec_schema import prepare_runtime_spec
+
     spec, _spec_aliases, _spec_warnings = prepare_runtime_spec("conference-poster", spec)
     pymupdf = import_pymupdf()
 
@@ -1944,6 +1976,8 @@ def build_conference_poster(
             context.close()
 
     if visual_audit and png_path_for_audit is not None and png_path_for_audit.is_file():
+        import aesthetic_audit
+
         audit_sheet = out_base.parent / f"{out_base.name}_audit.png"
         audit_res = aesthetic_audit.audit_targets([png_path_for_audit], out_sheet=audit_sheet)
 
@@ -2521,6 +2555,9 @@ def build_graphical_abstract(
     visual_audit: bool = False,
 ) -> dict[str, Any]:
     """构建顶刊图形摘要（Elsevier/Cell/Nature/ACS 精准像素 300 DPI PNG + 1 页矢量 PDF）。"""
+    import tempfile
+    from _spec_schema import prepare_runtime_spec
+
     spec, _spec_aliases, _spec_warnings = prepare_runtime_spec("graphical-abstract", spec)
     from PIL import Image
 
@@ -2644,6 +2681,8 @@ def build_graphical_abstract(
             context.close()
 
     if visual_audit and png_path_for_audit is not None and png_path_for_audit.is_file():
+        import aesthetic_audit
+
         audit_sheet = out_base.parent / f"{out_base.name}_audit.png"
         audit_res = aesthetic_audit.audit_targets([png_path_for_audit], out_sheet=audit_sheet)
 

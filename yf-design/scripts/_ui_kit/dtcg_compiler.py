@@ -1248,6 +1248,7 @@ def compile_dtcg_tokens(
     sarif_out: Path | str | None = None,
     output_references: bool = False,
     strict_cycles: bool = False,
+    resolver_contexts: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Style Dictionary 级六端令牌编译器：解析 W3C DTCG JSON（含 {a.b.c} 递归别名、环路/缺失检测）并输出 6 端生产产物。"""
     in_path = Path(input_path)
@@ -1256,6 +1257,16 @@ def compile_dtcg_tokens(
     raw_doc = read_json(in_path)
     if not isinstance(raw_doc, dict):
         raise ValueError("DTCG 令牌文件顶层必须是 JSON 对象。")
+
+    resolved_from_resolver = False
+    resolved_contexts_out: dict[str, str] | None = None
+    if isinstance(raw_doc.get("resolutionOrder"), list) and ("sets" in raw_doc or "modifiers" in raw_doc):
+        from .dtcg_resolver import resolve_dtcg_resolver
+
+        resolver_res = resolve_dtcg_resolver(in_path, contexts=resolver_contexts)
+        raw_doc = resolver_res["tokens"]
+        resolved_from_resolver = True
+        resolved_contexts_out = resolver_res["resolved_contexts"]
 
     selected_formats = _normalize_compile_formats(formats)
     contrast_audit_res: dict[str, Any] | None = None
@@ -1740,5 +1751,8 @@ def compile_dtcg_tokens(
     }
     if contrast_audit_res is not None:
         manifest["contrast_audit"] = contrast_audit_res
+    if resolved_from_resolver:
+        manifest["resolved_from_resolver"] = True
+        manifest["resolver_contexts"] = resolved_contexts_out or {}
     write_json(manifest_path, manifest)
     return manifest

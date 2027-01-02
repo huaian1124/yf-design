@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import base64
 import html
+import importlib
 import json
 import mimetypes
 import os
@@ -16,64 +17,37 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-import _cjk_typography
 from _common import find_system_font, import_pymupdf, open_browser
-from _spec_schema import prepare_runtime_spec
-import aesthetic_audit
-import gbt7714
 from palette import ALL_PALETTES, _parse_hex, build_poster_palette, ensure_apca_contrast, ensure_contrast_all, resolve_theme
-from thesis_presets import (
-    DEFAULT_DECLARATION_COPYRIGHT,
-    DEFAULT_DECLARATION_ORIGINALITY,
-    format_chapter_heading,
-    format_numbered_label,
-    is_thesis_template,
-    resolve_thesis_meta,
+
+_LAZY_MODULES: dict[str, str] = {"_cjk_typography": "_cjk_typography", "aesthetic_audit": "aesthetic_audit", "gbt7714": "gbt7714"}
+_LAZY_EXPORT_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("_spec_schema", ("prepare_runtime_spec",)),
+    ("thesis_presets", ("DEFAULT_DECLARATION_COPYRIGHT", "DEFAULT_DECLARATION_ORIGINALITY", "format_chapter_heading", "format_numbered_label", "is_thesis_template", "resolve_thesis_meta")),
+    ("_pdf_builder.math_inline", ("_LATEX_SYMBOLS", "_BLACKBOARD_MAP", "_CALLIGRAPHIC_MAP", "_UPRIGHT_FUNCS", "_read_braced_group", "_render_math_tokens", "_latex_to_math_html", "_prepare_equation_tex", "_INLINE_HTML_RE", "_CALLOUT_CN_NAMES", "_XREF_PREFIX_CN", "_XREF_DEDUP_RULES", "_dedup_xref_display", "_safe_xref_id", "_format_reference_item", "_render_cite_html", "_is_currency_math", "_render_inline_html", "_inline_image_data_uri", "_PAGE_SIZE_RE", "_sanitize_page_size", "_esc_css_string", "_int_to_roman", "_resolve_cv_highlight_names_html")),
+    ("_pdf_builder.special_docs", ("_highlight_author_html", "build_academic_cv_html", "build_rebuttal_html", "build_beamer_html")),
+    ("_pdf_builder.web_paper", ("_entry_to_bibtex", "_build_web_paper_tokens", "build_web_paper")),
+    ("_pdf_builder.pub_audit", ("audit_publication_pdf",)),
+    ("_pdf_builder.pub_fixer", ("fix_publication_pdf",)),
 )
+_LAZY_EXPORTS: dict[str, str] = {sym: mod for mod, syms in _LAZY_EXPORT_GROUPS for sym in syms}
 
 
-
-from _pdf_builder.math_inline import (
-    _LATEX_SYMBOLS,
-    _BLACKBOARD_MAP,
-    _CALLIGRAPHIC_MAP,
-    _UPRIGHT_FUNCS,
-    _read_braced_group,
-    _render_math_tokens,
-    _latex_to_math_html,
-    _prepare_equation_tex,
-    _INLINE_HTML_RE,
-    _CALLOUT_CN_NAMES,
-    _XREF_PREFIX_CN,
-    _XREF_DEDUP_RULES,
-    _dedup_xref_display,
-    _safe_xref_id,
-    _format_reference_item,
-    _render_cite_html,
-    _is_currency_math,
-    _render_inline_html,
-    _inline_image_data_uri,
-    _PAGE_SIZE_RE,
-    _sanitize_page_size,
-    _esc_css_string,
-    _int_to_roman,
-    _resolve_cv_highlight_names_html,
-)
-from _pdf_builder.special_docs import (
-    _highlight_author_html,
-    build_academic_cv_html,
-    build_rebuttal_html,
-    build_beamer_html,
-)
-from _pdf_builder.web_paper import (
-    _entry_to_bibtex,
-    _build_web_paper_tokens,
-    build_web_paper,
-)
+def __getattr__(name: str) -> Any:
+    if name in _LAZY_MODULES:
+        mod = importlib.import_module(_LAZY_MODULES[name])
+        globals()[name] = mod
+        return mod
+    mod_name = _LAZY_EXPORTS.get(name)
+    if mod_name is not None:
+        val = getattr(importlib.import_module(mod_name), name)
+        globals()[name] = val
+        return val
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
-from _pdf_builder.pub_audit import audit_publication_pdf
-from _pdf_builder.pub_fixer import fix_publication_pdf
+def __dir__() -> list[str]:
+    return sorted(set(globals().keys()) | set(_LAZY_MODULES.keys()) | set(_LAZY_EXPORTS.keys()))
 
 
 def render_paper_html(
@@ -84,6 +58,10 @@ def render_paper_html(
     _page_number_markers: bool = False,
 ) -> str:
     """将结构化论文/报告 JSON 渲染为支持单/双栏、学术三线表、公式编号与 @page 页码的出版级 HTML。"""
+    import _cjk_typography, gbt7714
+    from thesis_presets import DEFAULT_DECLARATION_COPYRIGHT, DEFAULT_DECLARATION_ORIGINALITY, format_chapter_heading, format_numbered_label, is_thesis_template, resolve_thesis_meta
+    from _pdf_builder.math_inline import _CALLOUT_CN_NAMES, _XREF_PREFIX_CN, _dedup_xref_display, _esc_css_string, _format_reference_item, _inline_image_data_uri, _int_to_roman, _latex_to_math_html, _prepare_equation_tex, _render_cite_html, _render_inline_html, _resolve_cv_highlight_names_html, _safe_xref_id, _sanitize_page_size
+    from _pdf_builder.special_docs import build_academic_cv_html, build_beamer_html, build_rebuttal_html
     pal_name = palette_name or spec.get("palette") or "academic-paper"
     theme = resolve_theme(palette_name=pal_name)
     assert theme is not None
@@ -1602,6 +1580,7 @@ def restamp_thesis_page_numbers(
     bottom_margin_mm: float = 25.0,
 ) -> dict[str, Any]:
     """用 PyMuPDF 彻底物理抹除页脚占位标记，精准重印前置真罗马页码（I/II/...）与正文真阿拉伯页码（1/2/...）。"""
+    from _pdf_builder.math_inline import _int_to_roman
     pymupdf = import_pymupdf()
 
     target = Path(pdf_path)
@@ -1735,6 +1714,8 @@ def build_paper_pdf(
     template: str | None = None,
 ) -> dict[str, Any]:
     """一站式由论文 JSON 生成出版级 PDF、保存同源 HTML、执行结构审计并可选生成灰度对照图。"""
+    from _spec_schema import prepare_runtime_spec
+    from thesis_presets import is_thesis_template, resolve_thesis_meta
     spec, _spec_aliases, _spec_warnings = prepare_runtime_spec("pdf", spec)
     eff_spec = {**spec, "template": template} if template else spec
     html_text = render_paper_html(
@@ -1784,6 +1765,7 @@ def build_paper_pdf(
     if page_numbering is not None:
         result["page_numbering"] = page_numbering
     if audit_visual:
+        import aesthetic_audit
         preview_dir = out_pdf.parent / f"{out_pdf.stem}_pages"
         pngs = pdf_to_images(out_pdf, preview_dir, dpi=140)
         sheet = preview_dir / "overview-aesthetic.png"
@@ -1915,6 +1897,7 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return 0
     if args.cmd == "audit-pub":
+        from _pdf_builder.pub_audit import audit_publication_pdf
         res = audit_publication_pdf(
             args.target,
             min_dpi=args.min_dpi,
@@ -1940,6 +1923,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0 if res["ok"] else 1
         return 0 if (not res["incomplete"]) else 1
     if args.cmd == "fix-pub":
+        from _pdf_builder.pub_fixer import fix_publication_pdf
         img_map_data: dict[str, Any] | None = None
         if args.image_map is not None:
             raw_map = json.loads(args.image_map.read_text(encoding="utf-8-sig"))
@@ -1982,6 +1966,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0 if res["ok"] else 1
         return 0
     if args.cmd == "web-paper":
+        from _pdf_builder.web_paper import build_web_paper
         res = build_web_paper(args.source, args.out, palette_name=args.palette, base_dir=args.source.parent)
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return 0 if res["ok"] else 1

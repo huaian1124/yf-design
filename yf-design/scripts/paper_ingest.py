@@ -2078,6 +2078,13 @@ def main(argv: list[str] | None = None) -> int:
     p_krt.add_argument("spec", type=Path, help="STAR Methods KRT JSON 规范文件")
     p_krt.add_argument("--out-dir", type=Path, required=True, help="输出目录（含 key_resources_table.{md,tex,docx,xlsx}）")
 
+    p_cff = sub.add_parser("citation-cff", help="生成/校验 CITATION.cff v1.2.0 与复现清单（REPRODUCIBILITY.md / manifest.sha256）")
+    p_cff.add_argument("spec", type=Path, help="CITATION.cff JSON 规范文件（--validate-only 时为存量 CITATION.cff）")
+    p_cff.add_argument("--out-dir", type=Path, default=None, help="输出目录（--validate-only 时可选）")
+    p_cff.add_argument("--no-repro-readme", action="store_true", help="跳过生成 REPRODUCIBILITY.md")
+    p_cff.add_argument("--data-files", default="", help="可选：逗号分隔的数据文件路径，计算 SHA-256 并写出 manifest.sha256")
+    p_cff.add_argument("--validate-only", action="store_true", help="直接校验存量 CITATION.cff 文件")
+
     args = parser.parse_args(argv)
     if args.cmd == "init":
         res = init_paper_project(args.out_dir, template=args.template)
@@ -2156,6 +2163,25 @@ def main(argv: list[str] | None = None) -> int:
 
         spec_obj = json.loads(args.spec.read_text(encoding="utf-8-sig"))
         res = _submission_extras.build_star_methods_krt(spec_obj, args.out_dir)
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0 if res.get("ok") else 1
+    if args.cmd == "citation-cff":
+        import _submission_extras
+
+        if args.validate_only:
+            res = _submission_extras.validate_citation_cff(args.spec.read_text(encoding="utf-8-sig"))
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+            return 0 if res.get("ok") else 1
+        if args.out_dir is None:
+            parser.error("--out-dir is required unless --validate-only is specified.")
+        spec_obj = json.loads(args.spec.read_text(encoding="utf-8-sig"))
+        data_files = [p.strip() for p in str(args.data_files or "").split(",") if p.strip()] or None
+        res = _submission_extras.build_citation_cff(
+            spec_obj,
+            args.out_dir,
+            with_repro_readme=not args.no_repro_readme,
+            data_files=data_files,
+        )
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return 0 if res.get("ok") else 1
     if args.cmd == "credit":

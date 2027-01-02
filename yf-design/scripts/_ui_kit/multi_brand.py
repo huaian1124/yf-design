@@ -901,15 +901,115 @@ def build_multi_brand_matrix(
     preview_path = target_dir / "multi-brand-preview.html"
     preview_path.write_text(preview_html, encoding="utf-8")
 
+    # Export W3C DTCG 2025.10 Resolver Module under tokens_resolver/
+    resolver_dir = target_dir / "tokens_resolver"
+    resolver_dir.mkdir(parents=True, exist_ok=True)
+    default_brand = resolved_brands[0]
+    core_payload = {
+        "$description": "Shared core design tokens (spacing, radius, typography)",
+        "core": {
+            "spacing": {
+                name: {"$type": "dimension", "$value": val, "$description": desc}
+                for name, val, desc in SPACING_SCALE
+            },
+            "radius": {
+                name: {"$type": "dimension", "$value": val, "$description": desc}
+                for name, val, desc in RADIUS_SCALE
+            },
+            "typography": {
+                "font-display": {"$type": "fontFamily", "$value": default_brand["fonts"]["display"]},
+                "font-sans": {"$type": "fontFamily", "$value": default_brand["fonts"]["sans"]},
+                "font-mono": {"$type": "fontFamily", "$value": MONO_FONT_STACK},
+                "size": {
+                    name: {
+                        "$type": "dimension",
+                        "$value": size_px,
+                        "$description": f"{desc} (line-height {lh})",
+                    }
+                    for name, size_px, lh, desc in TYPE_SCALE
+                },
+            },
+        },
+    }
+    write_json(resolver_dir / "core.tokens.json", core_payload)
+
+    brand_token_files: dict[str, dict[str, str]] = {}
+    for b in resolved_brands:
+        bid = b["id"]
+        brand_token_files[bid] = {}
+        for mode_name, var_key in (("light", "light_vars"), ("dark", "dark_vars")):
+            mode_vars = b[var_key]
+            mode_payload = {
+                "$description": f"{b['name']} ({mode_name}) semantic tokens",
+                "semantic": {
+                    css_key.lstrip("-"): {
+                        "$type": "color",
+                        "$value": mode_vars[css_key],
+                        "$description": f"{b['name']} {mode_name} {css_key.lstrip('-')} · {_oklch_desc(mode_vars[css_key])}",
+                        "$extensions": {
+                            "yf-design": {
+                                "tier": "semantic",
+                                "brand": bid,
+                                "mode": mode_name,
+                                "cssVar": css_key,
+                                "oklch": _hex_to_oklch_css(mode_vars[css_key]),
+                            }
+                        },
+                    }
+                    for css_key in SEMANTIC_CONTRACT_VARS
+                },
+            }
+            fname = f"{bid}.{mode_name}.tokens.json"
+            write_json(resolver_dir / fname, mode_payload)
+            brand_token_files[bid][mode_name] = fname
+
+    _NEUTRAL_DARK_KEYS = tuple(
+        k for k in SEMANTIC_CONTRACT_VARS
+        if not k.startswith("--accent") and k != "--focus-ring"
+    )
+    dark_surface_payload = {
+        "$description": "Shared dark surface & status override tokens (preserves active brand accent)",
+        "semantic": {
+            css_key.lstrip("-"): {
+                "$type": "color",
+                "$value": default_brand["dark_vars"][css_key],
+                "$description": f"dark mode {css_key.lstrip('-')} · {_oklch_desc(default_brand['dark_vars'][css_key])}",
+                "$extensions": {
+                    "yf-design": {
+                        "tier": "semantic",
+                        "mode": "dark",
+                        "cssVar": css_key,
+                        "oklch": _hex_to_oklch_css(default_brand["dark_vars"][css_key]),
+                    }
+                },
+            }
+            for css_key in _NEUTRAL_DARK_KEYS
+        },
+    }
+    dark_surface_fname = "theme.dark.tokens.json"
+    write_json(resolver_dir / dark_surface_fname, dark_surface_payload)
+
+    from .dtcg_resolver import export_multi_brand_resolver
+
+    resolver_path = export_multi_brand_resolver(
+        resolver_dir,
+        brand_token_files,
+        core_file="core.tokens.json",
+        default_brand=default_brand["id"],
+        dark_surface_file=dark_surface_fname,
+    )
+
     return {
         "ok": True,
         "brand_count": len(resolved_brands),
         "brands": [b["id"] for b in resolved_brands],
         "all_wcag_aa_pass": contrast_matrix["all_wcag_aa_pass"],
+        "resolver_json": str(resolver_path),
         "files": {
             "tokens_css": str(css_path),
             "contrast_matrix_json": str(contrast_path),
             "preview_html": str(preview_path),
             "brand_dtcg_json": dtcg_files,
+            "resolver_json": str(resolver_path),
         },
     }

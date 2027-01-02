@@ -9,10 +9,13 @@ Exports:
 - `KRT_CATEGORIES`
 - `build_cover_letter(spec, out_dir) -> dict`
 - `build_star_methods_krt(spec, out_dir) -> dict`
+- `validate_citation_cff(cff_text) -> dict`
+- `build_citation_cff(spec, out_dir, *, with_repro_readme=True, data_files=None) -> dict`
 """
 from __future__ import annotations
 
 import datetime as _dt
+import hashlib
 import re
 from pathlib import Path
 from typing import Any
@@ -1012,4 +1015,569 @@ def build_star_methods_krt(spec: dict[str, Any], out_dir: str | Path) -> dict[st
             "xlsx": str(xlsx_path),
         },
         "warnings": data["warnings"],
+    }
+
+
+# ---------------------------------------------------------------------------
+# v5.58.0: CITATION.cff v1.2.0 Generator, Validator & Reproducibility Bundle
+# ---------------------------------------------------------------------------
+
+_CFF_ORCID_RE = re.compile(r"^https://orcid\.org/(\d{4})-(\d{4})-(\d{4})-(\d{3})([\dX])$")
+_CFF_DOI_RE = re.compile(r"^10\.\d{4,9}/\S+$")
+_CFF_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_YAML_SPECIAL_RE = re.compile(r"[:#\[\]{}&*!|>'\"%@`,?]|^\s|\s$")
+_YAML_RESERVED_WORDS = frozenset({"true", "false", "null", "yes", "no", "on", "off", "~"})
+
+
+def _yaml_quote(val: Any) -> str:
+    """Safely serialize a scalar value as a YAML 1.2 compliant string."""
+    s = str(val)
+    if s == "":
+        return '""'
+    if (
+        "\n" in s
+        or "\r" in s
+        or "\t" in s
+        or s.lower() in _YAML_RESERVED_WORDS
+        or _YAML_SPECIAL_RE.search(s)
+        or re.fullmatch(r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?", s)
+    ):
+        escaped = (
+            s.replace("\\", "\\\\")
+            .replace('"', '\\"')
+            .replace("\n", "\\n")
+            .replace("\r", "\\r")
+            .replace("\t", "\\t")
+        )
+        return f'"{escaped}"'
+    return s
+
+
+def _yaml_unquote(raw: str) -> str:
+    """Unquote a single- or double-quoted YAML scalar value."""
+    s = raw.strip()
+    if len(s) >= 2 and s[0] == '"' and s[-1] == '"':
+        inner = s[1:-1]
+        out: list[str] = []
+        i = 0
+        while i < len(inner):
+            ch = inner[i]
+            if ch == "\\" and i + 1 < len(inner):
+                nxt = inner[i + 1]
+                if nxt == "n":
+                    out.append("\n")
+                elif nxt == "r":
+                    out.append("\r")
+                elif nxt == "t":
+                    out.append("\t")
+                elif nxt in ('"', "\\", "/"):
+                    out.append(nxt)
+                else:
+                    out.append(nxt)
+                i += 2
+            else:
+                out.append(ch)
+                i += 1
+        return "".join(out)
+    if len(s) >= 2 and s[0] == "'" and s[-1] == "'":
+        return s[1:-1].replace("''", "'")
+    return s
+
+
+def _orcid_checksum_valid(orcid_url: str) -> bool:
+    """Verify ORCID URL format and ISO 7064 Mod 11-2 check digit."""
+    m = _CFF_ORCID_RE.match(orcid_url.strip())
+    if not m:
+        return False
+    digits = "".join(m.groups()[:4])
+    check_char = m.group(5)
+    total = 0
+    for ch in digits:
+        total = (total + int(ch)) * 2
+    remainder = total % 11
+    result = (12 - remainder) % 11
+    expected = "X" if result == 10 else str(result)
+    return check_char == expected
+
+
+def _strip_yaml_inline_comment(value: str) -> str:
+    """Strip an unquoted trailing YAML comment (preceded by whitespace)."""
+    in_single = False
+    in_double = False
+    escaped = False
+    for i, ch in enumerate(value):
+        if in_double:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_double = False
+        elif in_single:
+            if ch == "'":
+                in_single = False
+        else:
+            if ch == '"':
+                in_double = True
+            elif ch == "'":
+                in_single = True
+            elif ch == "#" and (i == 0 or value[i - 1].isspace()):
+                return value[:i].rstrip()
+    return value.rstrip()
+
+
+def _parse_cff_yaml(text: str) -> dict[str, Any]:
+    """Minimal pure-Python YAML 1.2 subset parser tailored for CITATION.cff v1.2.0."""
+    top: dict[str, Any] = {}
+    lines = text.splitlines()
+    i = 0
+    n = len(lines)
+
+    while i < n:
+        raw_line = lines[i]
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#") or stripped in ("---", "..."):
+            i += 1
+            continue
+        indent = len(raw_line) - len(raw_line.lstrip(" "))
+        if indent != 0 or ":" not in stripped:
+            i += 1
+            continue
+
+        key, rest = stripped.split(":", 1)
+        key = key.strip()
+        val_raw = _strip_yaml_inline_comment(rest.strip())
+
+        if val_raw:
+            top[key] = _yaml_unquote(val_raw)
+            i += 1
+            continue
+
+        i += 1
+        block_lines: list[tuple[int, str]] = []
+        while i < n:
+            sub_raw = lines[i]
+            sub_stripped = sub_raw.strip()
+            if not sub_stripped or sub_stripped.startswith("#"):
+                i += 1
+                continue
+            sub_indent = len(sub_raw) - len(sub_raw.lstrip(" "))
+            if sub_indent == 0:
+                break
+            block_lines.append((sub_indent, sub_stripped))
+            i += 1
+
+        if not block_lines:
+            top[key] = None
+            continue
+
+        if block_lines[0][1].startswith("-"):
+            top[key] = _parse_yaml_list_block(block_lines)
+        else:
+            top[key] = _parse_yaml_map_block(block_lines)
+
+    return top
+
+
+def _parse_yaml_list_block(block_lines: list[tuple[int, str]]) -> list[Any]:
+    items: list[Any] = []
+    idx = 0
+    n = len(block_lines)
+    base_indent = block_lines[0][0]
+
+    while idx < n:
+        ind, content = block_lines[idx]
+        if ind == base_indent and content.startswith("-"):
+            after_dash = content[1:].strip()
+            if not after_dash:
+                items.append({})
+                idx += 1
+                continue
+            if ":" in after_dash and not (after_dash.startswith('"') or after_dash.startswith("'")):
+                k, v = after_dash.split(":", 1)
+                obj: dict[str, Any] = {k.strip(): _yaml_unquote(_strip_yaml_inline_comment(v.strip()))}
+                idx += 1
+                while idx < n and block_lines[idx][0] > base_indent:
+                    _, sub_c = block_lines[idx]
+                    if ":" in sub_c:
+                        sk, sv = sub_c.split(":", 1)
+                        obj[sk.strip()] = _yaml_unquote(_strip_yaml_inline_comment(sv.strip()))
+                    idx += 1
+                items.append(obj)
+            else:
+                items.append(_yaml_unquote(_strip_yaml_inline_comment(after_dash)))
+                idx += 1
+        else:
+            idx += 1
+    return items
+
+
+def _parse_yaml_map_block(block_lines: list[tuple[int, str]]) -> dict[str, Any]:
+    mapping: dict[str, Any] = {}
+    idx = 0
+    n = len(block_lines)
+    base_indent = block_lines[0][0]
+
+    while idx < n:
+        ind, content = block_lines[idx]
+        if ind == base_indent and ":" in content:
+            k, v = content.split(":", 1)
+            k = k.strip()
+            v_clean = _strip_yaml_inline_comment(v.strip())
+            if v_clean:
+                mapping[k] = _yaml_unquote(v_clean)
+                idx += 1
+            else:
+                idx += 1
+                sub_lines: list[tuple[int, str]] = []
+                while idx < n and block_lines[idx][0] > base_indent:
+                    sub_lines.append(block_lines[idx])
+                    idx += 1
+                if sub_lines and sub_lines[0][1].startswith("-"):
+                    mapping[k] = _parse_yaml_list_block(sub_lines)
+                elif sub_lines:
+                    mapping[k] = _parse_yaml_map_block(sub_lines)
+                else:
+                    mapping[k] = None
+        else:
+            idx += 1
+    return mapping
+
+
+def _validate_cff_authors(authors: Any, errors: list[str], warnings: list[str], *, prefix: str = "") -> None:
+    label = f"{prefix}authors" if prefix else "authors"
+    if not isinstance(authors, list) or len(authors) == 0:
+        errors.append(f"Missing or empty required field '{label}' (must be a non-empty list).")
+        return
+    for idx, author in enumerate(authors, start=1):
+        if not isinstance(author, dict):
+            errors.append(f"{label}[{idx}] must be a mapping with 'family-names'/'given-names' or 'name'.")
+            continue
+        has_name = bool(str(author.get("name") or "").strip())
+        has_family = bool(str(author.get("family-names") or "").strip())
+        has_given = bool(str(author.get("given-names") or "").strip())
+        if not (has_name or has_family or has_given):
+            errors.append(f"{label}[{idx}] must specify 'name' or 'family-names'/'given-names'.")
+        orcid = str(author.get("orcid") or "").strip()
+        if orcid:
+            if not _CFF_ORCID_RE.match(orcid):
+                errors.append(
+                    f"{label}[{idx}].orcid '{orcid}' does not match required format "
+                    "https://orcid.org/XXXX-XXXX-XXXX-XXXX."
+                )
+            elif not _orcid_checksum_valid(orcid):
+                errors.append(
+                    f"{label}[{idx}].orcid '{orcid}' failed ISO 7064 Mod 11-2 checksum validation."
+                )
+
+
+def _validate_cff_date(value: Any, field_name: str, errors: list[str]) -> None:
+    if value is None or str(value).strip() == "":
+        return
+    s = str(value).strip()
+    if not _CFF_DATE_RE.match(s):
+        errors.append(f"Field '{field_name}' value '{s}' must use YYYY-MM-DD format.")
+        return
+    try:
+        _dt.date.fromisoformat(s)
+    except ValueError:
+        errors.append(f"Field '{field_name}' value '{s}' is not a valid calendar date.")
+
+
+def validate_citation_cff(cff_text: str) -> dict[str, Any]:
+    """Validate a CITATION.cff v1.2.0 document in pure Python (zero third-party deps).
+
+    Checks `cff-version: 1.2.0`, required fields (`message`, `title`, `authors`),
+    ORCID regex + ISO 7064 Mod 11-2 checksum, DOI format, and `date-released` YYYY-MM-DD.
+    """
+    errors: list[str] = []
+    warnings: list[str] = []
+
+    if not isinstance(cff_text, str) or not cff_text.strip():
+        return {"ok": False, "errors": ["CITATION.cff content is empty."], "warnings": warnings}
+
+    parsed = _parse_cff_yaml(cff_text)
+
+    cff_version = str(parsed.get("cff-version") or "").strip()
+    if cff_version != "1.2.0":
+        errors.append(f"Field 'cff-version' must be '1.2.0' (got {cff_version!r}).")
+
+    for req_field in ("message", "title"):
+        val = parsed.get(req_field)
+        if not isinstance(val, str) or not val.strip():
+            errors.append(f"Missing or empty required field '{req_field}'.")
+
+    _validate_cff_authors(parsed.get("authors"), errors, warnings)
+
+    doi = str(parsed.get("doi") or "").strip()
+    if doi and not _CFF_DOI_RE.match(doi):
+        errors.append(f"Field 'doi' value '{doi}' does not match format ^10\\.\\d{{4,9}}/\\S+$.")
+
+    _validate_cff_date(parsed.get("date-released"), "date-released", errors)
+
+    if not doi:
+        warnings.append("Field 'doi' is omitted; adding a Zenodo/archive DOI improves citability.")
+    if not str(parsed.get("license") or "").strip():
+        warnings.append("Field 'license' is omitted (recommended SPDX identifier such as MIT or CC-BY-4.0).")
+    if not str(parsed.get("repository-code") or "").strip():
+        warnings.append("Field 'repository-code' is omitted.")
+    if not str(parsed.get("date-released") or "").strip():
+        warnings.append("Field 'date-released' is omitted.")
+
+    pref = parsed.get("preferred-citation")
+    if isinstance(pref, dict):
+        if not str(pref.get("title") or "").strip():
+            errors.append("preferred-citation.title is required when 'preferred-citation' is present.")
+        if "authors" in pref:
+            _validate_cff_authors(pref.get("authors"), errors, warnings, prefix="preferred-citation.")
+        pref_doi = str(pref.get("doi") or "").strip()
+        if pref_doi and not _CFF_DOI_RE.match(pref_doi):
+            errors.append(
+                f"Field 'preferred-citation.doi' value '{pref_doi}' does not match format ^10\\.\\d{{4,9}}/\\S+$."
+            )
+        _validate_cff_date(pref.get("date-released"), "preferred-citation.date-released", errors)
+
+    return {
+        "ok": len(errors) == 0,
+        "errors": errors,
+        "warnings": warnings,
+    }
+
+
+def _normalize_cff_author(raw: Any) -> dict[str, str]:
+    if isinstance(raw, str):
+        parts = raw.strip().split()
+        if len(parts) >= 2:
+            return {"given-names": " ".join(parts[:-1]), "family-names": parts[-1]}
+        if parts:
+            return {"name": parts[0]}
+        return {}
+    if isinstance(raw, dict):
+        out: dict[str, str] = {}
+        family = str(raw.get("family-names") or raw.get("family_names") or "").strip()
+        given = str(raw.get("given-names") or raw.get("given_names") or "").strip()
+        name = str(raw.get("name") or "").strip()
+        if family:
+            out["family-names"] = family
+        if given:
+            out["given-names"] = given
+        if name and not (family or given):
+            out["name"] = name
+        elif name and not family:
+            out["name"] = name
+        orcid = str(raw.get("orcid") or "").strip()
+        if orcid:
+            out["orcid"] = orcid
+        affiliation = str(raw.get("affiliation") or raw.get("institution") or "").strip()
+        if affiliation:
+            out["affiliation"] = affiliation
+        return out
+    return {}
+
+
+def _render_cff_author_lines(authors: list[dict[str, str]], indent: str = "  ") -> list[str]:
+    lines: list[str] = []
+    for author in authors:
+        ordered_keys = [k for k in ("family-names", "given-names", "name", "orcid", "affiliation") if author.get(k)]
+        if not ordered_keys:
+            continue
+        first_k = ordered_keys[0]
+        lines.append(f"{indent}- {first_k}: {_yaml_quote(author[first_k])}")
+        for k in ordered_keys[1:]:
+            lines.append(f"{indent}  {k}: {_yaml_quote(author[k])}")
+    return lines
+
+
+def _render_reproducibility_readme(spec: dict[str, Any], sha256_entries: list[tuple[str, str]]) -> str:
+    title = str(spec.get("title") or "Research Artifact").strip()
+    version = str(spec.get("version") or "1.0.0").strip()
+    repo = str(spec.get("repository_code") or spec.get("repository-code") or "<repository-url>").strip()
+    doi = str(spec.get("doi") or "<doi>").strip()
+    py_ver = str(spec.get("python_version") or "3.11+").strip()
+    seed = str(spec.get("random_seed") or "42").strip()
+
+    raw_cmds = spec.get("repro_commands") or {}
+    if isinstance(raw_cmds, dict) and raw_cmds:
+        cmd_rows = [f"| `{_escape_md_cell(k)}` | `{_escape_md_cell(v)}` |" for k, v in raw_cmds.items()]
+    else:
+        cmd_rows = [
+            "| `Figure 1 / Main Results` | `python3 scripts/reproduce.py --seed " + seed + "` |",
+            "| `Tables & Summary Stats` | `python3 scripts/summarize.py --out results/` |",
+        ]
+
+    lines: list[str] = [
+        f"# Reproducibility Guide — {title}",
+        "",
+        f"- **Version:** `{version}`",
+        f"- **Repository:** {repo}",
+        f"- **DOI:** {doi}",
+        f"- **Citation File:** `CITATION.cff` (CFF v1.2.0)",
+        "",
+        "## 1. Environment Locking",
+        "",
+        f"- **Python:** `{py_ver}`",
+        "- Pin exact dependencies using a lockfile (e.g., `requirements.txt`, `uv.lock`, or `conda-lock.yml`).",
+        "",
+        "```bash",
+        "python3 -m venv .venv",
+        "source .venv/bin/activate",
+        "pip install -r requirements.txt",
+        "```",
+        "",
+        "## 2. Random Seed & Determinism",
+        "",
+        f"- Default global random seed: `{seed}`",
+        "- Ensure deterministic execution across Python `random`, NumPy, and PyTorch/JAX backends where supported.",
+        "",
+        "## 3. Figure & Table Reproduction Commands",
+        "",
+        "| Target Output | Command |",
+        "| --- | --- |",
+        *cmd_rows,
+        "",
+    ]
+
+    if sha256_entries:
+        lines.extend([
+            "## 4. Data Checksums (`manifest.sha256`)",
+            "",
+            "Verify integrity of deposited data files before running reproduction scripts:",
+            "",
+            "```bash",
+            "sha256sum -c manifest.sha256",
+            "```",
+            "",
+            f"- Tracked files: `{len(sha256_entries)}`",
+            "",
+        ])
+
+    code_avail = str(
+        spec.get("code_availability")
+        or f"All code required to reproduce the results in this study is publicly available at {repo} (version {version})."
+    ).strip()
+    data_avail = str(
+        spec.get("data_availability")
+        or f"All processed datasets and checksum manifests (`manifest.sha256`) supporting the findings are available via DOI {doi}."
+    ).strip()
+
+    lines.extend([
+        "## Code and Data Availability Statement",
+        "",
+        f"**Code Availability.** {code_avail}",
+        "",
+        f"**Data Availability.** {data_avail}",
+        "",
+    ])
+    return "\n".join(lines)
+
+
+def build_citation_cff(
+    spec: dict[str, Any],
+    out_dir: Path | str,
+    *,
+    with_repro_readme: bool = True,
+    data_files: list[Path | str] | None = None,
+) -> dict[str, Any]:
+    """Generate a CITATION.cff v1.2.0 file, optional REPRODUCIBILITY.md, and SHA-256 manifest."""
+    if not isinstance(spec, dict):
+        raise ValueError("CITATION.cff spec must be a JSON object.")
+
+    out_path = Path(out_dir)
+    out_path.mkdir(parents=True, exist_ok=True)
+
+    title = str(spec.get("title") or "").strip()
+    message = str(
+        spec.get("message")
+        or "If you use this software or research artifact, please cite it using the metadata from this file."
+    ).strip()
+    cff_type = str(spec.get("type") or "software").strip()
+    version = str(spec.get("version") or "").strip()
+    repo_code = str(spec.get("repository_code") or spec.get("repository-code") or "").strip()
+    url = str(spec.get("url") or "").strip()
+    doi = str(spec.get("doi") or "").strip()
+    license_id = str(spec.get("license") or "").strip()
+    date_released = str(
+        spec.get("date_released") or spec.get("date-released") or _dt.date.today().isoformat()
+    ).strip()
+
+    raw_authors = spec.get("authors") or []
+    authors = [norm for norm in (_normalize_cff_author(a) for a in raw_authors) if norm]
+
+    lines: list[str] = [
+        "cff-version: 1.2.0",
+        f"message: {_yaml_quote(message)}",
+        f"type: {_yaml_quote(cff_type)}",
+        f"title: {_yaml_quote(title)}",
+    ]
+    if version:
+        lines.append(f"version: {_yaml_quote(version)}")
+    if authors:
+        lines.append("authors:")
+        lines.extend(_render_cff_author_lines(authors))
+    if date_released:
+        lines.append(f"date-released: {_yaml_quote(date_released)}")
+    if doi:
+        lines.append(f"doi: {_yaml_quote(doi)}")
+    if license_id:
+        lines.append(f"license: {_yaml_quote(license_id)}")
+    if repo_code:
+        lines.append(f"repository-code: {_yaml_quote(repo_code)}")
+    if url:
+        lines.append(f"url: {_yaml_quote(url)}")
+
+    keywords = [str(k).strip() for k in (spec.get("keywords") or []) if str(k).strip()]
+    if keywords:
+        lines.append("keywords:")
+        for kw in keywords:
+            lines.append(f"  - {_yaml_quote(kw)}")
+
+    pref = spec.get("preferred_citation") or spec.get("preferred-citation")
+    if isinstance(pref, dict) and pref:
+        lines.append("preferred-citation:")
+        pref_type = str(pref.get("type") or "article").strip()
+        lines.append(f"  type: {_yaml_quote(pref_type)}")
+        if pref.get("title"):
+            lines.append(f"  title: {_yaml_quote(str(pref['title']).strip())}")
+        pref_authors = [norm for norm in (_normalize_cff_author(a) for a in (pref.get("authors") or [])) if norm]
+        if pref_authors:
+            lines.append("  authors:")
+            lines.extend(_render_cff_author_lines(pref_authors, indent="    "))
+        for pk in ("journal", "conference", "volume", "issue", "start", "end", "year", "doi", "url", "date-released"):
+            val = pref.get(pk)
+            if val is not None and str(val).strip():
+                lines.append(f"  {pk}: {_yaml_quote(str(val).strip())}")
+
+    cff_text = "\n".join(lines) + "\n"
+    cff_path = out_path / "CITATION.cff"
+    cff_path.write_text(cff_text, encoding="utf-8")
+
+    files_out: dict[str, str] = {"citation_cff": str(cff_path)}
+
+    sha256_entries: list[tuple[str, str]] = []
+    if data_files:
+        for raw_fp in data_files:
+            fp = Path(raw_fp)
+            if not fp.is_file():
+                raise FileNotFoundError(f"Data file not found for SHA-256 manifest: {fp}")
+            h = hashlib.sha256()
+            with fp.open("rb") as fh:
+                for chunk in iter(lambda: fh.read(65536), b""):
+                    h.update(chunk)
+            sha256_entries.append((h.hexdigest(), fp.name))
+        manifest_path = out_path / "manifest.sha256"
+        manifest_text = "\n".join(f"{digest}  {name}" for digest, name in sha256_entries) + "\n"
+        manifest_path.write_text(manifest_text, encoding="utf-8")
+        files_out["manifest_sha256"] = str(manifest_path)
+
+    if with_repro_readme:
+        readme_path = out_path / "REPRODUCIBILITY.md"
+        readme_path.write_text(_render_reproducibility_readme(spec, sha256_entries), encoding="utf-8")
+        files_out["repro_readme"] = str(readme_path)
+
+    validation = validate_citation_cff(cff_text)
+    return {
+        "ok": bool(validation["ok"]),
+        "files": files_out,
+        "validation": validation,
+        "sha256_count": len(sha256_entries),
     }

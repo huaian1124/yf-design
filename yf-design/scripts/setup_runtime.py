@@ -3,22 +3,36 @@ from __future__ import annotations
 
 import argparse
 from hashlib import sha256
-import importlib.metadata
+import importlib
 import importlib.util
 import json
 import os
 from pathlib import Path
-import platform
 import shutil
 import subprocess
 import sys
-from tempfile import NamedTemporaryFile
 from typing import Any
-import urllib.request
-import venv
-import zipfile
 
 from _common import VERSION, configure_utf8_stdio
+
+_LAZY_MODULES: dict[str, str] = {
+    "urllib": "urllib.request",
+    "venv": "venv",
+    "zipfile": "zipfile",
+    "platform": "platform",
+}
+
+
+def __getattr__(name: str) -> Any:
+    if name == "urllib":
+        import urllib.request
+        globals()["urllib"] = urllib
+        return urllib
+    if name in _LAZY_MODULES:
+        mod = importlib.import_module(_LAZY_MODULES[name])
+        globals()[name] = mod
+        return mod
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 PSD_PACKAGE = "psd-tools>=1.27,<2"
@@ -50,6 +64,8 @@ def install_signature(python: Path, packages: tuple[str, ...], mode: str) -> str
 
 
 def save_stamp(path: Path, signature: str) -> None:
+    from tempfile import NamedTemporaryFile
+
     staged = None
     try:
         with NamedTemporaryFile(dir=path.parent, mode="w", encoding="ascii", delete=False) as stream:
@@ -70,6 +86,10 @@ def install_tectonic(bin_dir: Path) -> Path:
     existing = shutil.which("tectonic")
     if existing:
         return Path(existing)
+
+    import platform
+    import urllib.request
+    import zipfile
 
     req = urllib.request.Request(
         "https://api.github.com/repos/tectonic-typesetting/tectonic/releases/latest",
@@ -143,6 +163,8 @@ DOCTOR_PACKAGES: tuple[tuple[str, tuple[str, ...]], ...] = (
 def _probe_package(dist_name: str, import_names: tuple[str, ...]) -> dict[str, Any]:
     """轻量探测已安装包版本或模块规范（不 import 重模块）。"""
     version: str | None = None
+    import importlib.metadata
+
     try:
         version = importlib.metadata.version(dist_name)
     except importlib.metadata.PackageNotFoundError:
@@ -264,7 +286,7 @@ def run_doctor(project: Path | None = None, *, task: str | None = None) -> dict[
     runtime_bin = proj / ".yf-design-runtime" / "bin"
 
     python_info = {
-        "version": platform.python_version(),
+        "version": sys.version.split()[0],
         "executable": sys.executable,
         "ok": sys.version_info >= (3, 11),
     }
@@ -493,6 +515,7 @@ def main(argv: list[str] | None = None) -> int:
         if not cached:
             stamp.unlink(missing_ok=True)
             if not python.is_file():
+                import venv
                 venv.create(runtime, with_pip=True, system_site_packages=args.system_site_packages)
             if packages:
                 subprocess.run([str(python), "-m", "pip", "install", "--disable-pip-version-check", *packages], check=True)

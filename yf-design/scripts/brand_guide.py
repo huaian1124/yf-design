@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import argparse
+import importlib
 from datetime import datetime
 import hashlib
 import html
@@ -17,17 +18,17 @@ import json
 import math
 from pathlib import Path
 import re
-import shutil
+# shutil lazily imported in build_brand_release_package / PEP 562 __getattr__
 import sys
 from typing import Any
-import zipfile
+# zipfile lazily imported in build_brand_release_package / PEP 562 __getattr__
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from _common import configure_utf8_stdio, count_pdf_pages, import_pymupdf, open_browser
-import brand_kit
+# brand_kit lazily imported inside functions / PEP 562 __getattr__
 from palette import (
     ALL_PALETTES,
     CVD_MODES,
@@ -58,75 +59,83 @@ from palette import (
     resolve_theme,
     simulate_cvd,
 )
-import qr_svg
+# qr_svg lazily imported inside functions / PEP 562 __getattr__
 
 
 
-from _brand_guide._core import (
-    _FONT_STACK_SANS,
-    _FONT_STACK_SERIF,
-    _FONT_STACK_MONO,
-    hex_to_cmyk,
-    _norm_hex,
-    _format_color_record,
-    _estimate_text_width,
-    _build_mark_inner,
-    _strip_xml_decl,
-    _build_tokens_css,
-    _visual_char_units,
-    _split_balanced_tagline,
-    _mark_left_inset,
-    _compute_horiz_metrics,
-    _build_clearspace_svg,
-    _build_og_card_html,
-    generate_logo_suite,
-    _css_var_lines,
-    _extract_svg_inner_and_viewbox,
-    _build_bad_grad_mark,
-    _build_dont_svgs,
-    _split_card_url,
-    _build_commercial_mockups,
+_SVG_STYLES: tuple[str, ...] = (
+    "hexagon", "monogram", "circle-badge", "minimal-grid", "diamond",
+    "golden-spiral", "interlock-knot", "bauhaus-grid", "architect-arch",
+    "prism-fold", "seal-stamp", "orbital-ring",
 )
-from _brand_guide.portal import (
-    _collect_portal_gallery,
-    _format_file_size,
-    _render_brand_portal_html,
-    build_brand_portal,
+MOTION_PRESETS: tuple[str, ...] = ("reveal", "pulse", "orbit")
+LOTTIE_PRESETS: tuple[str, ...] = ("reveal", "pulse", "orbit")
+
+_CORE_LAZY_EXPORTS: tuple[str, ...] = (
+    "_FONT_STACK_SANS",
+    "_FONT_STACK_SERIF",
+    "_FONT_STACK_MONO",
+    "hex_to_cmyk",
+    "_norm_hex",
+    "_format_color_record",
+    "_estimate_text_width",
+    "_build_mark_inner",
+    "_strip_xml_decl",
+    "_build_tokens_css",
+    "_visual_char_units",
+    "_split_balanced_tagline",
+    "_mark_left_inset",
+    "_compute_horiz_metrics",
+    "_build_clearspace_svg",
+    "_build_og_card_html",
+    "generate_logo_suite",
+    "_css_var_lines",
+    "_extract_svg_inner_and_viewbox",
+    "_build_bad_grad_mark",
+    "_build_dont_svgs",
+    "_split_card_url",
+    "_build_commercial_mockups",
 )
-from _brand_guide.delivery import (
-    MOTION_PRESETS,
-    _ease_out_cubic,
-    _build_brand_motion_svg,
-    _alpha_scale_layer,
-    build_brand_motion,
-    _sha256_file,
-    _render_touchpoints_html,
-    build_brand_touchpoints,
+_PORTAL_LAZY_EXPORTS: tuple[str, ...] = (
+    "_collect_portal_gallery",
+    "_format_file_size",
+    "_render_brand_portal_html",
+    "build_brand_portal",
 )
-from _brand_guide.lottie_motion import (
-    LOTTIE_PRESETS,
-    build_brand_lottie,
+_DELIVERY_LAZY_EXPORTS: tuple[str, ...] = (
+
+    "_ease_out_cubic",
+    "_build_brand_motion_svg",
+    "_alpha_scale_layer",
+    "build_brand_motion",
+    "_sha256_file",
+    "_render_touchpoints_html",
+    "build_brand_touchpoints",
 )
-from _brand_guide.governance import (
-    _COMPLIANCE_SKIP_DIRS,
-    _COMPLIANCE_SKIP_FILES,
-    _COMPLIANCE_BANNED_FONTS,
-    _COMPLIANCE_GENERIC_FONTS,
-    _HEX_TOKEN_RE,
-    _ROOT_BLOCK_RE,
-    _SVG_SCRIPT_RE,
-    _SVG_EVENT_ATTR_RE,
-    _PLACEHOLDER_RE,
-    _FONT_FAMILY_RE,
-    _expand_hex6,
-    _is_neutral_gray,
-    _collect_brand_reference_hexes,
-    _nearest_brand_delta_e,
-    _render_brand_compliance_html,
-    audit_brand_compliance,
-    _simulate_cvd_rgba_image,
-    _build_figma_penpot_tokens,
-    build_brand_stress_test,
+_LOTTIE_LAZY_EXPORTS: tuple[str, ...] = (
+
+    "build_brand_lottie",
+)
+_GOVERNANCE_LAZY_EXPORTS: tuple[str, ...] = (
+    "_COMPLIANCE_SKIP_DIRS",
+    "_COMPLIANCE_SKIP_FILES",
+    "_COMPLIANCE_BANNED_FONTS",
+    "_COMPLIANCE_GENERIC_FONTS",
+    "_HEX_TOKEN_RE",
+    "_ROOT_BLOCK_RE",
+    "_SVG_SCRIPT_RE",
+    "_SVG_EVENT_ATTR_RE",
+    "_PLACEHOLDER_RE",
+    "_FONT_FAMILY_RE",
+    "_expand_hex6",
+    "_is_neutral_gray",
+    "_collect_brand_reference_hexes",
+    "_nearest_brand_delta_e",
+    "_render_brand_compliance_html",
+    "audit_brand_compliance",
+    "_simulate_cvd_rgba_image",
+    "_build_figma_penpot_tokens",
+    "build_brand_stress_test",
 )
 
 
@@ -146,6 +155,22 @@ def build_brand_guidelines(
     theme: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """生成完整品牌五变体 Logo 套件、离线双模式交互 VI 规范书 HTML 与出版级 A4 分页 PDF。"""
+    import brand_kit
+    import qr_svg
+    from _brand_guide._core import (
+        _FONT_STACK_MONO,
+        _FONT_STACK_SANS,
+        _FONT_STACK_SERIF,
+        _build_clearspace_svg,
+        _build_commercial_mockups,
+        _build_dont_svgs,
+        _build_mark_inner,
+        _compute_horiz_metrics,
+        _css_var_lines,
+        _format_color_record,
+        _strip_xml_decl,
+        generate_logo_suite,
+    )
     resolved_theme = theme or resolve_theme(palette_name=palette_name) or build_poster_palette()
     out_root = Path(out_dir).resolve()
     out_root.mkdir(parents=True, exist_ok=True)
@@ -1677,6 +1702,17 @@ def build_brand_collateral(
     theme: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """零 API 商务 VI 物料包引擎：双面印刷级名片 + 3mm 出血裁切印前 PDF、A4 信纸 DOCX/PDF、双模式邮件签名、2:1 社媒头图与全端图标包。"""
+    import brand_kit
+    import qr_svg
+    from _brand_guide._core import (
+        _FONT_STACK_MONO,
+        _FONT_STACK_SANS,
+        _FONT_STACK_SERIF,
+        _compute_horiz_metrics,
+        _css_var_lines,
+        _build_mark_inner,
+        _strip_xml_decl,
+    )
     style_key = style.strip().lower()
     if style_key not in brand_kit.SVG_STYLES:
         raise ValueError(f"未知品牌 SVG 样式 {style!r}，可选：{', '.join(brand_kit.SVG_STYLES)}")
@@ -2299,6 +2335,17 @@ def build_brand_deck(
 
     from PIL import Image
     from pptx import Presentation
+    import brand_kit
+    import qr_svg
+    from _brand_guide._core import (
+        _FONT_STACK_MONO,
+        _FONT_STACK_SANS,
+        _FONT_STACK_SERIF,
+        _build_mark_inner,
+        _compute_horiz_metrics,
+        _format_color_record,
+        _strip_xml_decl,
+    )
     from pptx.dml.color import RGBColor
     from pptx.enum.shapes import MSO_SHAPE
     from pptx.enum.text import MSO_ANCHOR, PP_ALIGN
@@ -3136,6 +3183,13 @@ def build_brand_release_package(
     zip_name: str | None = None,
 ) -> dict[str, Any]:
     """企业级一键品牌发行打包器：统筹 8 大品牌交付目录、自动生成中文 BRAND_README.md 与全文件 SHA256SUMS.txt，并压缩校验发布 ZIP。"""
+    import shutil
+    import zipfile
+    import brand_kit
+    import qr_svg
+    from _brand_guide._core import _format_color_record, generate_logo_suite
+    from _brand_guide.delivery import _sha256_file, build_brand_motion, build_brand_touchpoints
+    from _brand_guide.portal import build_brand_portal
     style_key = str(style or "").strip().lower()
     if style_key not in brand_kit.SVG_STYLES:
         raise ValueError(f"未知品牌 SVG 样式 {style!r}，可选：{', '.join(brand_kit.SVG_STYLES)}")
@@ -3453,7 +3507,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_suite = sub.add_parser("suite", help="仅生成 6 份品牌矢量 SVG、tokens.css 与透明 PNG/OG 卡片")
     p_suite.add_argument("--brand", required=True, help="品牌名称（支持中英文与长名称）")
     p_suite.add_argument("--out-dir", type=Path, required=True, help="输出目录")
-    p_suite.add_argument("--style", choices=brand_kit.SVG_STYLES, default="hexagon", help="几何原语风格")
+    p_suite.add_argument("--style", choices=_SVG_STYLES, default="hexagon", help="几何原语风格")
     p_suite.add_argument("--palette", default="warm-editorial", choices=sorted(ALL_PALETTES.keys()), help="OKLCH 策展色板")
     p_suite.add_argument("--subtitle", default="", help="副标题")
     p_suite.add_argument("--tagline", default="", help="定位口号（用于 OG 社交卡片）")
@@ -3465,7 +3519,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_guide.add_argument("--out-dir", type=Path, required=True, help="输出目录")
     p_guide.add_argument("--query", default="", help="行业与品牌定位简报关键词")
     p_guide.add_argument("--tagline", default="", help="品牌核心口号")
-    p_guide.add_argument("--style", choices=brand_kit.SVG_STYLES, default="hexagon", help="几何原语风格")
+    p_guide.add_argument("--style", choices=_SVG_STYLES, default="hexagon", help="几何原语风格")
     p_guide.add_argument("--palette", default="warm-editorial", choices=sorted(ALL_PALETTES.keys()), help="OKLCH 策展色板")
     p_guide.add_argument("--subtitle", default="", help="副标题")
     p_guide.add_argument("--website", default="https://example.org", help="品牌官网 URL（用于生成矢量 QR 码与样机）")
@@ -3477,7 +3531,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_col = sub.add_parser("collateral", help="生成商务 VI 物料包（双面名片+3mm出血PDF、A4信纸DOCX/PDF、邮件签名、2:1社媒头图与全端图标包）")
     p_col.add_argument("--brand", required=True, help="品牌名称（支持中英文）")
     p_col.add_argument("--out-dir", type=Path, required=True, help="输出目录")
-    p_col.add_argument("--style", choices=brand_kit.SVG_STYLES, default="golden-spiral", help="几何原语风格")
+    p_col.add_argument("--style", choices=_SVG_STYLES, default="golden-spiral", help="几何原语风格")
     p_col.add_argument("--palette", default="warm-editorial", choices=sorted(ALL_PALETTES.keys()), help="OKLCH 策展色板")
     p_col.add_argument("--subtitle", default="", help="副标题")
     p_col.add_argument("--tagline", default="", help="品牌口号")
@@ -3497,7 +3551,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_deck = sub.add_parser("deck", help="生成 8 页原生可编辑 16:9 品牌与数据提案 PPTX")
     p_deck.add_argument("--brand", required=True, help="品牌名称（支持中英文）")
     p_deck.add_argument("--out", type=Path, required=True, help="输出 .pptx 路径")
-    p_deck.add_argument("--style", choices=brand_kit.SVG_STYLES, default="golden-spiral", help="几何原语风格")
+    p_deck.add_argument("--style", choices=_SVG_STYLES, default="golden-spiral", help="几何原语风格")
     p_deck.add_argument("--palette", default="warm-editorial", choices=sorted(ALL_PALETTES.keys()), help="OKLCH 策展色板")
     p_deck.add_argument("--subtitle", default="", help="英文副标题")
     p_deck.add_argument("--tagline", default="", help="品牌口号")
@@ -3514,7 +3568,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_portal = sub.add_parser("portal", help="生成零 CDN 离线一站式企业品牌门户站（Logo 中心 + OKLCH 色彩实验室 + 排印标尺 + EC-H 二维码 + 物料画廊）")
     p_portal.add_argument("--brand", required=True, help="品牌名称（支持中英文）")
     p_portal.add_argument("--out-dir", type=Path, required=True, help="输出目录")
-    p_portal.add_argument("--style", choices=brand_kit.SVG_STYLES, default="golden-spiral", help="几何原语风格")
+    p_portal.add_argument("--style", choices=_SVG_STYLES, default="golden-spiral", help="几何原语风格")
     p_portal.add_argument("--palette", default="warm-editorial", choices=sorted(ALL_PALETTES.keys()), help="OKLCH 策展色板")
     p_portal.add_argument("--subtitle", default="", help="副标题")
     p_portal.add_argument("--tagline", default="", help="品牌口号")
@@ -3533,7 +3587,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_motion = sub.add_parser("motion", help="生成动态品牌微标（纯 CSS 动态矢量 SVG + 循环 GIF + 无损 APNG + 6 帧关键帧审阅带）")
     p_motion.add_argument("--brand", required=True, help="品牌名称（支持中英文）")
     p_motion.add_argument("--out-dir", type=Path, required=True, help="输出目录")
-    p_motion.add_argument("--style", choices=brand_kit.SVG_STYLES, default="golden-spiral", help="几何原语风格")
+    p_motion.add_argument("--style", choices=_SVG_STYLES, default="golden-spiral", help="几何原语风格")
     p_motion.add_argument("--palette", default="warm-editorial", choices=sorted(ALL_PALETTES.keys()), help="OKLCH 策展色板")
     p_motion.add_argument("--subtitle", default="", help="副标题")
     p_motion.add_argument("--size-px", type=int, default=480, help="画布尺寸（128..1024，默认 480）")
@@ -3547,7 +3601,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_lottie = sub.add_parser("lottie", help="生成纯 Python Lottie v5.7.4 品牌动效 JSON 与离线预览页")
     p_lottie.add_argument("--brand", required=True, help="品牌名称（支持中英文）")
     p_lottie.add_argument("--out-dir", type=Path, required=True, help="输出目录")
-    p_lottie.add_argument("--style", choices=brand_kit.SVG_STYLES, default="golden-spiral", help="几何原语风格")
+    p_lottie.add_argument("--style", choices=_SVG_STYLES, default="golden-spiral", help="几何原语风格")
     p_lottie.add_argument("--palette", default="celadon-craft", choices=sorted(ALL_PALETTES.keys()), help="OKLCH 策展色板")
     p_lottie.add_argument("--preset", choices=LOTTIE_PRESETS, default="reveal", help="动效预设（reveal / pulse / orbit）")
     p_lottie.add_argument("--fps", type=int, default=30, help="帧率（10..60，默认 30）")
@@ -3558,7 +3612,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_pkg = sub.add_parser("package", help="一键打包企业级品牌视觉发行包（8 大交付目录 + BRAND_README.md + SHA256SUMS.txt + ZIP）")
     p_pkg.add_argument("--brand", required=True, help="品牌名称（支持中英文）")
     p_pkg.add_argument("--out-dir", type=Path, required=True, help="输出目录")
-    p_pkg.add_argument("--style", choices=brand_kit.SVG_STYLES, default="golden-spiral", help="几何原语风格")
+    p_pkg.add_argument("--style", choices=_SVG_STYLES, default="golden-spiral", help="几何原语风格")
     p_pkg.add_argument("--palette", default="warm-editorial", choices=sorted(ALL_PALETTES.keys()), help="OKLCH 策展色板")
     p_pkg.add_argument("--subtitle", default="", help="副标题")
     p_pkg.add_argument("--tagline", default="", help="品牌口号")
@@ -3582,7 +3636,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_tp.add_argument("--brand", required=True, help="品牌名称（支持中英文）")
     p_tp.add_argument("--out-dir", type=Path, required=True, help="输出目录")
     p_tp.add_argument("--subtitle", default="BRAND IDENTITY SYSTEM", help="副标题")
-    p_tp.add_argument("--style", choices=brand_kit.SVG_STYLES, default="golden-spiral", help="几何原语风格")
+    p_tp.add_argument("--style", choices=_SVG_STYLES, default="golden-spiral", help="几何原语风格")
     p_tp.add_argument("--palette", default="celadon-craft", choices=sorted(ALL_PALETTES.keys()), help="OKLCH 策展色板")
     p_tp.add_argument("--website", default="https://brand-studio.cn", help="品牌官网 URL")
     p_tp.add_argument("--tagline", default="", help="品牌口号")
@@ -3604,7 +3658,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_st = sub.add_parser("stress-test", help="品牌徽标 6 维极限可读性压力测试卡（2400×1350）与 Figma/Penpot 令牌交换包")
     p_st.add_argument("--brand", required=True, help="品牌名称（支持中英文）")
     p_st.add_argument("--out-dir", type=Path, required=True, help="输出目录")
-    p_st.add_argument("--style", choices=brand_kit.SVG_STYLES, default="golden-spiral", help="几何原语风格")
+    p_st.add_argument("--style", choices=_SVG_STYLES, default="golden-spiral", help="几何原语风格")
     p_st.add_argument("--palette", default="celadon-craft", choices=sorted(ALL_PALETTES.keys()), help="OKLCH 品牌色板")
     p_st.add_argument("--subtitle", default="", help="副标题")
     p_st.add_argument("--logo", type=Path, default=None, help="可选：外部自定义徽标 SVG 或透明 PNG 文件路径")
@@ -3628,6 +3682,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(raw_args)
 
     if args.cmd == "suite":
+        from _brand_guide._core import generate_logo_suite
         res = generate_logo_suite(
             args.brand,
             args.out_dir,
@@ -3676,6 +3731,7 @@ def main(argv: list[str] | None = None) -> int:
             collateral_dir=args.collateral_dir,
         )
     elif args.cmd == "portal":
+        from _brand_guide.portal import build_brand_portal
         res = build_brand_portal(
             args.brand,
             args.out_dir,
@@ -3695,6 +3751,7 @@ def main(argv: list[str] | None = None) -> int:
             export_assets=not args.no_assets,
         )
     elif args.cmd == "motion":
+        from _brand_guide.delivery import build_brand_motion
         res = build_brand_motion(
             args.brand,
             args.out_dir,
@@ -3709,6 +3766,7 @@ def main(argv: list[str] | None = None) -> int:
             export_apng=not args.no_apng,
         )
     elif args.cmd == "lottie":
+        from _brand_guide.lottie_motion import build_brand_lottie
         res = build_brand_lottie(
             args.brand,
             args.out_dir,
@@ -3720,6 +3778,7 @@ def main(argv: list[str] | None = None) -> int:
             size_px=args.size_px,
         )
     elif args.cmd == "touchpoints":
+        from _brand_guide.delivery import build_brand_touchpoints
         res = build_brand_touchpoints(
             args.brand,
             args.out_dir,
@@ -3734,6 +3793,7 @@ def main(argv: list[str] | None = None) -> int:
         if t_dir is None:
             parser.error("compliance 子命令必须提供 target_dir 或 --target-dir")
         fonts_list = [f.strip() for f in str(args.allowed_fonts or "").split(",") if f.strip()] or None
+        from _brand_guide.governance import audit_brand_compliance
         res = audit_brand_compliance(
             t_dir,
             palette_name=args.palette,
@@ -3745,6 +3805,7 @@ def main(argv: list[str] | None = None) -> int:
             sarif_out=args.sarif,
         )
     elif args.cmd == "stress-test":
+        from _brand_guide.governance import build_brand_stress_test
         res = build_brand_stress_test(
             args.brand,
             args.out_dir,
@@ -3833,6 +3894,26 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 0 if is_strict_ok else 1
     return 0 if res.get("ok") else 1
+
+
+def __getattr__(name: str) -> Any:
+    if name in {"brand_kit", "qr_svg", "shutil", "zipfile"}:
+        val = importlib.import_module(name)
+        globals()[name] = val
+        return val
+    for mod_name, exports in (
+        ("_brand_guide._core", _CORE_LAZY_EXPORTS),
+        ("_brand_guide.portal", _PORTAL_LAZY_EXPORTS),
+        ("_brand_guide.delivery", _DELIVERY_LAZY_EXPORTS),
+        ("_brand_guide.lottie_motion", _LOTTIE_LAZY_EXPORTS),
+        ("_brand_guide.governance", _GOVERNANCE_LAZY_EXPORTS),
+    ):
+        if name in exports:
+            mod = importlib.import_module(mod_name)
+            val = getattr(mod, name)
+            globals()[name] = val
+            return val
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 if __name__ == "__main__":

@@ -4,10 +4,10 @@ from __future__ import annotations
 import argparse
 import html
 from html.parser import HTMLParser
+import importlib
 import json
 from pathlib import Path
 import re
-import shutil
 import sys
 from typing import Any
 
@@ -16,11 +16,33 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from _common import configure_utf8_stdio
-from _ui_audit import aria_semantics as _aria_sem
-import _diagnostics
 import palette
-import ui_audit
-import ui_kit
+
+
+_LAZY_MODULES: dict[str, str] = {
+    "ui_audit": "ui_audit",
+    "ui_kit": "ui_kit",
+    "_aria_sem": "_ui_audit.aria_semantics",
+    "_diagnostics": "_diagnostics",
+    "shutil": "shutil",
+}
+
+
+def __getattr__(name: str) -> Any:
+    if name == "_REFINER_IDREF_ATTRS":
+        val = _get_refiner_idref_attrs()
+        globals()[name] = val
+        return val
+    mod_name = _LAZY_MODULES.get(name)
+    if mod_name is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    mod = importlib.import_module(mod_name)
+    globals()[name] = mod
+    return mod
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals().keys()) | set(_LAZY_MODULES.keys()) | {"_REFINER_IDREF_ATTRS"})
 
 MONO_REPLACEMENT = 'ui-monospace, "Cascadia Mono", Consolas, monospace'
 
@@ -81,8 +103,13 @@ _PLACEHOLDER_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("Lorem ipsum 占位文本", re.compile(r"\blorem\s+ipsum\b", re.IGNORECASE)),
     ("TODO / FIXME / TBD 待补全标记", re.compile(r"\b(?:TODO|FIXME|TBD)\b")),
     ("DEMO 示例占位标记", re.compile(r"\bDEMO\b")),
-    ("AI 模板假名/假公司", ui_audit.CLICHE_NAME_RE),
 )
+
+
+def _get_placeholder_patterns() -> tuple[tuple[str, re.Pattern[str]], ...]:
+    import ui_audit as _ua
+
+    return _PLACEHOLDER_PATTERNS + (("AI 模板假名/假公司", _ua.CLICHE_NAME_RE),)
 
 
 def _norm_hex(raw: str) -> str:
@@ -1058,7 +1085,10 @@ def _fix_positive_tabindex(html_text: str, stats: dict[str, int]) -> str:
     return _SCRIPT_STYLE_OR_OPEN_TAG_RE.sub(_repl_tag, html_text)
 
 
-_REFINER_IDREF_ATTRS: frozenset[str] = _aria_sem._IDREF_ATTRS | frozenset({"aria-owns"})
+def _get_refiner_idref_attrs() -> frozenset[str]:
+    from _ui_audit import aria_semantics as _aria_sem
+
+    return _aria_sem._IDREF_ATTRS | frozenset({"aria-owns"})
 _INTERACTIVE_TAGS: frozenset[str] = frozenset({"button", "a", "input", "select", "textarea"})
 _INTERACTIVE_ROLES: frozenset[str] = frozenset({
     "button", "link", "tab", "menuitem", "checkbox", "radio", "switch", "combobox",
@@ -1092,6 +1122,7 @@ def _levenshtein(a: str, b: str) -> int:
 
 def _closest_valid_aria_attr(attr_name: str, max_dist: int = 2) -> str | None:
     """Return the unique closest valid WAI-ARIA 1.2 attribute within edit distance <= max_dist."""
+    from _ui_audit import aria_semantics as _aria_sem
     best_dist = max_dist + 1
     best_cands: list[str] = []
     for cand in sorted(_aria_sem.VALID_ARIA_ATTRS):
@@ -1110,6 +1141,7 @@ def _closest_valid_aria_attr(attr_name: str, max_dist: int = 2) -> str | None:
 
 def _normalize_aria_value(attr_name: str, raw_val: str, *, tag: str) -> str | None:
     """Normalize invalid boolean/tristate/enum ARIA values. Returns new value or None if already valid."""
+    from _ui_audit import aria_semantics as _aria_sem
     val = raw_val.strip()
     if val and _aria_sem._is_template_expr(val):
         return None
@@ -1229,6 +1261,7 @@ class _R24R25ScanParser(HTMLParser):
         return bool(self._skip_stack)
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]], *, _self_closing: bool = False) -> None:
+        from _ui_audit import aria_semantics as _aria_sem
         t = tag.lower()
         if t in _aria_sem._SKIP_TAGS:
             self._skip_stack.append(t)
@@ -1320,6 +1353,7 @@ class _R24R25ScanParser(HTMLParser):
                 self.nav_landmarks.append(rec)
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        from _ui_audit import aria_semantics as _aria_sem
         t = tag.lower()
         self.handle_starttag(tag, attrs, _self_closing=True)
         if t in _aria_sem._SKIP_TAGS and self._skip_stack and self._skip_stack[-1] == t:
@@ -1328,6 +1362,7 @@ class _R24R25ScanParser(HTMLParser):
             self._heading_stack.pop()
 
     def handle_endtag(self, tag: str) -> None:
+        from _ui_audit import aria_semantics as _aria_sem
         t = tag.lower()
         if t in _aria_sem._SKIP_TAGS:
             if t in self._skip_stack:
@@ -1379,6 +1414,8 @@ class _R24R25ScanParser(HTMLParser):
 
 def _fix_r24_r25_semantics(html_text: str, stats: dict[str, int]) -> str:
     """R24 & R25: 自动自愈 ARIA 属性拼写、值域、悬空 IDREF、空标题、标题跳级与地标唯一性。"""
+    from _ui_audit import aria_semantics as _aria_sem
+    _refiner_idref_attrs = _get_refiner_idref_attrs()
     parser = _R24R25ScanParser(html_text)
     parser.feed(html_text)
     parser.close()
@@ -1452,7 +1489,7 @@ def _fix_r24_r25_semantics(html_text: str, stats: dict[str, int]) -> str:
                 target_k = suggestion
                 out_k = suggestion
 
-            if target_k in _REFINER_IDREF_ATTRS and val.strip():
+            if target_k in _refiner_idref_attrs and val.strip():
                 tokens = val.split()
                 kept = [
                     tok for tok in tokens
@@ -1653,6 +1690,7 @@ def _wrap_unwrapped_tables(html_text: str, stats: dict[str, int]) -> str:
 
 def _strip_decorative_emojis(html_text: str, stats: dict[str, int]) -> str:
     """剥离标题与按钮中的装饰性 Emoji；若正文仍残留 >= 4 枚堆砌 Emoji 一并清理。"""
+    import ui_audit
     def _clean_tag(m: re.Match[str]) -> str:
         inner = m.group(2)
         found = ui_audit.EMOJI_SPAM_RE.findall(inner)
@@ -1672,7 +1710,7 @@ def _strip_decorative_emojis(html_text: str, stats: dict[str, int]) -> str:
 
 def _detect_manual_review_items(text: str) -> list[str]:
     items: list[str] = []
-    for label, pat in _PLACEHOLDER_PATTERNS:
+    for label, pat in _get_placeholder_patterns():
         hits = pat.findall(text)
         if hits:
             sample = hits[0] if isinstance(hits[0], str) else str(hits[0])
@@ -1769,6 +1807,8 @@ def refine_ui_file(
         raise ValueError(f"暂仅支持 .html/.htm/.css 文件改版，当前输入：{src.name}")
 
     raw_text = src.read_text(encoding="utf-8", errors="replace")
+    import ui_audit
+    import ui_kit
     before_static = ui_audit.audit_paths([src])
     manual_review_items = _detect_manual_review_items(raw_text)
 
@@ -1934,6 +1974,7 @@ def refine_ui_file(
         residual_findings: list[dict[str, Any]] = list(after_static.get("findings") or [])
         if after_render is not None:
             residual_findings.extend(after_render.get("findings") or [])
+        import _diagnostics
         sarif_path = _diagnostics.write_sarif_log(
             sarif_out,
             residual_findings,
@@ -2351,6 +2392,8 @@ def refine_ui_directory(
         raise ValueError("输出目录不能与源目录相同或位于源目录内部，请指定独立的 --out-dir 以保护原项目。")
 
     out_root.mkdir(parents=True, exist_ok=True)
+    import shutil
+    import ui_kit
     ref_img_path = Path(reference_image) if reference_image is not None else None
     bundle = ui_kit._resolve_dual_theme(
         palette_name=palette_name,
@@ -2449,6 +2492,7 @@ def refine_ui_directory(
 
     sarif_path: Path | None = None
     if sarif_out is not None:
+        import _diagnostics
         sarif_path = _diagnostics.write_sarif_log(
             sarif_out,
             residual_sarif_findings,

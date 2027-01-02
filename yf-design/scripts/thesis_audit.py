@@ -5,35 +5,57 @@ import argparse
 from collections import Counter
 from datetime import datetime
 import html
+import importlib
 import io
 import json
 from pathlib import Path
 import re
 import sys
 from typing import Any
-import xml.etree.ElementTree as ET
-import zipfile
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-import _cjk_typography
-import _diagnostics
-import gbt7714
-from palette import (
-    _parse_hex,
-    build_poster_palette,
-    build_semantic_tokens,
-    contrast_ratio,
-    hex_to_oklch,
-    nudge_away_from_tailwind,
-    oklch_to_hex,
-    resolve_theme,
-)
-import thesis_presets
-
 from _common import import_pymupdf as _import_pymupdf
+
+_LAZY_MODULES: dict[str, str] = {
+    "_cjk_typography": "_cjk_typography",
+    "_diagnostics": "_diagnostics",
+    "gbt7714": "gbt7714",
+    "thesis_presets": "thesis_presets",
+    "ET": "xml.etree.ElementTree",
+    "zipfile": "zipfile",
+}
+
+_LAZY_EXPORTS: dict[str, tuple[str, str]] = {
+    "_parse_hex": ("palette", "_parse_hex"),
+    "build_poster_palette": ("palette", "build_poster_palette"),
+    "build_semantic_tokens": ("palette", "build_semantic_tokens"),
+    "contrast_ratio": ("palette", "contrast_ratio"),
+    "hex_to_oklch": ("palette", "hex_to_oklch"),
+    "nudge_away_from_tailwind": ("palette", "nudge_away_from_tailwind"),
+    "oklch_to_hex": ("palette", "oklch_to_hex"),
+    "resolve_theme": ("palette", "resolve_theme"),
+}
+
+
+def __getattr__(name: str) -> Any:
+    if name in _LAZY_MODULES:
+        mod = importlib.import_module(_LAZY_MODULES[name])
+        globals()[name] = mod
+        return mod
+    target = _LAZY_EXPORTS.get(name)
+    if target is not None:
+        mod_name, attr_name = target
+        val = getattr(importlib.import_module(mod_name), attr_name)
+        globals()[name] = val
+        return val
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals().keys()) | set(_LAZY_MODULES.keys()) | set(_LAZY_EXPORTS.keys()))
 
 
 RULE_LABELS: dict[str, str] = {
@@ -199,6 +221,7 @@ def _expand_numeric_citation(expr: str) -> list[int]:
 
 
 def _detect_thesis_mode(lines: list[dict[str, Any]], preset: str | None) -> bool:
+    import thesis_presets
     if thesis_presets.is_thesis_template(preset):
         return True
     sample = "\n".join(item["text"] for item in lines[:80])
@@ -612,8 +635,10 @@ def _run_text_rules(
                 issues.append("缺少出版年份")
             # 检查疑似英文机构作者被错误倒置（复用 gbt7714 机构识别语义）
             author_seg = body.split(".", 1)[0]
-            if _INVERTED_CORP_RE.search(author_seg) and gbt7714._is_corporate_author(author_seg):
-                issues.append("疑似机构/团体作者被按个人姓名倒置拆分")
+            if _INVERTED_CORP_RE.search(author_seg):
+                import gbt7714
+                if gbt7714._is_corporate_author(author_seg):
+                    issues.append("疑似机构/团体作者被按个人姓名倒置拆分")
             if issues:
                 _add_finding(
                     findings,
@@ -707,6 +732,7 @@ def _finalize_report(
     min_dpi = min((img["effective_dpi"] for img in images), default=None)
     sarif_saved: str | None = None
     if sarif_out is not None:
+        import _diagnostics
         norm_findings = [
             _diagnostics.normalize_finding(
                 item,
@@ -757,6 +783,8 @@ def _audit_docx_xml_fonts_and_images(
     images: list[dict[str, Any]],
 ) -> bool:
     """解析 DOCX 底层 XML：执行 R03 中英字体绑定审计、R09 嵌入式插图 DPI 精确计算，并检测 TOC 域。"""
+    import xml.etree.ElementTree as ET
+    import zipfile
     from PIL import Image
 
     has_toc_field = False
@@ -970,6 +998,7 @@ def audit_docx(docx_path: Path, *, preset: str | None = None, sarif_out: Path | 
     images: list[dict[str, Any]] = []
 
     # R01: 页面尺寸与页边距核查
+    import thesis_presets
     preset_cfg = thesis_presets.get_thesis_preset(norm_preset) if thesis_presets.is_thesis_template(norm_preset) else None
     for s_idx, sec in enumerate(doc.sections, start=1):
         loc = f"第 {s_idx} 节"
@@ -1152,6 +1181,7 @@ def audit_docx(docx_path: Path, *, preset: str | None = None, sarif_out: Path | 
             continue
         if p._p.find(f".//{{{_M_NS}}}oMath") is not None:
             continue
+        import _cjk_typography
         res_cjk = _cjk_typography.audit_cjk_typography(txt)
         if res_cjk["issue_count"] > 0:
             cjk_total += int(res_cjk["issue_count"])
@@ -1230,6 +1260,8 @@ def audit_pdf(pdf_path: Path, *, preset: str | None = None, sarif_out: Path | st
                         evidence=f"页面物理尺寸 {w_mm:.1f}×{h_mm:.1f}mm 与主尺寸 {dom_w}×{dom_h}mm 不一致",
                         fix="统一全稿页面物理尺寸，避免混用 A4 与 Letter 或异常裁切尺寸。",
                     )
+            if norm_preset:
+                import thesis_presets
             if norm_preset and thesis_presets.is_thesis_template(norm_preset):
                 short_d, long_d = sorted((float(dom_w), float(dom_h)))
                 if abs(short_d - A4_W_MM) > 3.0 or abs(long_d - A4_H_MM) > 3.0:
@@ -1387,6 +1419,7 @@ def _ensure_contrast_all(
     min_ratio: float = 4.85,
 ) -> str:
     """沿 OKLCH 亮度轴微调前景色，确保对所有目标背景均满足 WCAG 对比度且零 Tailwind 原值。"""
+    from palette import _parse_hex, contrast_ratio, hex_to_oklch, nudge_away_from_tailwind, oklch_to_hex
     bgs = [_parse_hex(b) for b in bg_hexes]
     cand = nudge_away_from_tailwind(fg_hex)
     if min(contrast_ratio(_parse_hex(cand), bg) for bg in bgs) >= min_ratio:
@@ -1408,6 +1441,7 @@ def _ensure_contrast(fg_hex: str, bg_hex: str, *, dark_bg: bool, min_ratio: floa
 
 
 def _build_mode_vars(mode_pal: dict[str, Any], *, is_dark: bool) -> dict[str, str]:
+    from palette import nudge_away_from_tailwind, oklch_to_hex
     surf1 = nudge_away_from_tailwind(mode_pal["surfaces"]["surface_1"])
     surf2 = nudge_away_from_tailwind(mode_pal["surfaces"]["surface_2"])
     surf3 = nudge_away_from_tailwind(mode_pal["surfaces"]["surface_3"])
@@ -1480,6 +1514,7 @@ def render_audit_html(
     out_path = Path(out_html).resolve()
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
+    from palette import build_poster_palette, build_semantic_tokens, resolve_theme
     theme = resolve_theme(palette_name=palette_name) or build_poster_palette()
     tokens = build_semantic_tokens(theme["accent"])
     light_vars = _build_mode_vars(tokens["light"], is_dark=False)
@@ -2152,6 +2187,7 @@ def render_blind_audit_html(
     out_path = Path(out_html).resolve()
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
+    from palette import build_poster_palette, build_semantic_tokens, resolve_theme
     theme = resolve_theme(palette_name=palette_name) or build_poster_palette()
     tokens = build_semantic_tokens(theme["accent"])
     light_vars = _build_mode_vars(tokens["light"], is_dark=False)
@@ -2331,6 +2367,8 @@ def audit_double_blind(
 
         # 扫描 word/comments.xml 批注作者与文本
         try:
+            import xml.etree.ElementTree as ET
+            import zipfile
             with zipfile.ZipFile(path, "r") as zf:
                 if "word/comments.xml" in zf.namelist():
                     root = ET.fromstring(zf.read("word/comments.xml"))
@@ -2419,6 +2457,7 @@ def audit_double_blind(
         "sarif_out": None,
     }
     if sarif_out is not None:
+        import _diagnostics
         norm_findings = [
             _diagnostics.normalize_finding(
                 item,

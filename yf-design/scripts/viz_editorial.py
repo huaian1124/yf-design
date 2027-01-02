@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 from html import escape
+import importlib
 from io import BytesIO
 import json
 import math
@@ -24,55 +25,77 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from _common import configure_utf8_stdio, open_browser, read_json
-from _spec_schema import prepare_runtime_spec
+# prepare_runtime_spec 由 PEP 562 __getattr__ 与函数内按需懒导入提供
 from palette import ALL_PALETTES, check_wcag_contrast
 
-from _viz_editorial import (  # noqa: F401
-    EDITORIAL_CHART_TYPES,
-    EDITORIAL_STYLES,
-    _CHART_META,
-    _CHINA_ALIAS_MAP,
-    _CHINA_HEX_TILES,
-    _WORLD_ALIAS_MAP,
-    _WORLD_HEX_TILES,
-    _best_ink_on_bg,
-    _build_export_canvas_html,
-    _build_interactive_html,
-    _default_plot_height,
-    _draw_bar_ranked,
-    _draw_bullet_target,
-    _draw_bump,
-    _draw_cohort_heatmap,
-    _draw_dumbbell_delta,
-    _draw_fan_forecast,
-    _draw_hex_tile_map,
-    _draw_kpi_sparkgrid,
-    _draw_lollipop,
-    _draw_marimekko,
-    _draw_ridgeline,
-    _draw_slope_story,
-    _draw_small_multiples,
-    _draw_sparkline_table,
-    _draw_stacked_bar_100,
-    _draw_story_line,
-    _draw_treemap,
-    _draw_waterfall,
-    _estimate_text_width,
-    _finalize_footer,
-    _fmt_num,
-    _infer_decimals,
-    _interpolate_oklch,
-    _nice_ticks,
-    _normalize_china_region,
-    _normalize_world_region,
-    _render_header_and_footer,
-    _render_subtitle_svg,
-    _render_wrapped_legend,
-    _squarify_layout,
-    _truncate_text_to_width,
-    _wrap_text,
-    resolve_editorial_tokens,
-    solve_label_collisions,
+EDITORIAL_CHART_TYPES: tuple[str, ...] = (
+    "story_line",
+    "bar_ranked",
+    "waterfall",
+    "lollipop",
+    "dumbbell_delta",
+    "bump",
+    "slope_story",
+    "kpi_sparkgrid",
+    "small_multiples",
+    "marimekko",
+    "fan_forecast",
+    "bullet_target",
+    "cohort_heatmap",
+    "stacked_bar_100",
+    "sparkline_table",
+    "hex_tile_map",
+    "treemap",
+    "ridgeline",
+)
+_EDITORIAL_STYLE_IDS: tuple[str, ...] = ("ft", "economist", "mckinsey", "editorial")
+
+_LAZY_EXPORTS: tuple[str, ...] = (
+
+    "EDITORIAL_STYLES",
+    "_CHART_META",
+    "_CHINA_ALIAS_MAP",
+    "_CHINA_HEX_TILES",
+    "_WORLD_ALIAS_MAP",
+    "_WORLD_HEX_TILES",
+    "_best_ink_on_bg",
+    "_build_export_canvas_html",
+    "_build_interactive_html",
+    "_default_plot_height",
+    "_draw_bar_ranked",
+    "_draw_bullet_target",
+    "_draw_bump",
+    "_draw_cohort_heatmap",
+    "_draw_dumbbell_delta",
+    "_draw_fan_forecast",
+    "_draw_hex_tile_map",
+    "_draw_kpi_sparkgrid",
+    "_draw_lollipop",
+    "_draw_marimekko",
+    "_draw_ridgeline",
+    "_draw_slope_story",
+    "_draw_small_multiples",
+    "_draw_sparkline_table",
+    "_draw_stacked_bar_100",
+    "_draw_story_line",
+    "_draw_treemap",
+    "_draw_waterfall",
+    "_estimate_text_width",
+    "_finalize_footer",
+    "_fmt_num",
+    "_infer_decimals",
+    "_interpolate_oklch",
+    "_nice_ticks",
+    "_normalize_china_region",
+    "_normalize_world_region",
+    "_render_header_and_footer",
+    "_render_subtitle_svg",
+    "_render_wrapped_legend",
+    "_squarify_layout",
+    "_truncate_text_to_width",
+    "_wrap_text",
+    "resolve_editorial_tokens",
+    "solve_label_collisions",
 )
 
 
@@ -86,6 +109,30 @@ def render_editorial_svg(
     height: int | None = None,
 ) -> dict[str, Any]:
     """渲染独立纯净出版级矢量 SVG 图表并返回完整元信息字典。"""
+    from _viz_editorial import (
+        _default_plot_height,
+        _draw_bar_ranked,
+        _draw_bullet_target,
+        _draw_bump,
+        _draw_cohort_heatmap,
+        _draw_dumbbell_delta,
+        _draw_fan_forecast,
+        _draw_hex_tile_map,
+        _draw_kpi_sparkgrid,
+        _draw_lollipop,
+        _draw_marimekko,
+        _draw_ridgeline,
+        _draw_slope_story,
+        _draw_small_multiples,
+        _draw_sparkline_table,
+        _draw_stacked_bar_100,
+        _draw_story_line,
+        _draw_treemap,
+        _draw_waterfall,
+        _finalize_footer,
+        _render_header_and_footer,
+        resolve_editorial_tokens,
+    )
     if not isinstance(spec, dict):
         raise ValueError("spec 须为字典对象。")
     chart_type = str(spec.get("type") or spec.get("chart_type") or "").strip().lower()
@@ -183,6 +230,12 @@ def render_editorial_chart(
     animate: bool = True,
 ) -> dict[str, Any]:
     """一键导出出版级图表四件套（SVG / 300 DPI 超清 PNG / 等比矢量 PDF / 零 CDN 交互 HTML）。"""
+    from _spec_schema import prepare_runtime_spec
+    from _viz_editorial import (
+        _build_export_canvas_html,
+        _build_interactive_html,
+        resolve_editorial_tokens,
+    )
     spec, _spec_aliases, _spec_warnings = prepare_runtime_spec("editorial-chart", spec)
     chosen_style = str(style or spec.get("style") or "ft").strip().lower()
     chosen_palette = palette_name or spec.get("palette")
@@ -272,6 +325,7 @@ build_editorial_chart = render_editorial_chart
 
 def list_catalog() -> dict[str, Any]:
     """返回所有受支持的商业图型、视觉风格与 OKLCH 策展色板目录。"""
+    from _viz_editorial import _CHART_META, EDITORIAL_STYLES
     return {
         "chart_types": [{"id": ct, "desc": _CHART_META[ct]} for ct in EDITORIAL_CHART_TYPES],
         "styles": [
@@ -296,7 +350,7 @@ def main(argv: list[str] | None = None) -> int:
     p_render = sub.add_parser("render", help="按 JSON 规范渲染出版级图表并导出四件套")
     p_render.add_argument("spec", type=Path, help="图表数据与配置 JSON 文件路径")
     p_render.add_argument("--out", required=True, type=Path, help="输出基础路径（不含后缀或自动替换后缀）")
-    p_render.add_argument("--style", choices=tuple(EDITORIAL_STYLES.keys()), default=None, help="视觉风格")
+    p_render.add_argument("--style", choices=_EDITORIAL_STYLE_IDS, default=None, help="视觉风格")
     p_render.add_argument("--palette", default=None, help="editorial 风格的 OKLCH 策展色板名")
     p_render.add_argument("--theme-mode", choices=("light", "dark"), default="light", help="浅/深模式")
     p_render.add_argument("--formats", default="svg,png,pdf,html", help="导出格式（逗号分隔：svg,png,pdf,html）")
@@ -341,6 +395,20 @@ def main(argv: list[str] | None = None) -> int:
         for k, v in res["outputs"].items():
             print(f"  [{k.upper()}] {v}")
     return 0
+
+
+def __getattr__(name: str) -> Any:
+    if name == "prepare_runtime_spec":
+        mod = importlib.import_module("_spec_schema")
+        val = getattr(mod, name)
+        globals()[name] = val
+        return val
+    if name not in _LAZY_EXPORTS:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    mod = importlib.import_module("_viz_editorial")
+    val = getattr(mod, name)
+    globals()[name] = val
+    return val
 
 
 if __name__ == "__main__":

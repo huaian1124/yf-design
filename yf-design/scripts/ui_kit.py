@@ -15,97 +15,122 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+import importlib
 from _common import configure_utf8_stdio, read_json, write_json
 import palette
 
-from _ui_kit._core import (
-    UI_TEMPLATES,
-    MONO_FONT_STACK,
-    _count_dtcg_tokens,
-    _count_css_vars,
-    SPACING_SCALE,
-    TYPE_SCALE,
-    FLUID_TYPE_SCALE,
-    FLUID_SPACE_SCALE,
-    compute_utopia_clamp,
-    RADIUS_SCALE,
-    _oklch_desc,
-    _extended_accent_scale,
-    _resolve_dual_theme,
-    _css_lines,
-    _build_dtcg_payload,
-    _build_tokens_css,
-    _build_tailwind_v4_css,
-    TOKEN_EXPORT_FORMATS,
-    _SEMANTIC_TOKEN_SPECS,
-    _normalize_token_formats,
-    _build_tokens_scss,
-    _build_figma_tokens_payload,
-    _to_swift_camel,
-    _swift_escape,
-    _build_swift_tokens,
-    _build_android_colors_xml,
-    _shared_base_css,
-    _THEME_TOGGLE_JS,
-    _render_design_system_html,
-    export_design_tokens,
-)
-from _ui_kit.frameworks import (
-    _build_react_components_css,
-    _react_component_sources,
-    _render_react_kit_preview_html,
-    export_react_kit,
-    _vue_component_sources,
-    _render_vue_kit_preview_html,
-    export_vue_kit,
-    WEB_COMPONENT_TAGS,
-    _build_web_components_js,
-    _render_web_components_preview_html,
-    export_web_components,
-)
-from _ui_kit.showcase import (
-    _build_dual_contrast_matrix,
-    _render_design_system_docs_html,
-    export_design_system_docs,
-    export_state_matrix,
-    PLAYGROUND_COMPONENTS,
-    _render_playground_html,
-    build_component_playground,
-)
-from _ui_kit.dtcg_compiler import (
-    build_responsive_email,
-    COMPILE_TOKEN_FORMATS,
-    _DTCG_ALIAS_RE,
-    _HEX_COLOR_RE,
-    _normalize_compile_formats,
-    _flatten_dtcg_tree,
-    _to_kebab,
-    _to_camel,
-    _to_snake_android,
-    _normalize_hex_str,
-    _stringify_token_value,
-    compile_dtcg_tokens,
-)
-from _ui_kit.dtcg_contrast import SARIF_SCHEMA_URL, audit_dtcg_contrast
-from _ui_kit.registry import DEFAULT_REGISTRY_COMPONENTS, build_shadcn_registry
-from _ui_kit.multi_brand import build_multi_brand_matrix, parse_brands_arg
-from _ui_kit.brief_site import (
-    _BRIEF_CLICHE_PATTERNS,
-    _BRIEF_SAMPLE_LEAK_TOKENS,
-    _BRIEF_PAGES,
-    _strip_html_tags,
-    _parse_brief_markdown,
-    _load_brief_data,
-    _normalize_brief,
-    _brief_site_extra_css,
-    _brief_site_header,
-    _brief_site_footer,
-    _render_brief_landing_html,
-    _render_brief_pricing_html,
-    _render_brief_docs_html,
-    audit_brief_site_consistency,
-    build_brief_site,
-)
+_LAZY_EXPORTS: dict[str, tuple[str, str]] = {
+    # _ui_kit._core
+    "UI_TEMPLATES": ("_ui_kit._core", "UI_TEMPLATES"),
+    "MONO_FONT_STACK": ("_ui_kit._core", "MONO_FONT_STACK"),
+    "_count_dtcg_tokens": ("_ui_kit._core", "_count_dtcg_tokens"),
+    "_count_css_vars": ("_ui_kit._core", "_count_css_vars"),
+    "SPACING_SCALE": ("_ui_kit._core", "SPACING_SCALE"),
+    "TYPE_SCALE": ("_ui_kit._core", "TYPE_SCALE"),
+    "FLUID_TYPE_SCALE": ("_ui_kit._core", "FLUID_TYPE_SCALE"),
+    "FLUID_SPACE_SCALE": ("_ui_kit._core", "FLUID_SPACE_SCALE"),
+    "compute_utopia_clamp": ("_ui_kit._core", "compute_utopia_clamp"),
+    "RADIUS_SCALE": ("_ui_kit._core", "RADIUS_SCALE"),
+    "_oklch_desc": ("_ui_kit._core", "_oklch_desc"),
+    "_extended_accent_scale": ("_ui_kit._core", "_extended_accent_scale"),
+    "_resolve_dual_theme": ("_ui_kit._core", "_resolve_dual_theme"),
+    "_css_lines": ("_ui_kit._core", "_css_lines"),
+    "_build_dtcg_payload": ("_ui_kit._core", "_build_dtcg_payload"),
+    "_build_tokens_css": ("_ui_kit._core", "_build_tokens_css"),
+    "_build_tailwind_v4_css": ("_ui_kit._core", "_build_tailwind_v4_css"),
+    "TOKEN_EXPORT_FORMATS": ("_ui_kit._core", "TOKEN_EXPORT_FORMATS"),
+    "_SEMANTIC_TOKEN_SPECS": ("_ui_kit._core", "_SEMANTIC_TOKEN_SPECS"),
+    "_normalize_token_formats": ("_ui_kit._core", "_normalize_token_formats"),
+    "_build_tokens_scss": ("_ui_kit._core", "_build_tokens_scss"),
+    "_build_figma_tokens_payload": ("_ui_kit._core", "_build_figma_tokens_payload"),
+    "_to_swift_camel": ("_ui_kit._core", "_to_swift_camel"),
+    "_swift_escape": ("_ui_kit._core", "_swift_escape"),
+    "_build_swift_tokens": ("_ui_kit._core", "_build_swift_tokens"),
+    "_build_android_colors_xml": ("_ui_kit._core", "_build_android_colors_xml"),
+    "_shared_base_css": ("_ui_kit._core", "_shared_base_css"),
+    "_THEME_TOGGLE_JS": ("_ui_kit._core", "_THEME_TOGGLE_JS"),
+    "_render_design_system_html": ("_ui_kit._core", "_render_design_system_html"),
+    "export_design_tokens": ("_ui_kit._core", "export_design_tokens"),
+    # _ui_kit.frameworks
+    "_build_react_components_css": ("_ui_kit.frameworks", "_build_react_components_css"),
+    "_react_component_sources": ("_ui_kit.frameworks", "_react_component_sources"),
+    "_render_react_kit_preview_html": ("_ui_kit.frameworks", "_render_react_kit_preview_html"),
+    "export_react_kit": ("_ui_kit.frameworks", "export_react_kit"),
+    "_vue_component_sources": ("_ui_kit.frameworks", "_vue_component_sources"),
+    "_render_vue_kit_preview_html": ("_ui_kit.frameworks", "_render_vue_kit_preview_html"),
+    "export_vue_kit": ("_ui_kit.frameworks", "export_vue_kit"),
+    "WEB_COMPONENT_TAGS": ("_ui_kit.frameworks", "WEB_COMPONENT_TAGS"),
+    "_build_web_components_js": ("_ui_kit.frameworks", "_build_web_components_js"),
+    "_render_web_components_preview_html": ("_ui_kit.frameworks", "_render_web_components_preview_html"),
+    "export_web_components": ("_ui_kit.frameworks", "export_web_components"),
+    # _ui_kit.showcase
+    "_build_dual_contrast_matrix": ("_ui_kit.showcase", "_build_dual_contrast_matrix"),
+    "_render_design_system_docs_html": ("_ui_kit.showcase", "_render_design_system_docs_html"),
+    "export_design_system_docs": ("_ui_kit.showcase", "export_design_system_docs"),
+    "export_state_matrix": ("_ui_kit.showcase", "export_state_matrix"),
+    "PLAYGROUND_COMPONENTS": ("_ui_kit.showcase", "PLAYGROUND_COMPONENTS"),
+    "_render_playground_html": ("_ui_kit.showcase", "_render_playground_html"),
+    "build_component_playground": ("_ui_kit.showcase", "build_component_playground"),
+    # _ui_kit.full_showcase
+    "build_full_showcase": ("_ui_kit.full_showcase", "build_full_showcase_portal"),
+    "build_full_showcase_portal": ("_ui_kit.full_showcase", "build_full_showcase_portal"),
+    # _ui_kit.dtcg_compiler
+    "build_responsive_email": ("_ui_kit.dtcg_compiler", "build_responsive_email"),
+    "COMPILE_TOKEN_FORMATS": ("_ui_kit.dtcg_compiler", "COMPILE_TOKEN_FORMATS"),
+    "_DTCG_ALIAS_RE": ("_ui_kit.dtcg_compiler", "_DTCG_ALIAS_RE"),
+    "_HEX_COLOR_RE": ("_ui_kit.dtcg_compiler", "_HEX_COLOR_RE"),
+    "_normalize_compile_formats": ("_ui_kit.dtcg_compiler", "_normalize_compile_formats"),
+    "_flatten_dtcg_tree": ("_ui_kit.dtcg_compiler", "_flatten_dtcg_tree"),
+    "_to_kebab": ("_ui_kit.dtcg_compiler", "_to_kebab"),
+    "_to_camel": ("_ui_kit.dtcg_compiler", "_to_camel"),
+    "_to_snake_android": ("_ui_kit.dtcg_compiler", "_to_snake_android"),
+    "_normalize_hex_str": ("_ui_kit.dtcg_compiler", "_normalize_hex_str"),
+    "_stringify_token_value": ("_ui_kit.dtcg_compiler", "_stringify_token_value"),
+    "compile_dtcg_tokens": ("_ui_kit.dtcg_compiler", "compile_dtcg_tokens"),
+    # _ui_kit.dtcg_resolver
+    "RESOLVER_SCHEMA_URL": ("_ui_kit.dtcg_resolver", "RESOLVER_SCHEMA_URL"),
+    "resolve_dtcg_resolver": ("_ui_kit.dtcg_resolver", "resolve_dtcg_resolver"),
+    "export_multi_brand_resolver": ("_ui_kit.dtcg_resolver", "export_multi_brand_resolver"),
+    # _ui_kit.dtcg_contrast
+    "SARIF_SCHEMA_URL": ("_ui_kit.dtcg_contrast", "SARIF_SCHEMA_URL"),
+    "audit_dtcg_contrast": ("_ui_kit.dtcg_contrast", "audit_dtcg_contrast"),
+    # _ui_kit.registry
+    "DEFAULT_REGISTRY_COMPONENTS": ("_ui_kit.registry", "DEFAULT_REGISTRY_COMPONENTS"),
+    "build_shadcn_registry": ("_ui_kit.registry", "build_shadcn_registry"),
+    # _ui_kit.multi_brand
+    "build_multi_brand_matrix": ("_ui_kit.multi_brand", "build_multi_brand_matrix"),
+    "parse_brands_arg": ("_ui_kit.multi_brand", "parse_brands_arg"),
+    # _ui_kit.brief_site
+    "_BRIEF_CLICHE_PATTERNS": ("_ui_kit.brief_site", "_BRIEF_CLICHE_PATTERNS"),
+    "_BRIEF_SAMPLE_LEAK_TOKENS": ("_ui_kit.brief_site", "_BRIEF_SAMPLE_LEAK_TOKENS"),
+    "_BRIEF_PAGES": ("_ui_kit.brief_site", "_BRIEF_PAGES"),
+    "_strip_html_tags": ("_ui_kit.brief_site", "_strip_html_tags"),
+    "_parse_brief_markdown": ("_ui_kit.brief_site", "_parse_brief_markdown"),
+    "_load_brief_data": ("_ui_kit.brief_site", "_load_brief_data"),
+    "_normalize_brief": ("_ui_kit.brief_site", "_normalize_brief"),
+    "_brief_site_extra_css": ("_ui_kit.brief_site", "_brief_site_extra_css"),
+    "_brief_site_header": ("_ui_kit.brief_site", "_brief_site_header"),
+    "_brief_site_footer": ("_ui_kit.brief_site", "_brief_site_footer"),
+    "_render_brief_landing_html": ("_ui_kit.brief_site", "_render_brief_landing_html"),
+    "_render_brief_pricing_html": ("_ui_kit.brief_site", "_render_brief_pricing_html"),
+    "_render_brief_docs_html": ("_ui_kit.brief_site", "_render_brief_docs_html"),
+    "audit_brief_site_consistency": ("_ui_kit.brief_site", "audit_brief_site_consistency"),
+    "build_brief_site": ("_ui_kit.brief_site", "build_brief_site"),
+}
+
+
+def __getattr__(name: str) -> Any:
+    target = _LAZY_EXPORTS.get(name)
+    if target is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    mod_name, attr_name = target
+    val = getattr(importlib.import_module(mod_name), attr_name)
+    globals()[name] = val
+    return val
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals().keys()) | set(_LAZY_EXPORTS.keys()))
 
 
 def _render_landing_html(
@@ -117,6 +142,7 @@ def _render_landing_html(
     *,
     production_mode: bool = False,
 ) -> str:
+    from _ui_kit._core import _THEME_TOGGLE_JS, _shared_base_css
     esc_brand = html.escape(brand)
     mark = html.escape(brand[:1] if brand else "清")
     esc_title = html.escape(title)
@@ -236,6 +262,7 @@ def _render_landing_html(
 }
 """
 
+    from _ui_kit._core import _shared_base_css
     return f"""<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -350,6 +377,7 @@ def _render_landing_html(
 
 
 def _render_dashboard_html(bundle: dict[str, Any], title: str, subtitle: str, brand: str, spec: dict[str, Any], *, production_mode: bool = False) -> str:
+    from _ui_kit._core import _THEME_TOGGLE_JS, _shared_base_css
     esc_brand = html.escape(brand)
     mark = html.escape(brand[:1] if brand else "清")
     esc_title = html.escape(title)
@@ -530,6 +558,7 @@ def _render_dashboard_html(bundle: dict[str, Any], title: str, subtitle: str, br
 }
 """
 
+    from _ui_kit._core import _shared_base_css
     return f"""<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -631,6 +660,7 @@ def _render_dashboard_html(bundle: dict[str, Any], title: str, subtitle: str, br
 
 
 def _render_docs_html(bundle: dict[str, Any], title: str, subtitle: str, brand: str, spec: dict[str, Any], *, production_mode: bool = False) -> str:
+    from _ui_kit._core import _THEME_TOGGLE_JS, _shared_base_css
     esc_brand = html.escape(brand)
     mark = html.escape(brand[:1] if brand else "清")
     esc_title = html.escape(title)
@@ -753,6 +783,7 @@ def _render_docs_html(bundle: dict[str, Any], title: str, subtitle: str, brand: 
 """
     )
 
+    from _ui_kit._core import _shared_base_css
     return f"""<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -869,6 +900,7 @@ def _render_docs_html(bundle: dict[str, Any], title: str, subtitle: str, brand: 
 
 
 def _render_pricing_html(bundle: dict[str, Any], title: str, subtitle: str, brand: str, spec: dict[str, Any], *, production_mode: bool = False) -> str:
+    from _ui_kit._core import _THEME_TOGGLE_JS, _shared_base_css
     esc_brand = html.escape(brand)
     mark = html.escape(brand[:1] if brand else "清")
     esc_title = html.escape(title)
@@ -1074,6 +1106,7 @@ def _render_pricing_html(bundle: dict[str, Any], title: str, subtitle: str, bran
 """
     )
 
+    from _ui_kit._core import _shared_base_css
     return f"""<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -1181,6 +1214,7 @@ def scaffold_ui_page(
     production_mode: bool = False,
 ) -> dict[str, Any]:
     """生成 4 套反 AI 味离线单文件 HTML 骨架（landing / dashboard / docs / pricing）。"""
+    from _ui_kit._core import UI_TEMPLATES, _resolve_dual_theme
     tpl = str(template or "").strip().lower()
     if tpl not in UI_TEMPLATES:
         raise ValueError(f"未知 UI 模板 {template!r}，可选：{', '.join(UI_TEMPLATES)}")
@@ -1267,7 +1301,8 @@ def scaffold_ui_page(
                 ),
             })
 
-    bundle = _resolve_dual_theme(
+    _resolve_fn = globals().get("_resolve_dual_theme") or __getattr__("_resolve_dual_theme")
+    bundle = _resolve_fn(
         palette_name=palette_name,
         accent_hex=accent_hex,
         reference_image=reference_image,
@@ -1526,7 +1561,7 @@ def _render_compare_html(
 """
 
     cmp_js = (
-        _THEME_TOGGLE_JS
+        __getattr__("_THEME_TOGGLE_JS")
         + """
 (function () {
   var dlg = document.getElementById('cmpLightbox');
@@ -1549,6 +1584,7 @@ def _render_compare_html(
 """
     )
 
+    from _ui_kit._core import _shared_base_css
     return f"""<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -1654,7 +1690,8 @@ def build_redesign_compare(
         check_dark=True,
     )
 
-    bundle = _resolve_dual_theme(
+    _resolve_fn = globals().get("_resolve_dual_theme") or __getattr__("_resolve_dual_theme")
+    bundle = _resolve_fn(
         palette_name=palette_name,
         accent_hex=accent_hex,
         reference_image=reference_image,
@@ -1717,6 +1754,7 @@ def build_redesign_compare(
 
 
 def main(argv: list[str] | None = None) -> int:
+    UI_TEMPLATES = ("landing", "dashboard", "docs", "pricing")
     configure_utf8_stdio()
     parser = argparse.ArgumentParser(
         description="yf-design UI 审美设计系统工具箱：W3C DTCG 多端令牌、React/Vue 3 无障碍组件套件、离线交互文档站与改版前后对比看板"
@@ -1822,6 +1860,7 @@ def main(argv: list[str] | None = None) -> int:
     p_ct.add_argument("--contrast-level", choices=("AA", "AAA"), default="AA", help="无障碍对比度目标等级")
     p_ct.add_argument("--sarif", type=Path, default=None, help="SARIF 2.1.0 CI 报告输出路径")
     p_ct.add_argument("--output-references", action="store_true", help="在 CSS/SCSS 产物中保留语义引用链（var(--...)/$...）")
+    p_ct.add_argument("--context", default=None, help="W3C DTCG 2025.10 Resolver 上下文（如 theme=dark,brand=celadon）")
     p_ct.add_argument("--json", action="store_true", help="以 JSON 格式输出结果")
 
     p_at = sub.add_parser("audit-tokens", help="W3C DTCG 令牌左移无障碍门禁、OKLCH 自动修复、SARIF 2.1.0 与对比看板")
@@ -1891,8 +1930,10 @@ def main(argv: list[str] | None = None) -> int:
 
     args = parser.parse_args(argv)
     if args.cmd == "tokens":
+        from _ui_kit._core import _normalize_token_formats, export_design_tokens
         parsed_formats = _normalize_token_formats(args.formats) if args.formats else None
         if args.react and not args.vue and not args.docs and not parsed_formats and not args.seed:
+            from _ui_kit.frameworks import export_react_kit
             res = export_react_kit(
                 args.out_dir,
                 palette_name=args.palette,
@@ -1914,6 +1955,7 @@ def main(argv: list[str] | None = None) -> int:
                 seed_scheme=args.seed_scheme,
             )
             if args.react:
+                from _ui_kit.frameworks import export_react_kit
                 rk = export_react_kit(
                     args.out_dir,
                     palette_name=args.palette,
@@ -1924,6 +1966,7 @@ def main(argv: list[str] | None = None) -> int:
                 res["files"].update(rk["files"])
                 res["components"] = rk["components"]
             if args.vue:
+                from _ui_kit.frameworks import export_vue_kit
                 vk = export_vue_kit(
                     args.out_dir,
                     palette_name=args.palette,
@@ -1934,6 +1977,7 @@ def main(argv: list[str] | None = None) -> int:
                 res["files"].update(vk["files"])
                 res["vue_components"] = vk["components"]
             if args.docs:
+                from _ui_kit.showcase import export_design_system_docs
                 dk = export_design_system_docs(
                     args.out_dir,
                     palette_name=args.palette,
@@ -1946,6 +1990,7 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 res["files"].update(dk["files"])
     elif args.cmd == "react-kit":
+        from _ui_kit.frameworks import export_react_kit
         res = export_react_kit(
             args.out_dir,
             palette_name=args.palette,
@@ -1954,6 +1999,7 @@ def main(argv: list[str] | None = None) -> int:
             brand_name=args.brand,
         )
     elif args.cmd == "vue-kit":
+        from _ui_kit.frameworks import export_vue_kit
         res = export_vue_kit(
             args.out_dir,
             palette_name=args.palette,
@@ -1962,6 +2008,7 @@ def main(argv: list[str] | None = None) -> int:
             brand_name=args.brand,
         )
     elif args.cmd == "docs":
+        from _ui_kit.showcase import export_design_system_docs
         res = export_design_system_docs(
             args.out_dir,
             palette_name=args.palette,
@@ -1973,6 +2020,7 @@ def main(argv: list[str] | None = None) -> int:
             seed_scheme=args.seed_scheme,
         )
     elif args.cmd == "web-components":
+        from _ui_kit.frameworks import export_web_components
         res = export_web_components(
             args.out_dir,
             palette_name=args.palette,
@@ -2009,6 +2057,7 @@ def main(argv: list[str] | None = None) -> int:
             spec_obj["cta_label"] = args.cta_label
         if args.cta_url:
             spec_obj["cta_url"] = args.cta_url
+        from _ui_kit.dtcg_compiler import build_responsive_email
         res = build_responsive_email(
             spec_obj,
             args.out,
@@ -2017,6 +2066,18 @@ def main(argv: list[str] | None = None) -> int:
             seed_scheme=args.seed_scheme,
         )
     elif args.cmd == "compile-tokens":
+        from _ui_kit.dtcg_compiler import compile_dtcg_tokens
+        res_contexts: dict[str, str] | None = None
+        if args.context:
+            res_contexts = {}
+            for chunk in str(args.context).split(","):
+                item = chunk.strip()
+                if not item:
+                    continue
+                if "=" not in item:
+                    raise ValueError(f"Invalid --context entry {item!r}; expected 'modifier=value'.")
+                ck, cv = item.split("=", 1)
+                res_contexts[ck.strip()] = cv.strip()
         res = compile_dtcg_tokens(
             args.input,
             args.out_dir,
@@ -2027,8 +2088,10 @@ def main(argv: list[str] | None = None) -> int:
             contrast_level=args.contrast_level,
             output_references=bool(args.output_references),
             sarif_out=args.sarif,
+            resolver_contexts=res_contexts,
         )
     elif args.cmd == "audit-tokens":
+        from _ui_kit.dtcg_contrast import audit_dtcg_contrast
         res = audit_dtcg_contrast(
             args.input,
             out_dir=args.out_dir,
@@ -2042,6 +2105,7 @@ def main(argv: list[str] | None = None) -> int:
             strict=bool(args.strict),
         )
     elif args.cmd == "states":
+        from _ui_kit.showcase import export_state_matrix
         res = export_state_matrix(
             args.out_dir,
             palette_name=args.palette,
@@ -2050,6 +2114,7 @@ def main(argv: list[str] | None = None) -> int:
             brand_name=args.brand,
         )
     elif args.cmd == "brief-site":
+        from _ui_kit.brief_site import build_brief_site
         res = build_brief_site(
             args.brief,
             args.out_dir,
@@ -2065,6 +2130,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.components
             else None
         )
+        from _ui_kit.registry import build_shadcn_registry
         res = build_shadcn_registry(
             args.out_dir,
             palette_name=args.palette,
@@ -2074,6 +2140,7 @@ def main(argv: list[str] | None = None) -> int:
             components=comp_list,
         )
     elif args.cmd == "multi-brand":
+        from _ui_kit.multi_brand import build_multi_brand_matrix, parse_brands_arg
         if args.spec:
             raw_spec = read_json(args.spec)
             brand_entries = raw_spec.get("brands", raw_spec) if isinstance(raw_spec, dict) else raw_spec
@@ -2083,6 +2150,7 @@ def main(argv: list[str] | None = None) -> int:
             raise ValueError("multi-brand requires either --brands or --spec.")
         res = build_multi_brand_matrix(brand_entries, args.out_dir)
     elif args.cmd == "playground":
+        from _ui_kit.showcase import build_component_playground
         res = build_component_playground(
             args.out_dir,
             palette_name=args.palette,
