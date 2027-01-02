@@ -10,6 +10,8 @@ import re
 import shutil
 import subprocess
 import sys
+import time
+from typing import Any
 import urllib.request
 import zipfile
 
@@ -354,6 +356,115 @@ def sync_local_clients(dry_run: bool = False) -> list[str]:
     return synced
 
 
+def _default_python_exe() -> str:
+    """优先返回仓库自带运行时 Python，否则回退当前解释器。"""
+    rt_py = REPO / ".yf-design-runtime" / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
+    return str(rt_py) if rt_py.is_file() else sys.executable
+
+
+def run_stress_and_perf_gate(python_exe: str | None = None) -> dict[str, Any]:
+    """执行发布前永久压力门禁：历史修正回归测试、5 维性能预算断言与修正语料库校验。"""
+    py_exe = python_exe or _default_python_exe()
+    t_total = time.perf_counter()
+    errors: list[str] = []
+
+    stress_test_file = REPO / "tests" / "test_stress_historical_corrections.py"
+    stress_tests_ok = True
+    stress_ms = 0.0
+    if stress_test_file.is_file():
+        t0 = time.perf_counter()
+        proc = subprocess.run(
+            [py_exe, "-X", "utf8", "-m", "unittest", stress_test_file.relative_to(REPO).as_posix()],
+            cwd=REPO,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
+        stress_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+        if proc.returncode != 0:
+            stress_tests_ok = False
+            detail = (proc.stderr or proc.stdout or "").strip()
+            errors.append(f"stress_tests failed (rc={proc.returncode}): {detail[-400:]}")
+
+    bench_script = REPO / "tools" / "bench_perf.py"
+    perf_budgets_ok = True
+    perf_ms = 0.0
+    perf_summary: dict[str, Any] = {}
+    if bench_script.is_file():
+        t0 = time.perf_counter()
+        proc = subprocess.run(
+            [py_exe, "-X", "utf8", str(bench_script), "--quick", "--assert-budgets", "--json"],
+            cwd=REPO,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
+        perf_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+        if proc.stdout and proc.stdout.strip():
+            try:
+                bench_data = json.loads(proc.stdout)
+                bc = bench_data.get("budget_check") or {}
+                perf_summary = {
+                    "ok": bool(bc.get("ok", proc.returncode == 0)),
+                    "violations": bc.get("violations", []),
+                    "total_import_ms": bench_data.get("invocation", {}).get("total_import_ms"),
+                    "max_py_peak_mb": bench_data.get("memory", {}).get("max_py_peak_mb"),
+                    "total_est_tokens": bench_data.get("tokens", {}).get("total_est_tokens"),
+                }
+            except json.JSONDecodeError:
+                perf_summary = {"parse_error": True}
+        if proc.returncode != 0:
+            perf_budgets_ok = False
+            detail = (proc.stderr or proc.stdout or "").strip()
+            errors.append(f"perf_budgets failed (rc={proc.returncode}): {detail[-400:]}")
+        elif perf_summary and perf_summary.get("ok") is False:
+            perf_budgets_ok = False
+            errors.append(f"perf_budgets violations: {perf_summary.get('violations')}")
+
+    corpus_script = REPO / "tools" / "record_correction.py"
+    corpus_valid = True
+    corpus_count = 0
+    if corpus_script.is_file():
+        proc = subprocess.run(
+            [py_exe, "-X", "utf8", str(corpus_script), "validate", "--check-tests", "--json"],
+            cwd=REPO,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
+        if proc.stdout and proc.stdout.strip():
+            try:
+                corpus_data = json.loads(proc.stdout)
+                corpus_count = int(
+                    corpus_data.get("count", corpus_data.get("total", len(corpus_data.get("entries", [])))) or 0
+                )
+                if "ok" in corpus_data and not corpus_data["ok"]:
+                    corpus_valid = False
+            except (json.JSONDecodeError, TypeError, ValueError):
+                pass
+        if proc.returncode != 0:
+            corpus_valid = False
+            detail = (proc.stderr or proc.stdout or "").strip()
+            errors.append(f"corpus_validate failed (rc={proc.returncode}): {detail[-400:]}")
+
+    all_ok = stress_tests_ok and perf_budgets_ok and corpus_valid
+    return {
+        "ok": bool(all_ok),
+        "stress_tests_ok": stress_tests_ok,
+        "stress_ms": stress_ms,
+        "perf_budgets_ok": perf_budgets_ok,
+        "perf_ms": perf_ms,
+        "perf_summary": perf_summary,
+        "corpus_valid": corpus_valid,
+        "corpus_count": corpus_count,
+        "elapsed_ms": round((time.perf_counter() - t_total) * 1000.0, 1),
+        "errors": errors,
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="yf-design 一键验收、上下文审计、打包、多端同步与 GitHub Release 发布工具")
     parser.add_argument("--version", help="期望发布的版本号（须与 SKILL.md 一致，如 3.3.0）")
@@ -364,7 +475,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--title", help="GitHub Release 标题")
     parser.add_argument("--notes", help="GitHub Release 说明文本")
     parser.add_argument("--hygiene-only", action="store_true", help="仅执行技能卫生与上下文预算审计并输出 JSON")
-    parser.add_argument("--compact", action="store_true", help="与 --hygiene-only 搭配使用，输出单行精简 JSON 摘要")
+    parser.add_argument("--stress-only", action="store_true", help="仅执行发布前永久压力门禁（历史修正回归、性能预算与语料库校验）并输出 JSON")
+    parser.add_argument("--skip-stress", action="store_true", help="跳过发布前永久压力门禁（仅调试用，正式发布勿用）")
+    parser.add_argument("--compact", action="store_true", help="与 --hygiene-only 或 --stress-only 搭配使用，输出单行精简 JSON 摘要")
     parser.add_argument("--keep-releases", type=int, default=DEFAULT_KEEP_RELEASES,
                         help=f"自动清理时保留的最新版本数量（默认 {DEFAULT_KEEP_RELEASES}；设为 0 禁用）")
     parser.add_argument("--no-prune", action="store_true", help="发布时不自动清理旧版验证目录与旧 GitHub Releases")
@@ -383,6 +496,23 @@ def main(argv: list[str] | None = None) -> int:
             prune_out["github_releases"] = prune_github_releases(args.repo, keep=keep_n, dry_run=args.dry_run)
         print(json.dumps(prune_out, ensure_ascii=False, indent=2))
         return 0
+
+    if args.stress_only:
+        stress_gate = run_stress_and_perf_gate()
+        if args.compact:
+            compact_out = {
+                "ok": stress_gate["ok"],
+                "stress_tests_ok": stress_gate["stress_tests_ok"],
+                "perf_budgets_ok": stress_gate["perf_budgets_ok"],
+                "corpus_valid": stress_gate["corpus_valid"],
+                "corpus_count": stress_gate["corpus_count"],
+                "elapsed_ms": stress_gate["elapsed_ms"],
+                "error_count": len(stress_gate["errors"]),
+            }
+            print(json.dumps(compact_out, ensure_ascii=False, separators=(",", ":")))
+        else:
+            print(json.dumps(stress_gate, ensure_ascii=False, indent=2))
+        return 0 if stress_gate["ok"] else 1
 
     budget = audit_skill_hygiene()
     if args.hygiene_only:
@@ -406,9 +536,15 @@ def main(argv: list[str] | None = None) -> int:
     if not budget["ok"]:
         raise SystemExit(f"上下文体积门禁未通过：{json.dumps(budget, ensure_ascii=False)}")
 
+    stress_gate: dict[str, Any] | None = None
     if not args.skip_tests:
-        rt_py = REPO / ".yf-design-runtime" / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
-        py_exe = str(rt_py) if rt_py.is_file() else sys.executable
+        py_exe = _default_python_exe()
+        if not args.skip_stress:
+            stress_gate = run_stress_and_perf_gate(py_exe)
+            if not stress_gate["ok"]:
+                raise SystemExit(f"压力门禁未通过：{json.dumps(stress_gate, ensure_ascii=False)}")
+        # py_exe 已在上方通过 _default_python_exe() 解析
+        # reuse py_exe
         proc = subprocess.run([py_exe, "-X", "utf8", str(REPO / "tests" / "run_all.py")], cwd=REPO)
         if proc.returncode != 0:
             raise SystemExit(proc.returncode)
@@ -449,6 +585,7 @@ def main(argv: list[str] | None = None) -> int:
         "ok": True,
         "version": ver,
         "context_budget": budget,
+        "stress_gate": stress_gate,
         "zip": str(zip_path),
         "zip_kb": round(zip_path.stat().st_size / 1024, 1),
         "sha256": digest,

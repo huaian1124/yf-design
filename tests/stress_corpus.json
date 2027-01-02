@@ -1,0 +1,265 @@
+{
+  "schema_version": "1.0.0",
+  "entries": [
+    {
+      "id": "COR-001",
+      "version": "5.37.0",
+      "category": "academic_math",
+      "symptom": "DOCX OMML eqArr leaks raw '&' alignment characters and renders missing left operands in LibreOffice.",
+      "root_cause": "OMML equation array builder emitted unescaped ampersands and empty left-hand operand runs during multi-line LaTeX alignment conversion.",
+      "fix_summary": "Sanitized alignment markers inside eqArr cells and ensured non-empty placeholder runs for LibreOffice OMML compatibility.",
+      "test_id": "test_cor_001_docx_omml_eqarr_no_amp_leak",
+      "severity": "P0"
+    },
+    {
+      "id": "COR-002",
+      "version": "5.38.0",
+      "category": "academic_math",
+      "symptom": "Currency ranges such as '$5 - $10' are misparsed as inline LaTeX math expressions.",
+      "root_cause": "Math delimiter tokenizer treated any paired '$' tokens as inline math without checking currency numeric heuristics or whitespace boundaries.",
+      "fix_summary": "Added currency protection rules before inline-math extraction so monetary amounts remain plain text.",
+      "test_id": "test_cor_002_currency_protection",
+      "severity": "P0"
+    },
+    {
+      "id": "COR-003",
+      "version": "5.51.0",
+      "category": "academic_math",
+      "symptom": "Supplementary Information LaTeX escaping double-escapes '\\lambda' into '\\{\\}lambda' and emits double periods '..'.",
+      "root_cause": "Multi-pass regex replacement escaped braces and backslashes sequentially after already inserting TeX macro wrappers.",
+      "fix_summary": "Refactored SI LaTeX escaping into a single-pass tokenizer/escaper and collapsed duplicate trailing periods.",
+      "test_id": "test_cor_003_si_single_pass_escape_no_double_brace",
+      "severity": "P0"
+    },
+    {
+      "id": "COR-004",
+      "version": "5.51.0",
+      "category": "academic_math",
+      "symptom": "SI documents emit a duplicated 'Supplementary Information:' title prefix and LaTeX TOC \\numberline width causes label/text overlap.",
+      "root_cause": "Title formatter unconditionally prepended the SI prefix even when already present, and default TOC box widths were too narrow for 'Supplementary Table S10' labels.",
+      "fix_summary": "Deduplicated leading SI title prefixes and widened LaTeX TOC \\numberline spacing for safe alignment.",
+      "test_id": "test_cor_004_si_title_no_duplicate_prefix_and_toc_safe",
+      "severity": "P1"
+    },
+    {
+      "id": "COR-005",
+      "version": "5.51.0",
+      "category": "academic_math",
+      "symptom": "SI DOCX exports leak raw LaTeX formula strings instead of native editable Word OMML equations.",
+      "root_cause": "SI DOCX builder bypassed the OMML math converter when emitting supplementary note paragraphs and equation blocks.",
+      "fix_summary": "Routed SI DOCX inline and display math through the native OMML equation pipeline.",
+      "test_id": "test_cor_005_si_docx_native_omml_equations",
+      "severity": "P0"
+    },
+    {
+      "id": "COR-006",
+      "version": "5.51.0",
+      "category": "academic_math",
+      "symptom": "Cover letter leaks 'Untitled Manuscript' placeholder when input uses the 'manuscript_title' alias and renders a redundant 'Suggested Reviewers' subheading.",
+      "root_cause": "Cover letter generator only read the 'title' key and emitted a nested reviewer heading unconditionally inside the reviewers section.",
+      "fix_summary": "Supported the 'manuscript_title' alias fallback chain and removed the redundant nested Suggested Reviewers subheading.",
+      "test_id": "test_cor_006_cover_letter_title_alias_no_untitled_leak",
+      "severity": "P1"
+    },
+    {
+      "id": "COR-007",
+      "version": "5.51.0",
+      "category": "prereview_audit",
+      "symptom": "Math consistency audit misses symbols inside multi-line 'where' clauses and leaks temporary file paths in the HTML report header.",
+      "root_cause": "Single-line regex terminated symbol scanning at newlines, and HTML header rendering printed raw absolute temp paths instead of display basenames.",
+      "fix_summary": "Enabled multi-line where-clause symbol parsing across 50+ symbols and sanitized temp paths out of the HTML audit header.",
+      "test_id": "test_cor_007_math_consistency_50_symbols_multiline_where",
+      "severity": "P1"
+    },
+    {
+      "id": "COR-008",
+      "version": "5.51.0",
+      "category": "prereview_audit",
+      "symptom": "Negative statements like 'without effect size' or 'TBD: add sample size' falsely satisfy pre-review rigor checks.",
+      "root_cause": "Keyword presence matching checked for target terms without filtering negation prefixes or TODO/TBD placeholder contexts.",
+      "fix_summary": "Added negation and placeholder exclusion guards so absent or deferred items fail rigor checks accurately.",
+      "test_id": "test_cor_008_prereview_negative_phrases_rejected",
+      "severity": "P0"
+    },
+    {
+      "id": "COR-009",
+      "version": "5.51.0",
+      "category": "prereview_audit",
+      "symptom": "Five-axis SVG radar chart left-hand axis label collides with the outer polygon vertex.",
+      "root_cause": "Radar SVG viewBox width and horizontal padding were too tight for left-anchored multi-word axis labels.",
+      "fix_summary": "Widened the radar SVG viewBox and added balanced horizontal label margins with proper text-anchor offsets.",
+      "test_id": "test_cor_009_prereview_radar_svg_wide_viewbox",
+      "severity": "P2"
+    },
+    {
+      "id": "COR-010",
+      "version": "5.51.0",
+      "category": "prereview_audit",
+      "symptom": "SI cross-reference audit fails to expand range citations, counts commented-out TeX references, and misses uncited/missing items.",
+      "root_cause": "Cross-reference scanner neither stripped LaTeX '%' comments nor expanded numeric ranges such as 'S1-S4'.",
+      "fix_summary": "Added TeX comment stripping, range expansion, and bidirectional missing/uncited SI cross-reference detection.",
+      "test_id": "test_cor_010_si_crossref_stress_missing_and_uncited",
+      "severity": "P1"
+    },
+    {
+      "id": "COR-011",
+      "version": "5.48.0",
+      "category": "ui_a11y",
+      "symptom": "ui_refiner hangs due to catastrophic regex backtracking (ReDoS) on large ~100KB CSS files with complex box-shadow rules.",
+      "root_cause": "Nested quantifier regex patterns matched CSS declaration values without linear-time bounds.",
+      "fix_summary": "Replaced backtracking box-shadow and CSS declaration regexes with linear-time non-backtracking scans.",
+      "test_id": "test_cor_011_ui_refiner_anti_redos_100kb_css",
+      "severity": "P0"
+    },
+    {
+      "id": "COR-012",
+      "version": "5.48.0",
+      "category": "ui_a11y",
+      "symptom": "WCAG 2.2 R26-R28 rules produce false positives/negatives on 0.5px outlines, unitless '0' box-shadow offsets, data: URI CLS checks, and '@import;' statements.",
+      "root_cause": "CSS/HTML rule extractors assumed integer pixel units, treated inline data URIs as network shifts, and missed semicolon-terminated @import syntax.",
+      "fix_summary": "Tightened WCAG 2.2 R26-R28 parsers for fractional outlines, unitless zero shadows, data: URI CLS exemption, and '@import;' scanning.",
+      "test_id": "test_cor_012_wcag22_r26_r27_r28_precision",
+      "severity": "P1"
+    },
+    {
+      "id": "COR-013",
+      "version": "5.50.0",
+      "category": "ui_a11y",
+      "symptom": "Multi-brand dark mode renders a muddy mid-transition frame and table cells lack explicit 'color: var(--fg)'.",
+      "root_cause": "Theme switching triggered global CSS color transitions and base td styles omitted the foreground variable.",
+      "fix_summary": "Removed transition lag on dark-mode switches and added explicit 'color: var(--fg)' styling to td elements.",
+      "test_id": "test_cor_013_multi_brand_dark_no_transition_and_td_color",
+      "severity": "P1"
+    },
+    {
+      "id": "COR-014",
+      "version": "5.54.0",
+      "category": "ui_a11y",
+      "symptom": "poster_studio '.btn' exhibits a 140ms CSS background transition race causing transient 4.1:1 contrast failures under warm Chromium.",
+      "root_cause": "Warm browser captures sampled button computed styles mid-transition during the 140ms background fade.",
+      "fix_summary": "Eliminated the .btn background color transition race so initial and settled button states immediately meet contrast thresholds.",
+      "test_id": "test_cor_014_poster_studio_no_btn_color_transition_race",
+      "severity": "P1"
+    },
+    {
+      "id": "COR-015",
+      "version": "5.50.0",
+      "category": "ui_a11y",
+      "symptom": "Playwright dom_diff callout pills overlap on densely stacked UI elements.",
+      "root_cause": "Annotation pill placement used raw element bounding boxes without vertical collision avoidance.",
+      "fix_summary": "Added greedy vertical collision avoidance for dense dom_diff callout pills.",
+      "test_id": "test_cor_015_dom_diff_dense_callout_collision_avoidance",
+      "severity": "P2"
+    },
+    {
+      "id": "COR-016",
+      "version": "5.48.0",
+      "category": "ui_a11y",
+      "symptom": "Offline HTML portals trigger CDN dependency violations or CLS warnings under ui_audit.",
+      "root_cause": "Portal templates referenced external font/script URLs or omitted explicit dimensions on visual slots.",
+      "fix_summary": "Enforced zero-CDN assets and zero-CLS sizing across offline HTML portals so ui_audit passes with 0 errors.",
+      "test_id": "test_cor_016_offline_portals_zero_cls_and_zero_cdn",
+      "severity": "P0"
+    },
+    {
+      "id": "COR-017",
+      "version": "5.47.0",
+      "category": "media_compliance",
+      "symptom": "BioRender primitive nested SVGs clip unexpectedly and pathway edge labels render beneath node shapes.",
+      "root_cause": "Nested SVG elements inherited clipping without explicit overflow control, and label SVG layers were appended before node layers.",
+      "fix_summary": "Set explicit overflow handling on nested bio-primitive SVGs and moved edge labels into an upper z-order group above nodes.",
+      "test_id": "test_cor_017_pathway_bio_primitives_nested_svg_overflow_hidden",
+      "severity": "P1"
+    },
+    {
+      "id": "COR-018",
+      "version": "5.49.0",
+      "category": "media_compliance",
+      "symptom": "spot_prepress coordinate specs cause an 89% foil flood and inspect output nests unexpected keys.",
+      "root_cause": "Prepress generator ignored normalized x_norm and millimeter x_mm coordinate aliases and mismatched the inspect JSON schema.",
+      "fix_summary": "Supported x_norm and x_mm coordinate aliases with accurate bounding math and normalized nested inspect output keys.",
+      "test_id": "test_cor_018_spot_prepress_norm_and_mm_aliases_no_flood",
+      "severity": "P0"
+    },
+    {
+      "id": "COR-019",
+      "version": "5.49.0",
+      "category": "media_compliance",
+      "symptom": "Saliency reticle overlaps poster headlines and legend bar height clips or crowds high-res posters.",
+      "root_cause": "Leader-line routing lacked headline exclusion boxes and legend bar height was hardcoded rather than scaled to canvas resolution.",
+      "fix_summary": "Added headline-aware leader-line placement and resolution-proportional legend bar height calculation.",
+      "test_id": "test_cor_019_saliency_leader_lines_and_legend_height",
+      "severity": "P2"
+    },
+    {
+      "id": "COR-020",
+      "version": "5.49.0",
+      "category": "media_compliance",
+      "symptom": "SVG optimization risks breaking url(#id) references, stripping <defs>, or removing aria-* accessibility attributes.",
+      "root_cause": "Naive XML minification dropped definition blocks and non-visual attributes without reference liveness checks.",
+      "fix_summary": "Built pure-Python SVGO passes that preserve referenced <defs>, url(#id) links, and aria-* attributes while shrinking byte size.",
+      "test_id": "test_cor_020_svg_opt_preserves_defs_aria_and_shrinks",
+      "severity": "P1"
+    },
+    {
+      "id": "COR-021",
+      "version": "5.29.0",
+      "category": "media_compliance",
+      "symptom": "Visual diff v2 allows color-swap fingerprint bypass or 100% mask bypass, and brand compliance misses TODO/DEMO placeholders.",
+      "root_cause": "Perceptual fingerprint ignored channel swap sensitivity, mask coverage lacked an upper cap, and placeholder regex omitted TODO/DEMO tokens.",
+      "fix_summary": "Hardened visual_diff v2 color-swap detection, rejected excessive mask coverage, and gated brand compliance on TODO/DEMO leaks.",
+      "test_id": "test_cor_021_visual_diff_v2_fingerprint_and_brand_placeholder_gate",
+      "severity": "P0"
+    },
+    {
+      "id": "COR-022",
+      "version": "5.53.0",
+      "category": "perf_arch_runtime",
+      "symptom": "Heavy scientific/media libraries imported at module top level slow CLI startup and facade modules grow past maintainability limits.",
+      "root_cause": "Entrypoint scripts eagerly imported numpy, matplotlib, PIL, or playwright before CLI dispatch, violating ARCH006.",
+      "fix_summary": "Enforced zero top-level heavy imports across all 39 CLI entrypoints, facade line budgets (visual_diff<=350, project_bundle<=2250, yf_design<=650), and brand AST isolation.",
+      "test_id": "test_cor_022_all_39_cli_zero_heavy_toplevel_imports",
+      "severity": "P0"
+    },
+    {
+      "id": "COR-023",
+      "version": "5.53.0",
+      "category": "perf_arch_runtime",
+      "symptom": "Cold-start import latency and Python heap footprint regress silently across releases.",
+      "root_cause": "No automated regression gate measured entrypoint import time or tracemalloc peak heap.",
+      "fix_summary": "Added cold-start import speed and Python tracemalloc peak heap budget guardrails.",
+      "test_id": "test_cor_023_cold_start_and_import_heap_budgets",
+      "severity": "P1"
+    },
+    {
+      "id": "COR-024",
+      "version": "5.53.0",
+      "category": "perf_arch_runtime",
+      "symptom": "Warm Chromium pool leaks state between renders, allows proxy .close() to kill the shared browser, or conflicts with pooled=False loops.",
+      "root_cause": "Shared browser handles were exposed directly without proxy protection or isolated context teardown.",
+      "fix_summary": "Isolated per-render browser contexts, guarded proxy .close() calls, and preserved pooled=False event-loop coexistence under 5x stress.",
+      "test_id": "test_cor_024_warm_browser_pool_5x_stress_isolation",
+      "severity": "P0"
+    },
+    {
+      "id": "COR-025",
+      "version": "5.54.0",
+      "category": "perf_arch_runtime",
+      "symptom": "Verbose agent JSON outputs bloat token budgets and batch jobs pay repeated process startup overhead.",
+      "root_cause": "CLI tools emitted raw full payloads to stdout, spawned separate Python processes per task, and SKILL/reference docs lacked tight token budgets.",
+      "fix_summary": "Enforced >=10x compact agent output reduction, added warm single-process batch runner, and locked SKILL/reference doc token budgets.",
+      "test_id": "test_cor_025_compact_protocol_and_batch_stress",
+      "severity": "P1"
+    },
+    {
+      "id": "COR-026",
+      "version": "5.53.0",
+      "category": "perf_arch_runtime",
+      "symptom": "Mocking lazy-loaded numpy/matplotlib in sys.modules triggers C-extension reload crashes.",
+      "root_cause": "Partial single-key sys.modules patches forced C-extension re-initialization on subsequent lazy imports.",
+      "fix_summary": "Stabilized lazy-loader caching so single-key sys.modules patching avoids C-extension reload crashes.",
+      "test_id": "test_cor_026_lazy_module_single_key_patch_no_cext_crash",
+      "severity": "P1"
+    }
+  ]
+}

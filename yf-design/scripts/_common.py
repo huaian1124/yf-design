@@ -14,7 +14,7 @@ import os
 import threading
 from typing import Any
 
-VERSION = "5.54.0"
+VERSION = "5.55.0"
 
 CJK_RE = re.compile(r"[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]")
 

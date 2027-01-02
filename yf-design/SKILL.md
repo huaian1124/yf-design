@@ -3,10 +3,10 @@ name: yf-design
 description: 统一视觉设计与学术文档出版技能：网页/应用 UI 与 28 条审美无障碍门禁、海报/印前/3D 样机与 ONNX 抠图转 PSD、品牌 VI/合规/视觉回归、论文 DOCX/PDF/LaTeX/大修/投稿/arXiv 打包、表格、BioRender 级机理图与 44 类科研商图（不含通用 PPT）。按任务读取对应手册并验证产物。
 license: MIT
 metadata:
-  version: "5.54.0"
+  version: "5.55.0"
 ---
 
-# yf-design v5.54.0
+# yf-design v5.55.0
 
 统一入口：`scripts/yf_design.py <子命令>`（39 项）。高频省流：`--help --brief`（精简帮助）、`--schema <target> --compact`（紧凑契约，16 类）、`--batch <jobs.json>`（单进程批处理）。
 
